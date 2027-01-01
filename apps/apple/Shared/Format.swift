@@ -10,17 +10,39 @@ struct NoteLines: Decodable, Equatable {
         self.selected = selected
         self.after = after
     }
-    /// The lines without the line break at their end, and where they are. With `block`, the lines around them
-    /// up to an empty one come along: Enter and Tab depend on the list or the table that a line belongs to.
-    static func at(_ selection: NSRange, in text: NSString, block: Bool = false) -> (lines: NoteLines, place: NSRange)? {
+    /// How much around the lines comes along: one line on each side, or all up to an empty one. Enter and Tab depend
+    /// on the list or the table that a line belongs to, and ask about a near part of it only, since they are keys.
+    enum Reach {
+        case none, beside, block, table
+        init(_ action: String) {
+            switch action {
+            case "enter", "indent", "outdent": self = .block
+            case "lineUp", "lineDown": self = .beside
+            default: self = TableStep(rawValue: action) == nil ? .none : .table
+            }
+        }
+    }
+    /// The lines without the line break at their end, and where they are.
+    static func at(_ selection: NSRange, in text: NSString, reach: Reach = .none) -> (lines: NoteLines, place: NSRange)? {
         guard selection.location != NSNotFound, NSMaxRange(selection) <= text.length else { return nil }
         var start = 0, stop = 0
         text.getLineStart(&start, end: nil, contentsEnd: &stop, for: selection)
         // Whole lines that are selected end before the line below them.
         let end = min(NSMaxRange(selection), stop)
         guard start <= selection.location, selection.location <= end else { return nil }
-        if block {
-            let limit = 20_000
+        switch reach {
+        case .none: break
+        case .beside:
+            if start > 0 {
+                let above = NSRange(location: start - 1, length: 0)
+                text.getLineStart(&start, end: nil, contentsEnd: nil, for: above)
+            }
+            var next = 0
+            text.getLineStart(nil, end: &next, contentsEnd: nil, for: NSRange(location: stop, length: 0))
+            // The line break at the end of a note has no line behind it.
+            if next > stop, next < text.length { text.getLineStart(nil, end: nil, contentsEnd: &stop, for: NSRange(location: next, length: 0)) }
+        case .block, .table:
+            let limit = reach == .table ? Int.max : 20_000
             var line = NSRange(location: 0, length: 0)
             func filled(at place: Int) -> Bool {
                 var first = 0, contents = 0
@@ -44,8 +66,8 @@ struct NoteLines: Decodable, Equatable {
     var fields: [String: String] { ["before": before, "selected": selected, "after": after] }
     /// Enter has a meaning of its own only behind one of these marks. The core is not asked about other lines.
     var mayContinue: Bool {
-        guard let first = before.split(separator: "\n", omittingEmptySubsequences: false).last?
-            .first(where: { $0 != " " && $0 != "\t" }) else { return false }
+        let above = before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard selected.isEmpty, let first = above.last?.first(where: { $0 != " " && $0 != "\t" }) else { return false }
         return "-*+>|0123456789".contains(first)
     }
 }
@@ -111,6 +133,16 @@ enum NoteStyle: String, CaseIterable, Identifiable {
         case .weblink: return "Web Link"
         }
     }
+    /// What somebody may look for who wants to put one in.
+    var otherName: String? {
+        switch self {
+        case .quote: return "Insert Quote"
+        case .codeblock: return "Insert Code"
+        case .table: return "Insert Table"
+        case .rule: return "Insert Line"
+        default: return nil
+        }
+    }
     /// The key that the app begins with.
     var usual: KeyChord {
         switch self {
@@ -135,6 +167,29 @@ enum NoteStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// What can be done to the rows and columns of a table. The core does it.
+enum TableStep: String, CaseIterable {
+    case rowAbove, rowBelow, rowDelete
+    case columnBefore, columnAfter, columnDelete
+    case alignLeft, alignCenter, alignRight
+
+    static let groups: [[TableStep]] = [[.rowAbove, .rowBelow, .rowDelete], [.columnBefore, .columnAfter, .columnDelete],
+                                        [.alignLeft, .alignCenter, .alignRight]]
+    var name: String {
+        switch self {
+        case .rowAbove: return "Insert Row Above"
+        case .rowBelow: return "Insert Row Below"
+        case .rowDelete: return "Delete Row"
+        case .columnBefore: return "Insert Column Before"
+        case .columnAfter: return "Insert Column After"
+        case .columnDelete: return "Delete Column"
+        case .alignLeft: return "Align Left"
+        case .alignCenter: return "Align Center"
+        case .alignRight: return "Align Right"
+        }
+    }
+}
+
 /// The formats as items of a menu. The keys belong to the menu bar of a Mac. On iPad the editor has them itself.
 struct FormatItems: View {
     let desk: Desk?
@@ -151,18 +206,44 @@ struct FormatItems: View {
 }
 
 extension Desk {
+    /// The tables of the text in the editor, where they are known already.
+    var tables: [NoteTable] { looksReady ? structure.tables : [] }
+    /// Whether Enter may do something else than break the line. It writes over what is selected, except in a row of a
+    /// table, where Tab selects the cells. That is no matter of lists.
+    func takesEnter(_ lines: NoteLines, at place: NSRange, in text: NSString) -> Bool {
+        let row = Markdown.isRow(place.location, in: text, of: tables)
+        if !lines.selected.isEmpty { return row && !lines.selected.contains(where: \.isNewline) }
+        return writing.continuesLists && (row || lines.mayContinue)
+    }
+    /// The caret, or all that is selected, is in one table.
+    var inTable: Bool {
+        editable && annotationsReady && structure.tables.contains { $0.start <= selection.location && NSMaxRange(selection) <= $0.end }
+    }
+    /// Whether there is something that a step could do. The heading row and the only column of a table stay.
+    func offers(_ step: TableStep) -> Bool {
+        guard inTable, let table = structure.tables.first(where: { $0.start <= selection.location && selection.location <= $0.end }) else { return false }
+        switch step {
+        case .rowDelete:
+            let text = source as NSString
+            let heading = text.lineRange(for: NSRange(location: table.start, length: 0))
+            let dashes = text.lineRange(for: NSRange(location: NSMaxRange(heading), length: 0))
+            return table.rows.count > 1 && selection.location >= NSMaxRange(dashes)
+        case .columnDelete: return table.align.count > 1
+        default: return true
+        }
+    }
     /// A command of a menu.
     @discardableResult
     func format(_ action: String) -> Bool {
-        editor?.capture()
+        takeWord()
         guard panel == nil else { return false }
         return format(action, at: selection, in: source as NSString)
     }
     /// A key of the editor. Its text is ahead of the desk, so it comes from there. False where the
     /// key keeps its own meaning.
     func format(_ action: String, at place: NSRange, in text: NSString) -> Bool {
-        guard editable, !composing, let editor, let found = NoteLines.at(place, in: text, block: ["enter", "indent", "outdent"].contains(action)),
-              action != "enter" || (place.length == 0 && found.lines.mayContinue && writing.continuesLists),
+        guard editable, !composing, let editor, let found = NoteLines.at(place, in: text, reach: NoteLines.Reach(action)),
+              action != "enter" || takesEnter(found.lines, at: place, in: text),
               let answer = try? core.decoded(NoteLines?.self, "edit",
                   ["action": action, "lines": found.lines.fields, "tab": writing.indent]),
               let edit = NoteEdit.change(found.lines, to: answer, at: found.place.location) else { return false }

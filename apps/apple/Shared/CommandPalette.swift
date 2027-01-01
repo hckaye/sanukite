@@ -26,7 +26,8 @@ struct CommandFilter {
     private func found(in label: String) -> Bool { words.allSatisfy { label.contains($0) } }
 
     /// What was typed comes first as a whole, and then as words, in either language of the app.
-    func rank(_ names: String...) -> Int? {
+    func rank(_ names: String...) -> Int? { rank(names) }
+    func rank(_ names: [String]) -> Int? {
         let labels = names.map(Self.fold)
         let whole = labels.compactMap { label -> Int? in
             if label == term { return 0 }
@@ -55,6 +56,16 @@ struct CommandFilter {
         let ranked = items.enumerated().compactMap { index, item in rank(item).map { (score: $0, index: index, item: item) } }
         return ranked.sorted { ($0.score, $0.index) < ($1.score, $1.index) }.map(\.item)
     }
+    /// The commands that fit, by their names first and then by other words for them. Those of a table come last, so that
+    /// "delete" finds the note first. "move" finds it before its lines.
+    func commands(_ items: [CommandItem]) -> [CommandItem] {
+        guard !isEmpty else { return [] }
+        let found = sorted(items.filter { !$0.ofLine } + items.filter(\.ofLine)) { item in
+            let names = [item.title, item.id]
+            return rank(names) ?? (item.words.isEmpty ? nil : rank(names + item.words).map { $0 + 4 })
+        }
+        return found.filter { !$0.ofTable } + found.filter(\.ofTable)
+    }
 }
 
 struct CommandPalette: View {
@@ -81,11 +92,6 @@ struct CommandPalette: View {
         #endif
     }
 
-    private func matches(_ items: [CommandItem], filter: CommandFilter) -> [CommandItem] {
-        guard !filter.isEmpty else { return [] }
-        return filter.sorted(items) { filter.rank($0.title, $0.id) }
-    }
-
     private var autofocus: Bool {
         #if os(macOS)
         true
@@ -97,11 +103,11 @@ struct CommandPalette: View {
     var body: some View {
         let all = items
         let filter = CommandFilter(query)
-        let results = matches(all, filter: filter)
+        let results = filter.commands(all)
         VStack(spacing: 0) {
             ResultSearch(title: tr("Search Commands"), query: $query,
                          paths: results.filter(\.enabled).map(\.id), selected: $selection,
-                         autofocus: autofocus) { id in
+                         autofocus: autofocus, spoken: { id in results.first { $0.id == id }?.title ?? id }) { id in
                 guard !desk.busy, desk.ready else { return }
                 results.first { $0.id == id && $0.enabled }?.perform()
             }
@@ -110,7 +116,7 @@ struct CommandPalette: View {
             ScrollViewReader { proxy in
                 Form {
                     if filter.isEmpty {
-                        sections(all)
+                        sections(all.filter { !$0.ofTable || desk.inTable })
                     } else {
                         ForEach(results) { row($0, chosen: $0.id == selection) }
                     }

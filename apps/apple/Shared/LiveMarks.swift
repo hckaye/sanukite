@@ -14,6 +14,8 @@ struct LiveReveal: Equatable {
     /// The selection itself. It opens the formulas and pictures between other words, and `touched` tells them apart.
     private(set) var from = -1, to = -1
     private var touched = 0
+    /// The callouts that the selection opens.
+    private(set) var callouts: [NSRange] = []
 
     static let nothing = LiveReveal()
     init() {}
@@ -23,10 +25,15 @@ struct LiveReveal: Equatable {
         lines = text.lineRange(for: NSRange(location: from, length: to - from))
         marker = markdown.marker(touchedBy: to)
         touched = markdown.touched(from: from, to: to)
+        callouts = markdown.callouts.filter { $0.touches(from, to) }.map(\.whole)
     }
     /// Whether the page looks the same. The caret can move inside a word without a change.
     static func == (one: LiveReveal, other: LiveReveal) -> Bool {
-        one.lines == other.lines && one.marker == other.marker && one.touched == other.touched
+        one.lines == other.lines && one.marker == other.marker && one.touched == other.touched && one.callouts == other.callouts
+    }
+    /// What looks different when the selection goes from one place to another.
+    static func parts(from old: LiveReveal, to new: LiveReveal) -> [NSRange] {
+        [old.lines, new.lines] + (old.callouts == new.callouts ? [] : old.callouts + new.callouts)
     }
     func shows(_ range: NSRange) -> Bool { range.location < NSMaxRange(lines) && NSMaxRange(range) > lines.location }
 }

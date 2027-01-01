@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.view.KeyEvent
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -45,14 +47,26 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
     var known by remember(wanted) { mutableStateOf<TextMatch?>(null) }
     var replaced by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    // Where the last match left the caret. When it is somewhere else, the person has put it there.
+    var left by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    fun caretMoved() = left != d.cursor to d.cursorEnd
+    // The same place can be asked for twice.
+    var round by remember { mutableIntStateOf(0) }
+    /** A changed query goes on from the match that is shown, or from the caret when that was moved since. */
+    fun keepPlace() { if (caretMoved()) from = minOf(d.cursor, d.cursorEnd) }
     DisposableEffect(editor) {
         onDispose {
             editor.clearMatch()
-            // The field leaves with the focus. The text takes it back.
-            if (d.panel == Panel.CLOSED) editor.requestFocus()
+            // The field leaves with the focus. The text takes it back, unless it is another one by now that nobody chose.
+            if (d.panel == Panel.CLOSED && !d.findLost) editor.requestFocus()
+            d.findLost = false
         }
     }
-    LaunchedEffect(wanted, from, d.findRevision, d.display) {
+    var written by remember { mutableLongStateOf(d.findRevision) }
+    LaunchedEffect(wanted, from, round, d.findRevision, d.display) {
+        // Whoever writes in the text keeps the caret there. The next step goes on from it.
+        val writes = d.findRevision != written && !replaced && editor.isFocused
+        written = d.findRevision
         editor.clearMatch()
         failure = ""
         if (query.isEmpty()) known = null
@@ -68,64 +82,89 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
         // Nothing is left to replace, so the buttons go. The keys belong to the text again.
         if (hit == null && replaced) editor.requestFocus()
         replaced = false
-        if (hit != null) editor.showMatch(revision, hit.start, hit.end)
+        if (hit != null && !writes) {
+            editor.showMatch(revision, hit.start, hit.end)
+            left = d.cursor to d.cursorEnd
+        }
+    }
+    fun step(found: TextMatch, back: Boolean) {
+        if (!caretMoved()) { from = if (back) found.previous else found.next; return }
+        val source = d.source
+        val caret = minOf(d.cursor, d.cursorEnd)
+        scope.launch {
+            val near = searchText { findText(source, wanted, caret) }.value ?: return@launch
+            from = if (back) near.previous else near.start
+            round++
+        }
     }
     var taken by remember(wanted) { mutableIntStateOf(d.findSteps) }
     LaunchedEffect(d.findSteps, match) {
         val found = match ?: return@LaunchedEffect
-        val step = d.findSteps.compareTo(taken)
-        if (step == 0) return@LaunchedEffect
-        taken += step
-        from = if (step > 0) found.next else found.previous
+        val way = d.findSteps.compareTo(taken)
+        if (way == 0) return@LaunchedEffect
+        taken += way
+        step(found, back = way < 0)
     }
     val selected = match
+    fun replace() {
+        val at = selected ?: return
+        // Nothing is replaced that is not shown.
+        if (caretMoved()) { step(at, back = false); return }
+        val source = d.source
+        val value = replacement
+        scope.launch {
+            val inserted = searchText { replacementAt(source, wanted, at.start, value) }.value ?: return@launch
+            if (editor.replaceMatch(revision, at.start, at.end, inserted)) {
+                replaced = true
+                from = at.start + inserted.length
+            }
+        }
+    }
+    val backwards = Modifier.onPreviewKeyEvent {
+        val event = it.nativeKeyEvent
+        val enter = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        if (!enter || !event.isShiftPressed) return@onPreviewKeyEvent false
+        if (event.action == KeyEvent.ACTION_DOWN) selected?.let { found -> step(found, back = true) }
+        true
+    }
     val count = known?.count ?: 0
     Column(Modifier.padding(start = 10.dp, end = 6.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(query, { query = it; from = 0 },
-                Modifier.weight(1f).focusRequester(focus), singleLine = true,
+            OutlinedTextField(query, { query = it; keepPlace() },
+                Modifier.weight(1f).focusRequester(focus).then(backwards), singleLine = true,
                 label = { Text(tr("Find in note")) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { selected?.let { from = it.next } }))
+                keyboardActions = KeyboardActions(onSearch = { selected?.let { step(it, back = false) } }))
             if (query.isNotEmpty()) Text((known?.number ?: 0).toString() + "/" + count,
                 Modifier.padding(start = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelSmall)
-            IconButton({ selected?.let { from = it.previous } }, enabled = count > 0) {
+            IconButton({ selected?.let { step(it, back = true) } }, enabled = count > 0) {
                 Icon(Icons.Default.KeyboardArrowUp, tr("Previous match"))
             }
-            IconButton({ selected?.let { from = it.next } }, enabled = count > 0) {
+            IconButton({ selected?.let { step(it, back = false) } }, enabled = count > 0) {
                 Icon(Icons.Default.KeyboardArrowDown, tr("Next match"))
             }
             Action(tr("Close"), Icons.Default.Close) { d.findOpen = false }
         }
         if (replacing) {
-            OutlinedTextField(replacement, { replacement = it }, Modifier.fillMaxWidth().padding(end = 6.dp),
-                label = { Text(tr("Replace with")) }, singleLine = true)
+            OutlinedTextField(replacement, { replacement = it }, Modifier.fillMaxWidth().padding(end = 6.dp).then(backwards),
+                label = { Text(tr("Replace with")) }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { replace() }))
         }
         if (failure.isNotEmpty()) Text(failure, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip(matchCase, { matchCase = !matchCase; from = 0 }, "Aa",
+            Chip(matchCase, { matchCase = !matchCase; keepPlace() }, "Aa",
                 Modifier.semantics { contentDescription = tr("Match case") })
-            Chip(words, { words = !words; from = 0 }, tr("Whole words"))
-            Chip(regex, { regex = !regex; from = 0 }, ".*",
+            Chip(words, { words = !words; keepPlace() }, tr("Whole words"))
+            Chip(regex, { regex = !regex; keepPlace() }, ".*",
                 Modifier.semantics { contentDescription = tr("Regular expression") })
             if (d.mode != Mode.READ) TextButton({ d.replaceOpen = !d.replaceOpen }) {
                 Text(if (replacing) tr("Find only") else tr("Replace…"))
             }
             if (replacing) {
-                TextButton({
-                    val at = selected ?: return@TextButton
-                    val source = d.source
-                    val value = replacement
-                    scope.launch {
-                        val inserted = searchText { replacementAt(source, wanted, at.start, value) }.value ?: return@launch
-                        if (editor.replaceMatch(revision, at.start, at.end, inserted)) {
-                            replaced = true
-                            from = at.start + inserted.length
-                        }
-                    }
-                }, enabled = count > 0) { Text(tr("Replace")) }
+                TextButton(::replace, enabled = count > 0) { Text(tr("Replace")) }
                 TextButton({ confirmAll = true }, enabled = count > 0) { Text(tr("Replace all")) }
             }
         }
@@ -140,17 +179,23 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
                     confirmAll = false
                     val source = d.source
                     val inserted = replacement
+                    // The caret and the page stay at their words.
+                    val place = editor.spot()
+                    val places = listOf(d.cursor, d.cursorEnd, place?.line ?: 0)
                     scope.launch {
                         val all = searchText {
-                            replaceEvery(source, wanted, inserted, MAX_FOLDER_FILE.toInt())
-                                ?.takeIf { it.toByteArray().size <= MAX_FOLDER_FILE }
+                            replaceEvery(source, wanted, inserted, MAX_FOLDER_FILE.toInt(), places)
+                                ?.takeIf { it.first.toByteArray().size <= MAX_FOLDER_FILE }
                         }
                         val updated = all.value
                         if (all.problem.isNotEmpty()) d.problem = all.problem
                         else if (updated == null) d.problem = tr("The updated note exceeds 50 MiB.")
-                        else if (editor.replaceMatch(revision, 0, source.length, updated)) {
-                            from = 0
-                            editor.requestFocus()
+                        else {
+                            val (text, moved) = updated
+                            if (editor.replaceMatches(revision, text, moved[0], moved[1], place?.copy(line = moved[2]))) {
+                                from = minOf(moved[0], moved[1])
+                                editor.requestFocus()
+                            }
                         }
                     }
                 }) { Text(tr("Replace all")) }

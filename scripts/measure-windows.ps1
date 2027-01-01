@@ -43,7 +43,7 @@ try {
                 $row = Measure-DesktopProcess $program $workload
                 if ($workload -ne '0' -and ($row.noteCount -ne $Count -or $row.processCountAfterIndex -lt 1 -or
                     $row.treeWorkingSetAfterIndex -lt $row.workingSetAfterIndex -or $row.treePrivateWorkingSetAfterIndex -le 0 -or
-                    $row.treePrivateWorkingSetAfterIndex -gt $row.treeWorkingSetAfterIndex)) { throw "Invalid memory sample for $Count notes" }
+                    $row.treePrivateWorkingSetAfterIndex -gt $row.treeWorkingSetAfterIndex)) { throw "Invalid memory sample for $Count notes: $($row | ConvertTo-Json -Compress)" }
                 if ($workload -ne '0' -and $Count -eq 10000) {
                     $script:unshared = [Math]::Max($script:unshared, [long]$row.treePrivateWorkingSetAfterIndex)
                 }

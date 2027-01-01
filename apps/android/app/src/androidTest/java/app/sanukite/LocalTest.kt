@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.json.JSONObject
 import uniffi.sanukite.call
+import java.io.File
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -35,6 +36,24 @@ class LocalTest {
         assertEquals(EditLines("- [ ] ", "朝\n- [ ] 昼", ""), editLines("tasks", EditLines("", "朝\n昼", "")))
     }
 
+    @Test fun linksToFilesKeepTheBlockThatTheyMeet() {
+        val table = "| 絵 | 名 |\n|--|--|\n"
+        val links = "![[浜|60.png]]\n![[空.png]]"
+        fun put(before: String, after: String) = editLines("insert", EditLines(before, "", after), links = links)
+        assertEquals(EditLines("$table| ![[浜\\|60.png]] ![[空.png]]", "", " | 海 |\n"), put("$table| ", " | 海 |\n"))
+        assertEquals(EditLines("$table| 一 | 海 |\n\n$links", "", ""), put("$table| 一 | 海 |\n", ""))
+        assertEquals(EditLines("```\nx\n```\n$links", "", "\n終わり"), put("```\nx\n```", "\n終わり"))
+    }
+
+    @Test fun codeIsToldFromPropertiesAndText() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "code-" + UUID.randomUUID())
+        fun inCode(text: String) = db.parse(text, "旅.md").inCode(text, text.lastIndexOf("[["))
+        for (code in listOf("# 朝\n\n```\nm = [[", "```sh\n[[ -f x ]]\n```\n", "朝 `m = [[`", "- 一\n\n      [[", "> ~~~\n> [[\n> ~~~"))
+            assertTrue(code, inCode(code))
+        for (text in listOf("朝 [[", "```\nx\n```\n[[", "`x` [[", "---\ncover: [[浜\n---\n", "> ```\n> x\n[["))
+            assertEquals(text, false, inCode(text))
+    }
+
     @Test fun theAddressesOfANoteAreFoundInTextAndTables() {
         val text = "🌸 [朝](https://example.com/a) と https://example.com/b\n\n| 名 |\n|--|\n| [夜](https://example.com/c) |\n"
         val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "web-" + UUID.randomUUID()).parse(text, "旅.md")
@@ -52,10 +71,35 @@ class LocalTest {
         assertEquals(listOf(CellPiece("日誌", emptyList(), target = "日誌"), CellPiece("と", emptyList()), CellPiece("6:15", listOf("code"))),
             table.rows[1][1].pieces)
         assertEquals(emptyList<CellPiece>(), table.rows[0][0].pieces)
+        assertEquals(emptyList<String>(), table.formulas)
         assertEquals(listOf("| **北**の浜", "`6:15`"), listOf(text.substring(text.indexOf("| **"), table.ends[1][0]),
             text.substring(text.indexOf("`6"), table.ends[1][1])))
         assertEquals(listOf(text.substring(0, text.indexOf("\n\n")), "\$x\$", "\$\$\ny\n\$\$", "![[旅]]"),
             parsed.drawable.map { text.substring(it.start, it.end) })
+    }
+
+    @Test fun aCellTellsItsFormulasAndTheCoreDrawsThem() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "formulas-" + UUID.randomUUID())
+        val table = db.parse("| 式 \$a\$ |\n|--|\n| \$\\frac{1}{2}\$ と `\$b\$` |\n", "旅.md").tables.single()
+        assertEquals(listOf("a", "\\frac{1}{2}"), table.formulas)
+        assertEquals("式 a", table.rows[0][0].text)
+        val drawn = db.formulas((table.formulas + "\\nope{").map { FormulaLook(it, false, 40f, 0xFF112233.toInt()) }, 300)
+        assertEquals(listOf(true, true, false), drawn.map { it != null })
+        assertTrue(drawn[1]!!.bitmap.height > drawn[0]!!.bitmap.height)
+    }
+
+    @Test fun aMovedNoteIsFoundByWhatTheIndexKnowsAndADeletedOneIsNot() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "moved-" + UUID.randomUUID())
+        fun write(path: String, text: String) = File(db.vault, path).run { parentFile!!.mkdirs(); writeText(text) }
+        for (name in listOf("一", "二", "三")) write("前/$name.md", "# $name\n")
+        write("後/三.md", "# 別\n")
+        db.run("index")
+        assertEquals("前/一.md", db.whereabouts("前/一.md", null))
+        for (name in listOf("一", "二")) assertTrue(File(db.vault, "前/$name.md").renameTo(File(db.vault, "後/$name.md")))
+        assertEquals("Nobody has read it", "後/一.md", db.whereabouts("前/一.md", null))
+        assertEquals("It changed since it was read", "後/二.md", db.whereabouts("前/二.md", Note("前/二.md", "二\n", "0".repeat(64))))
+        assertTrue(File(db.vault, "前/三.md").delete())
+        assertEquals("Another note has its name there", null, db.whereabouts("前/三.md", null))
     }
 
     @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {
@@ -236,6 +280,12 @@ class LocalTest {
         assertEquals(listOf("仕事/会議#議題"), db.linkCandidates("定例#", "日記.md", null).map { it.insert })
         assertEquals(listOf("#下書き"), db.linkCandidates("#下", "日記.md", "# 今日\n## 下書き\n").map { it.insert })
         assertEquals(listOf("#今日"), db.linkCandidates("#", "日記.md", null).map { it.insert })
+
+        save("旅.md", "#計画/夏休み #計画\n")
+        save("宿.md", "#計画\n")
+        assertEquals(listOf("計画" to "2", "計画/夏休み" to "1"), db.tagCandidates("今日は #計", "日記.md").map { it.insert to it.detail })
+        assertTrue("A complete one leaves Enter alone", db.tagCandidates("#計画", "日記.md").isEmpty())
+        assertTrue(db.tagCandidates("[議題](#計", "日記.md").isEmpty())
 
         val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0)
         png.inputStream().use { db.saveAttachment("添付/図.png", "", it, png.size.toLong(), null) }

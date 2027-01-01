@@ -1,5 +1,6 @@
 //! Names for notes that a person started without choosing one.
 use super::*;
+use crate::markdown::emphasis;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use std::{
@@ -52,7 +53,7 @@ impl Vault {
                 Some(t("That name is already in use.").into())
             }
             Ok(_) => None,
-            Err(problem) => Some(format!("{problem:#}")),
+            Err(problem) => Some(crate::plain(problem).to_string()),
         }
     }
 }
@@ -86,7 +87,9 @@ fn plain(line: &str) -> String {
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_WIKILINKS;
     let (mut said, mut picture) = (String::new(), 0);
-    for event in Parser::new_ext(&line, options) {
+    let read = emphasis::readable(&line);
+    for event in Parser::new_ext(&read, options).into_offset_iter() {
+        let (event, _) = emphasis::original(&line, &read, event);
         match event {
             Event::Start(Tag::Image { .. }) => picture += 1,
             Event::End(TagEnd::Image) => picture -= 1,

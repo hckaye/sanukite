@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -70,10 +71,17 @@ internal class NoteGraph(val nodes: List<GraphNode>, val edges: List<Pair<Int, I
     }
 }
 
+/** One step up from the page that is shown, or null where there is none. */
+internal val LocalStepBack = compositionLocalOf<(() -> Unit)?> { null }
+
+/** The first line of every sheet: the way back, what this is, [more] and the way out. */
 @Composable
-internal fun PanelTitle(title: String, close: () -> Unit) {
+internal fun PanelTitle(title: String, close: () -> Unit, back: (() -> Unit)? = LocalStepBack.current,
+                        more: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (back != null) Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack, back)
         Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        more()
         Action(tr("Close"), Icons.Default.Close, close)
     }
 }
@@ -92,14 +100,15 @@ internal fun SearchBox(label: String, query: String, change: (String) -> Unit) {
 private fun <T : Any> ColumnScope.IndexResults(
     d: Desk, query: String, filters: Any? = null, load: suspend () -> T, body: @Composable ColumnScope.(T) -> Unit
 ) {
-    var retry by remember { mutableIntStateOf(0) }
-    key(d.vaultName, d.indexing, query, filters, retry) {
+    key(d.vaultName) {
+        var retry by remember { mutableIntStateOf(0) }
+        // What was found before stays until the next answer.
         var result by remember { mutableStateOf<T?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(Unit) {
+        LaunchedEffect(d.indexing, query, filters, retry) {
             if (d.indexing) return@LaunchedEffect
             if (query.isNotEmpty()) delay(100)
-            try { result = load() }
+            try { result = load(); error = null }
             catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) { error = e.forDisplay() }
         }
@@ -194,8 +203,8 @@ internal fun ColumnScope.Tags(d: Desk) {
     var query by rememberSaveable { mutableStateOf("") }
     PanelTitle(tr("Tags"), d::closePanel)
     SearchBox(tr("Search tags"), query) { query = it }
-    IndexResults(d, query, load = { d.tags(query.trim().removePrefix("#")) }) { tags ->
-        if (tags.isEmpty()) EmptyPlace(if (query.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No results"),
+    IndexResults(d, query, load = { query to d.tags(query.trim().removePrefix("#")) }) { (asked, tags) ->
+        if (tags.isEmpty()) EmptyPlace(if (asked.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No results"),
             Modifier.weight(1f).fillMaxWidth())
         else LazyColumn(Modifier.weight(1f)) {
             items(tags, key = { it.name }) { tag ->
@@ -218,11 +227,11 @@ internal fun GraphPanel(d: Desk) {
     var list by rememberSaveable { mutableStateOf(false) }
     val center = d.note.path.takeIf { local && d.note.version.isNotEmpty() }
     // The graph owns vertical pan gestures, which would otherwise dismiss a bottom sheet.
-    Dialog(onDismissRequest = d::closePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = d::leavePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Box(Modifier.safeDrawingPadding()) {
                 Column(Modifier.imePadding().padding(horizontal = 16.dp)) {
-                    PanelTitle(tr("Graph"), d::closePanel)
+                    PanelTitle(tr("Graph"), d::closePanel, if (d.trail.isEmpty()) null else d::leavePanel)
                     SearchBox(tr("Search notes"), query) { query = it }
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Chip(!local, { local = false }, tr("All notes"))
@@ -262,8 +271,8 @@ internal fun GraphPanel(d: Desk) {
 private fun ColumnScope.GraphCanvas(graph: NoteGraph, current: String, open: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var bounds by remember { mutableStateOf(IntSize.Zero) }
-    var scale by remember(bounds) { mutableFloatStateOf(1f) }
-    var pan by remember(bounds) { mutableStateOf(Offset.Zero) }
+    var scale by remember(bounds, graph) { mutableFloatStateOf(1f) }
+    var pan by remember(bounds, graph) { mutableStateOf(Offset.Zero) }
     val center = Offset(bounds.width / 2f, bounds.height / 2f)
     fun transform(pivot: Offset, movement: Offset, zoom: Float) {
         val next = (scale * zoom).coerceIn(1f, 8f)

@@ -1,5 +1,6 @@
 package app.sanukite
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -9,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -51,23 +53,28 @@ private fun DifferenceRow(kind: String, text: String) {
         "remote" -> Color(0x3C288CDC)
         else -> Color.Transparent
     }
-    Text(mark + text, Modifier.fillMaxWidth().background(back).padding(horizontal = 10.dp, vertical = 2.dp),
+    Text(mark + remember(text) { shownLine(text) }, Modifier.fillMaxWidth().background(back).padding(horizontal = 10.dp, vertical = 2.dp),
         style = if (kind == "gap") MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
 }
 
-/** A comparison between other things that scroll. A long one starts folded. */
+/** Shows all lines of something long, or folds it again. */
 @Composable
-internal fun Differences(compare: Comparison) {
+internal fun FoldLines(whole: Boolean, lines: Int, change: (Boolean) -> Unit) =
+    TextButton({ change(!whole) }) { Text(if (whole) tr("Collapse") else tr("Show all lines ({0})", lines)) }
+
+/** A comparison between other things that scroll. One with more than [most] lines starts folded. */
+@Composable
+internal fun Differences(compare: Comparison, most: Int = 60) {
     Text(compare.summary, fontWeight = FontWeight.Bold)
     if (compare.rows.isEmpty()) return
     if (compare.legend.isNotEmpty()) Text(compare.legend, style = MaterialTheme.typography.bodySmall)
-    var whole by remember(compare) { mutableStateOf(false) }
+    var whole by rememberSaveable(compare) { mutableStateOf(false) }
     SelectionContainer {
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)) {
-            for ((kind, text) in if (whole) compare.rows else compare.rows.take(60)) DifferenceRow(kind, text)
+            for ((kind, text) in if (whole) compare.rows else compare.rows.take(most)) DifferenceRow(kind, text)
         }
     }
-    if (!whole && compare.rows.size > 60) TextButton({ whole = true }) { Text(tr("Show all lines ({0})", compare.rows.size)) }
+    if (compare.rows.size > most) FoldLines(whole, compare.rows.size) { whole = it }
 }
 
 /** What a suggested change does to a text. */
@@ -126,13 +133,9 @@ private fun ColumnScope.VersionDetails(d: Desk, version: Version, title: String,
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(noteName(version.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        TextButton(back) { Text(tr("Back to list")) }
-    }
+    BackHandler { back() }
+    PanelTitle(title, d::closePanel, back)
+    Text(noteName(version.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button({ d.returnTo(version) }, enabled = !d.busy && now.let { it != null && it.text != version.text }) {

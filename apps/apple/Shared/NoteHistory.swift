@@ -71,9 +71,12 @@ extension Version {
 }
 
 extension Desk {
+    /// The note that a version goes back into: the one that it is from, whatever is on the screen by now.
+    func home(of record: Version) -> String { record.path ?? historyOf }
     /// Writes an earlier text into its note. What the note says now becomes a version itself.
     func returnTo(_ record: Version, instead now: Note) {
-        guard !busy, panel == .history, let text = record.text else { return }
+        guard !busy, panel == .history, let text = record.text, now.path == home(of: record) else { return }
+        takeWord()
         guard !composing else { problem = tr("Finish text input first."); return }
         busy = true
         perform {
@@ -132,7 +135,7 @@ struct NoteHistory: View {
     }
 
     private func detail(_ record: Version) -> some View {
-        let text = record.text ?? "", path = record.path ?? desk.note.path
+        let text = record.text ?? "", path = desk.home(of: record)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Button { chosen = nil } label: { Label(tr("Back to List"), systemImage: "chevron.left") }

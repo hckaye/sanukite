@@ -107,6 +107,10 @@ fn dispatch(r: &Value) -> Result<Value> {
         // to the client.
         let lines = serde_json::from_value(r["lines"].clone())?;
         let tab = r["tab"].as_u64().unwrap_or(4) as usize;
+        if r["action"] == "insert" {
+            let links = field(r, "text")?;
+            return Ok(serde_json::to_value(editing::insert(&lines, links))?);
+        }
         return Ok(serde_json::to_value(editing::edit(
             field(r, "action")?,
             &lines,
@@ -147,7 +151,9 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "officialHistoryCleanup" => v.sync_ops(op, r),
         "index" | "backlinks" | "linkedMentions" | "mentions" | "noteEmbeds" | "resolve"
         | "newLinkPath" | "missingLinks" | "search" | "searchPage" | "aliases"
-        | "renamePreview" | "linkCandidates" | "tags" | "graph" => v.index_ops(op, r),
+        | "renamePreview" | "linkCandidates" | "tagCandidates" | "tags" | "graph" => {
+            v.index_ops(op, r)
+        }
         "exportPdf" => v.export_pdf(r),
         "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
         | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),
@@ -156,10 +162,15 @@ fn dispatch(r: &Value) -> Result<Value> {
 }
 
 /// What the system says about a file, in words that tell what to do. Anything that an operation
-/// already explained keeps its own words.
-fn plain(error: anyhow::Error) -> anyhow::Error {
+/// already explained keeps its own words. `execute` does this by itself; a client that calls a
+/// `Vault` directly does it with the error that it shows.
+pub fn plain(error: anyhow::Error) -> anyhow::Error {
     use std::io::ErrorKind as Kind;
     let kind = match error.downcast_ref::<std::io::Error>() {
+        // A finished file could not take its place.
+        None if error.is::<tempfile::PersistError>() => error
+            .downcast_ref::<tempfile::PersistError>()
+            .map(|file| file.error.kind()),
         Some(system) if system.to_string() == error.to_string() => Some(system.kind()),
         _ => match error.downcast_ref::<rusqlite::Error>() {
             Some(rusqlite::Error::SqliteFailure(system, _)) => match system.code {
@@ -173,6 +184,7 @@ fn plain(error: anyhow::Error) -> anyhow::Error {
     let words = match kind {
         Some(Kind::PermissionDenied) => t("You have no permission to change or open this file."),
         Some(Kind::ReadOnlyFilesystem) => t("This place can only be read."),
+        Some(Kind::InvalidFilename) => t("This name is too long."),
         Some(Kind::StorageFull | Kind::QuotaExceeded) => t("There is no space left."),
         _ => return error,
     };
@@ -182,6 +194,9 @@ fn plain(error: anyhow::Error) -> anyhow::Error {
 fn failure(error: &anyhow::Error) -> Option<&'static str> {
     use sanukite_providers::Error as Provider;
     use sanukite_transport::Error as Server;
+    if error.is::<sync::Busy>() {
+        return Some("temporary");
+    }
     let (unauthorized, temporary) = if let Some(error) = error.downcast_ref::<Server>() {
         (matches!(error, Server::Unauthorized), error.temporary())
     } else if let Some(error) = error.downcast_ref::<Provider>() {
@@ -300,6 +315,10 @@ mod tests {
             locked,
             crate::t("You have no permission to change or open this file.")
         );
+        // A file that is written but cannot take the place of the old one.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let error = Error::from(ErrorKind::PermissionDenied);
+        assert_eq!(said(tempfile::PersistError { error, file }.into()), locked);
         let told = anyhow::Error::from(Error::from(ErrorKind::PermissionDenied)).context("x");
         assert_eq!(said(told), "x");
     }
@@ -318,6 +337,7 @@ mod tests {
         for error in [Provider::Network, Provider::Retry(5), Provider::Http(500)] {
             assert_eq!(code(error.into()), Some("temporary"));
         }
+        assert_eq!(code(sync::Busy.into()), Some("temporary"));
         assert_eq!(code(Server::Unauthorized.into()), Some("unauthorized"));
         assert_eq!(code(Provider::Unauthorized.into()), Some("unauthorized"));
         for error in [

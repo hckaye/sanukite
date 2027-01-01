@@ -24,9 +24,9 @@ public sealed partial class Workspace
         Grid? Box(string words) => InlineStyles.Children.OfType<Grid>().FirstOrDefault(box => box.Tag is DrawnWords line && line.Text.Contains(words));
         await Until(async () => { await Render(); return parsedAt == serial && Box("最初の") != null; }, "Live preview of marked words");
         List<Piece> Pieces(string line) => LivePieces(text, parsed!, At(line), At(line) + line.Length);
-        check(Pieces("tags: [海]") is [{ Text: "tags", Look.Muted: true }, { Text: ": [海]" } value] && value.Look == default &&
-            LivePieces(text, parsed!, 0, 3) is [{ Text: "" }] && Pieces("  - a").Count == 0 && liveFrames.Count == 0,
-            "The names of the properties are muted, and nothing makes a block of code of them");
+        check(Pieces("tags: [海]") is [{ Text: "tags", Look.Muted: true }, { Text: ": " } sign, { Text: "海" } value] && sign.Look == default && value.Look == default &&
+            LivePieces(text, parsed!, 0, 3) is [{ Text: "" }] && Pieces("  - a") is [{ Text: "•" }, { Text: " a" }] && liveFrames.Count == 0,
+            "The names of the properties are muted, brackets and dashes are left out, and nothing makes a block of code of them");
         check(string.Concat(Pieces("最初の ==印の **太字**== と").Select(p => p.Look.Mark ? $"<{p.Text}>" : p.Text)) == "最初の <印の ><太字> と",
             "The signs around marked words are hidden");
         InlineStyles.UpdateLayout();
@@ -55,6 +55,14 @@ public sealed partial class Workspace
         await Task.Yield();
         await Save();
 
+        await Open((await vault.Save(new("素の紙.md", "素", ""))).Path);
+        await Open("印.md");
+        check(parsedAt == serial && Box("最初の") != null, "A note comes to the page together with its looks");
+        SelectMode("read");
+        check(previewState.Serial == serial && string.Concat(Preview.Blocks.OfType<Paragraph>().SelectMany(p => p.Inlines).OfType<Run>().Select(run => run.Text)).Contains("最初の 印の "),
+            "The reading view comes as a whole too");
+        SelectMode("live");
+        check(Box("最初の") != null, "So does live preview");
         SelectMode("read");
         await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of marked words");
         Preview.UpdateLayout();
@@ -80,9 +88,79 @@ public sealed partial class Workspace
             "A note inside of that stays a link");
         int next = outer.IndexOf("次", StringComparison.Ordinal);
         check(((Run)page[^1].Inlines[0]).Text.Trim() == "次の行" && SourceOf(ReaderAt(next)!) == next, "The text after an embedded note keeps its place");
+
+        const string inner = "| 名 | 数 |\n|:--|--:|\n| 海 | 2 |\n\n式 $x^2$\n\n```js\nlet a\n```\n\n> [!note] 題\n> 一\n> 二\n> - 三\n";
+        await vault.Save(new("中身.md", inner, ""));
+        await Refresh();
+        await Open((await vault.Save(new("外側.md", "![[中身]]", ""))).Path);
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of a note with a table inside");
+        page = [.. Preview.Blocks.OfType<Paragraph>()];
+        var holders = page.SelectMany(p => p.Inlines).OfType<InlineUIContainer>().Select(slot => slot.Child).ToArray();
+        check(holders is [ScrollViewer { Content: Grid { ColumnDefinitions.Count: 2, Children.Count: 4 } }, Image] && previewTables is [{ Left: > 0 }],
+            "The columns of a table in an embedded note line up, and its formula is drawn");
+        check(previewAreas.Select(area => area.Kind).Order().SequenceEqual(["block", "callout-blue", "embed"]) && PreviewAreas.Children.Count == 3 &&
+            PreviewAreas.Children.OfType<Grid>().Count(area => area.Children.OfType<Border>().Any(bar => bar.Width == 3)) == 2, "Its code has a ground, and its callout has one bar for all of its lines");
+        await CheckCellFormulas(check);
         while (prefs.FontSize < size) ResizeText(1);
         Notice.IsOpen = false;
         SelectMode(mode);
+    }
+
+    // Formulas in the cells of a table, in both views and in a note inside another one.
+    private async Task CheckCellFormulas(Action<bool, string> check)
+    {
+        const string text = "| 名 | 式 |\n|:--|:-:|\n| 二乗 | ==$x^2$== と |\n| なし | $\\no$ |\n| 長い | $\\displaystyle\\displaystyle\\displaystyle\\displaystyle y$ |\n\n終わり";
+        static Paragraph? Line(UIElement? view) => view switch
+        {
+            Grid { Children: [Canvas, RichTextBlock words] } => Line(words),
+            RichTextBlock { Blocks: [Paragraph line] } => line,
+            _ => null
+        };
+        static bool Drawn(Inline item) => item is InlineUIContainer { Child: Image { Width: > 3, Height: > 3 } };
+        bool AllDrawn(Grid grid)
+        {
+            Border[] boxes = [.. grid.Children.OfType<Border>()];
+            return boxes.Length == 8 && boxes[2].Child is TextBlock && Line(boxes[3].Child)?.Inlines is [var square, Run { Text: " と" }] && Drawn(square) &&
+                Line(boxes[5].Child)?.Inlines is [Run { Text: "\\no" }] && Line(boxes[7].Child)?.Inlines is [var letter] && Drawn(letter);
+        }
+        double Words(string words)
+        {
+            var (view, line) = CellText(pictures: false, heading: false);
+            line.Add(new Run { Text = words });
+            view.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            return view.DesiredSize.Width;
+        }
+        double most = Words("displaystyledisplaystyledisplaystyle");
+
+        SelectMode("read");
+        await Open((await vault.Save(new("表の式.md", text, ""))).Path);
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of formulas in a table");
+        check(previewTables is [{ Least: [0, > 20] } read] && AllDrawn(read.Grid) && read.Wanted[1] >= read.Least![1] && read.Wanted[1] < most,
+            "The reading view draws the formulas of a table, keeps one that it cannot read as code, and its columns fit the pictures");
+        previewState = default;
+        await DrawPreview(text, parsed!);
+        check(previewTables is [{ Least: [0, > 20] } again] && AllDrawn(again.Grid) && again.Wanted[1] < most, "Pictures that are there already come with the page");
+        await vault.Save(new("表の式の外.md", "![[表の式]]", ""));
+        await Refresh();
+        await Open("表の式の外.md");
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of formulas in a table of another note");
+        check(previewTables is [var inner] && AllDrawn(inner.Grid), "A note inside another one draws them too");
+        // The heading sets the width of this column, so the cell keeps its size when the picture comes.
+        string marked = $"| {new string('長', 30)} |\n|--|\n| ==$\\displaystyle\\displaystyle\\displaystyle x$== |";
+        await Open((await vault.Save(new("印の式.md", marked, ""))).Path);
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of a marked formula in a table");
+        var pair = (Grid)previewTables[0].Grid.Children.OfType<Border>().Last().Child;
+        double[] grounds = [.. ((Canvas)pair.Children[0]).Children.OfType<Border>().Select(ground => ground.Width)];
+        check(Line(pair)?.Inlines is [var sign] && Drawn(sign) && grounds.All(width => width < 60),
+            $"The ground behind a marked formula in a cell is as wide as its picture ({string.Join(", ", grounds)})");
+
+        SelectMode("live");
+        await Open("表の式.md");
+        Editor.TextDocument.Selection.SetRange(text.Length, text.Length);
+        await Until(async () => { await Render(); return parsedAt == serial && liveTables is [{ Grid: var grid }] && AllDrawn(grid); }, "Live preview draws the formulas of a table");
+        check(liveTables.Single().Look.Words[1] < most && InlineStyles.Children.OfType<Grid>().Select(box => box.Tag).OfType<DrawnTable>().Single().Pictures.Count == 2,
+            "Its columns fit the pictures too");
+        await Save();
     }
 
     // The outline beside the text, and the two sides of the split view.
@@ -97,7 +175,10 @@ public sealed partial class Workspace
         showNarrowDetails = true;
         Layout();
         await Until(async () => { await Render(); return parsedAt == serial && outlineRows.Count == 60 && Outline.ActualHeight > 0; }, "The outline");
-        check(outlineRows[1].Title == "2 番目" && Hear(Outline).Any(item => item.Name == "1 番目"), "The outline has the headings without Markdown");
+        string[] Heard() => [.. Hear(Outline).Select(item => item.Name)];
+        for (int turn = 0; turn < 100 && !Heard().Contains("1 番目"); turn++) await Task.Delay(50);
+        check(outlineRows[1].Title == "2 番目" && Heard().Contains("1 番目"),
+            $"The outline has the headings without Markdown ({outlineRows[1].Title}; {string.Join(", ", Heard().Take(4))})");
         var reach = Links.TransformToVisual(Inspector).TransformPoint(default).Y;
         check(Outline.ActualHeight <= Inspector.ActualHeight * 0.5 && reach < Inspector.ActualHeight, "A long outline leaves room for the links");
         Jump(Start(40));
@@ -106,6 +187,13 @@ public sealed partial class Workspace
         check(Outline.ContainerFromIndex(39) is ListViewItem { IsSelected: true }, "The marked heading stays in sight in the outline");
         Scroller(Editor)!.ChangeView(null, 0, null, true);
         await Until(() => Task.FromResult(Outline.SelectedIndex == 0), "The mark follows the page");
+        string longer = current!.Path;
+        await Open((await vault.Save(new("短い見出し.md", "# 一\n## 二\n### 三\n## 四", ""))).Path);
+        showNarrowDetails = true;
+        Layout();
+        await Until(async () => { await Render(); return parsedAt == serial && outlineRows.Count == 4 && Outline.SelectedIndex == 0; }, "A short note marks its first heading");
+        await Open(longer);
+        await Until(async () => { await Render(); return parsedAt == serial && outlineRows.Count == 60; }, "The long note again");
 
         var (left, focus) = (prefs.Left, focused);
         prefs.Left = prefs.Right = showNarrowDetails = showNarrowRail = false;

@@ -2,6 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 const API: &str = "openai";
+const NEEDS: &str = "The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.";
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -87,7 +88,10 @@ fn field(row: &gtk::Box, title: &'static str, width: i32) -> (gtk::Entry, gtk::B
     entry.set_hexpand(true);
     entry.set_placeholder_text(Some(t("Default")));
     let select = tr!("Select {0}", title);
-    let button = named(gtk::Button::from_icon_name("pan-down-symbolic"), &select);
+    let button = named(
+        gtk::Button::builder().child(&icon(Icon::Unfold)).build(),
+        &select,
+    );
     button.set_tooltip_text(Some(&select));
     let control = gtk::Box::new(Horizontal, 0);
     control.add_css_class("linked");
@@ -108,11 +112,14 @@ pub(crate) struct Controls {
     options_revision: Cell<u64>,
     loading: Cell<bool>,
     ready: Cell<bool>,
+    checked: Cell<bool>,
     save: RefCell<Option<glib::SourceId>>,
     provider: gtk::ComboBoxText,
     connection: gtk::Button,
     status: gtk::Label,
     row: gtk::Box,
+    /// Says what the panel needs while no AI can answer.
+    setup: gtk::Box,
     model: gtk::Entry,
     select_model: gtk::Button,
     fetch: gtk::Button,
@@ -127,7 +134,7 @@ pub(crate) struct Controls {
 impl Controls {
     pub(crate) fn new(chat: &gtk::Box, mut settings: AgentSettings) -> Self {
         let header = gtk::Box::new(Horizontal, 6);
-        let provider = choice(t("AI assistant"));
+        let provider = choice(t("AI panel"));
         for (id, title) in [
             ("codex", "Codex"),
             ("claude", "Claude Code"),
@@ -148,15 +155,21 @@ impl Controls {
         }
         let connection = button(t("Connection…"), t("OpenAI-compatible API"));
         let status = caption("");
-        status.set_hexpand(true);
+        status.set_wrap(true);
+        status.set_lines(2);
+        // It has a line of its own, and none while there is nothing to say.
+        status.set_visible(false);
+        status.connect_label_notify(|status| status.set_visible(!status.label().is_empty()));
+        let gap = gtk::Box::new(Horizontal, 0);
+        gap.set_hexpand(true);
         status.add_css_class("dim-label");
         let stop = button(t("Stop"), t("Stop generation"));
         stop.set_sensitive(false);
-        let reset = button(t("New"), t("New conversation"));
-        let review = button(t("Review changes"), t("Review changes"));
+        let reset = button(t("New chat"), t("New chat"));
+        let review = button(t("Suggested changes"), t("Suggested changes"));
         header.append(&provider);
         header.append(&connection);
-        header.append(&status);
+        header.append(&gap);
         header.append(&stop);
         header.append(&reset);
         header.append(&review);
@@ -165,15 +178,24 @@ impl Controls {
         let row = gtk::Box::new(Horizontal, 8);
         let (model, select_model) = field(&row, t("Model"), 12);
         let fetch = named(
-            gtk::Button::from_icon_name("view-refresh-symbolic"),
-            t("Load models"),
+            gtk::Button::builder().child(&icon(Icon::Reload)).build(),
+            t("Fetch models"),
         );
-        fetch.set_tooltip_text(Some(t("Load models")));
+        fetch.set_tooltip_text(Some(t("Fetch models")));
         row.append(&fetch);
         let effort_row = gtk::Box::new(Horizontal, 8);
         let (effort, select_effort) = field(&effort_row, t("Reasoning effort"), 6);
         row.append(&effort_row);
         chat.append(&row);
+        chat.append(&status);
+        let setup = gtk::Box::new(Vertical, 8);
+        setup.set_visible(false);
+        setup.set_margin_top(8);
+        let needs = crate::commands::message(t(NEEDS));
+        needs.set_selectable(false);
+        needs.add_css_class("dim-label");
+        setup.append(&needs);
+        chat.append(&setup);
         let controls = Self {
             settings: RefCell::new(settings),
             key: RefCell::default(),
@@ -183,11 +205,13 @@ impl Controls {
             options_revision: Cell::default(),
             loading: Cell::default(),
             ready: Cell::default(),
+            checked: Cell::default(),
             save: RefCell::default(),
             provider,
             connection,
             status,
             row,
+            setup,
             model,
             select_model,
             fetch,
@@ -226,6 +250,19 @@ impl Controls {
         self.status.set_text(text);
         self.status
             .set_tooltip_text((!text.is_empty()).then_some(text));
+    }
+
+    /// Who answers now, and the address of the API that was entered.
+    pub(crate) fn state(&self) -> (String, String) {
+        let name = self.provider.active_text().unwrap_or_default();
+        (name.to_string(), self.settings.borrow().endpoint.clone())
+    }
+
+    /// Puts the keyboard on the way to the settings while nobody can answer yet.
+    pub(super) fn show_way(&self) {
+        if let Some(way) = self.setup.last_child().filter(|_| self.setup.is_visible()) {
+            way.grab_focus();
+        }
     }
 
     pub(super) fn title(&self) -> String {
@@ -417,10 +454,21 @@ impl Ui {
         self.prompt.set_editable(idle);
         self.send
             .set_sensitive(idle && c.ready.get() && c.options_ready.get());
+        let settings = c.settings.borrow();
+        let address = settings.provider != API || !settings.endpoint.is_empty();
+        c.setup
+            .set_visible(c.checked.get() && !(c.ready.get() && address));
     }
 
     pub(super) async fn check_agents(&self) -> Result<()> {
         let c = &self.assistant;
+        if c.setup.first_child() == c.setup.last_child() {
+            let open = button(t("AI settings"), t("AI settings"));
+            open.set_halign(gtk::Align::Start);
+            open.add_css_class("suggested-action");
+            self.wire(&open, "ai-settings");
+            c.setup.append(&open);
+        }
         self.refresh_agent_options(false);
         if c.settings.borrow().provider != API {
             let available = self.call("agentAvailability", json!({})).await?;
@@ -435,6 +483,7 @@ impl Ui {
                 });
             }
         }
+        c.checked.set(true);
         self.update_agent_controls();
         Ok(())
     }
@@ -524,13 +573,13 @@ impl Ui {
         if insecure
             && !self
                 .confirm(
-                    t("Load models"),
+                    t("Fetch models"),
                     &format!(
                         "{}\n{}",
                         endpoint,
                         t("HTTP sends the API key without encryption.")
                     ),
-                    t("Load models"),
+                    t("Fetch models"),
                 )
                 .await
         {

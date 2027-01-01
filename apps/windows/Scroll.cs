@@ -45,6 +45,9 @@ public sealed partial class Workspace
             {
                 FollowPage(false);
                 MarkHeadingSoon();
+                // The marks of a search move at once, and those of the lines that come follow.
+                foundShift.Y = foundScroll - view.VerticalOffset;
+                MarkFoundSoon();
                 // The room below the last line is only for writing there.
                 if (!args.IsIntermediate && Editor.Padding.Bottom > UsualRoom &&
                     view.VerticalOffset < view.ScrollableHeight - Editor.Padding.Bottom - 8) LeaveRoom(UsualRoom);
@@ -56,13 +59,17 @@ public sealed partial class Workspace
     private bool readerLeads;
     private void ConfigureReader()
     {
+        Preview.Tapped += (_, e) => TapTitle(e.GetPosition(Preview));
         PreviewBox.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, _) => readerLeads = true), true);
         PreviewBox.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => readerLeads = true), true);
         PreviewBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => { readerLeads = true; ReleaseHolds(); }), true);
-        ((ScrollViewer)PreviewBox.Child).ViewChanged += (_, _) =>
+        ((ScrollViewer)PreviewBox.Child).ViewChanged += (_, args) =>
         {
+            pageMoves = args.IsIntermediate;
+            LoadNearSoon();
             FollowPage(true);
             MarkHeadingSoon();
+            MarkFoundSoon();
         };
     }
     // What is at the top of one side comes to the top of the other.
@@ -211,7 +218,11 @@ public sealed partial class Workspace
             // A line that is cut at the edge is not the one that is being read. A picture is.
             if (line.Top < y - 1 && line.Height < view.ViewportHeight / 3 && Preview.GetPositionFromPoint(new(0, line.Bottom + 2)) is { } next)
                 line = (top = next).GetCharacterRect(LogicalDirection.Forward);
-            return new(SourceOf(top), line.Top - y);
+            int at = SourceOf(top);
+            // The lines of a note inside the open one have no place of their own. They are told from the
+            // line that names it, which can be above the edge.
+            double own = ReaderAt(at)?.GetCharacterRect(LogicalDirection.Forward) is { Height: > 0 } place && place.Top < line.Top ? place.Top : line.Top;
+            return new(at, own - y);
         }
         var doc = Editor.TextDocument;
         int first = doc.GetRangeFromPoint(new(0, view.VerticalOffset + 1), PointOptions.ClientCoordinates).StartPosition;
@@ -223,9 +234,7 @@ public sealed partial class Workspace
     // Where a character went that stood here before the text changed.
     private static int Moved(string before, string after, int at)
     {
-        if (ReferenceEquals(before, after)) return at;
-        var (start, end, next) = ChangedRange(before, after);
-        return Math.Clamp(at < start ? at : at >= end ? at + next - end : next, 0, after.Length);
+        return ReferenceEquals(before, after) ? at : Math.Clamp(TextChange.Moved(TextChange.Parts(before, after), at), 0, after.Length);
     }
 
     // A piece of the note in the reading view: where it comes from, and where its first character is.

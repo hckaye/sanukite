@@ -31,6 +31,19 @@ extension Desk {
             + knownFolders.map { VaultChoice(path: $0.path, folder: $0) }
     }
     func isOpen(_ choice: VaultChoice) -> Bool { core.root.path == choice.path }
+    /// The folder that was open last, in words. Its bookmark tells nothing while the folder is missing.
+    var awaitedFolder: String {
+        let bookmark = defaults.data(forKey: "lastFolder")
+        let known = defaults.data(forKey: Self.foldersKey).flatMap { try? JSONDecoder().decode([KnownFolder].self, from: $0) } ?? []
+        guard let path = known.last(where: { $0.bookmark == bookmark })?.path else {
+            return defaults.string(forKey: "vault") ?? tr("Folder")
+        }
+        #if os(macOS)
+        return (path as NSString).abbreviatingWithTildeInPath
+        #else
+        return (path as NSString).lastPathComponent
+        #endif
+    }
 
     /// Reads the list once the note is on the screen, and adds the vault that was just opened.
     func loadVaults(opened bookmark: Data? = nil) {

@@ -92,9 +92,11 @@ enum CodeColors {
     static let kinds: Set<String> = ["item1", "item2", "item3", "item4", "item5", "item6", "continued",
                                      "bullet", "task", "footnote", "quote", "block"]
     private static let level: CGFloat = 20, hang: CGFloat = 14, padding: CGFloat = 10
+    /// How strong the ground of code is, and on the ground that another note has already.
+    static let ground: CGFloat = 0.09, deepGround: CGFloat = 0.18
 
     static func apply(_ kind: String, at range: NSRange, to storage: NSTextStorage,
-                      base: NSParagraphStyle, accent: NoteColor) {
+                      base: NSParagraphStyle, accent: NoteColor, embedded: Bool = false) {
         func indent(_ lines: NSRange? = nil, _ change: (NSMutableParagraphStyle) -> Void) {
             let current = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle ?? base
             guard let style = current.mutableCopy() as? NSMutableParagraphStyle else { return }
@@ -126,7 +128,7 @@ enum CodeColors {
             }
             indent(storage.mutableString.paragraphRange(for: range)) { $0.firstLineHeadIndent += 16; $0.headIndent += 16 }
         case "block":
-            storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(0.09), range: range)
+            storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(embedded ? deepGround : ground), range: range)
             indent { $0.firstLineHeadIndent += padding; $0.headIndent += padding }
         case "continued":
             indent { $0.firstLineHeadIndent = $0.headIndent }
@@ -137,11 +139,11 @@ enum CodeColors {
     }
 
     /// Lines the columns up. The space in front of a cell is added to the hidden bar before it. With `wrapping`, the
-    /// columns of a table that is too wide wrap. Returns the left edges of the columns and the text of the cells,
+    /// columns of a table that is too wide wrap. With `breaking`, a cell can have lines of its own. Returns the left edges of the columns and the text of the cells,
     /// from the start of the table.
     @discardableResult
     static func draw(_ table: NoteTable, in window: NSRange, storage: NSTextStorage, base: NSParagraphStyle,
-                     accent: NoteColor, width: CGFloat, wrapping: Bool = false) -> (columns: [CGFloat], cells: [[NSRange]])? {
+                     accent: NoteColor, width: CGFloat, wrapping: Bool = false, breaking: Bool = false) -> (columns: [CGFloat], cells: [[NSRange]])? {
         let text = storage.mutableString
         guard table.end <= text.length, !table.align.isEmpty else { return nil }
         // A bar and the spaces beside it belong to no cell.
@@ -159,16 +161,6 @@ enum CodeColors {
         // Only a table that is on the screen as a whole is measured. A long note paints a part at a time.
         guard NSIntersectionRange(window, whole).length == whole.length, let first = rows.first else { return nil }
         for cell in first where cell.length > 0 { embolden(storage, cell) }
-        // A bar inside a cell has a backslash before it, which is no part of the text.
-        for cell in rows.joined() {
-            var rest = cell
-            while rest.length > 1 {
-                let bar = text.range(of: "\\|", options: .literal, range: rest)
-                guard bar.location != NSNotFound else { break }
-                storage.addAttributes(clear, range: NSRange(location: bar.location, length: 1))
-                rest = NSRange(location: NSMaxRange(bar), length: NSMaxRange(cell) - NSMaxRange(bar))
-            }
-        }
         let cells = rows.map { $0.map { NSRange(location: $0.location - table.start, length: $0.length) } }
 
         // The line of dashes under the heading.
@@ -183,7 +175,7 @@ enum CodeColors {
             storage.addAttribute(.paragraphStyle, value: thin, range: dashes)
         }
         var widths = [CGFloat](repeating: 0, count: table.align.count)
-        var sizes = rows.map { row in row.map { storage.attributedSubstring(from: $0).size().width } }
+        var sizes = rows.map { row in row.map { words(of: $0, in: storage).size().width } }
         func measure() {
             for column in widths.indices {
                 widths[column] = (sizes.compactMap { column < $0.count ? $0[column] : nil }.max() ?? 0) + padding * 2
@@ -192,7 +184,8 @@ enum CodeColors {
         measure()
         let available = width - 8
         var total = widths.reduce(0, +)
-        if wrapping && available > 0 && total > available {
+        let breaks = breaking && table.rows.contains { $0.contains { $0.text.contains("\n") } }
+        if available > 0, breaks || (wrapping && total > available) {
             hideDashes()
             return (wrap(table, rows: rows, wanted: widths, room: available, storage: storage, base: base, accent: accent, clear: clear), cells)
         }
@@ -203,7 +196,11 @@ enum CodeColors {
                 guard let font = value as? NoteFont, font.pointSize > 1 else { return }
                 storage.addAttribute(.font, value: font.withSize(font.pointSize * scale), range: place)
             }
-            sizes = rows.map { row in row.map { storage.attributedSubstring(from: $0).size().width } }
+            storage.enumerateAttribute(.formula, in: whole) { value, place, _ in
+                guard let formula = value as? PlacedFormula else { return }
+                storage.addAttribute(.formula, value: formula.scaled(scale), range: place)
+            }
+            sizes = rows.map { row in row.map { letters(of: $0, in: storage).size().width } }
             measure()
             total = widths.reduce(0, +)
         }
@@ -285,7 +282,7 @@ enum CodeColors {
         }
         storage.enumerateAttribute(.backgroundColor, in: range) { value, place, _ in if value == nil { bare.append(place) } }
         for (style, place) in styles { storage.addAttribute(.paragraphStyle, value: style, range: place) }
-        for place in bare { storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(0.09), range: place) }
+        for place in bare { storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(ground), range: place) }
     }
 
     private static func embolden(_ storage: NSTextStorage, _ range: NSRange) {

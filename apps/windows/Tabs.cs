@@ -7,19 +7,40 @@ namespace Sanukite.Desktop;
 
 public sealed partial class Workspace
 {
-    private readonly Stack<string> recentlyClosed = [];
+    // With the places that they had in the strip.
+    private readonly Stack<(string Path, int Index, bool Pinned)> recentlyClosed = [];
     private const string TabFormat = "app.sanukite.tab";
     private (Vault Owner, string Path)? draggingTab;
     private string? ActiveTab => sheetVisible ? sheet?.Path : current?.Path;
     private Task OpenTab(string path) => IsSource(path) ? OpenSheet(path) : Open(path);
 
-    private Task CycleTab(int direction)
+    // Goes past a tab that cannot be read, and names it once.
+    private async Task CycleTab(int direction)
     {
-        var tabs = session.Tabs;
-        int index = tabs.FindIndex(path => path == ActiveTab);
-        return index < 0 || tabs.Count < 2 ? Task.CompletedTask
-            : OpenTab(tabs[(index + direction + tabs.Count) % tabs.Count]);
+        string[] tabs = [.. session.Tabs];
+        string? start = ActiveTab;
+        int index = Array.IndexOf(tabs, start);
+        if (index < 0) return;
+        (string Path, string Reason)? unread = null;
+        bool opened = false;
+        for (int step = 1; step < tabs.Length && !opened; ++step)
+        {
+            string tab = tabs[(index + direction * step + tabs.Length) % tabs.Length];
+            try
+            {
+                await OpenTab(tab);
+                toldUnread.Remove(tab);
+                opened = true;
+            }
+            catch (IOException problem) when (ActiveTab == start) { unread ??= (tab, problem.Message); }
+        }
+        if (unread is not var (path, reason) || !toldUnread.Add(path) && opened) return;
+        // Text that is not saved matters more.
+        if (Notice is not { IsOpen: true, Severity: InfoBarSeverity.Error }) Message(Unread(path, reason), InfoBarSeverity.Warning);
     }
+    // The tabs that the keys went past, as long as they cannot be read.
+    private readonly HashSet<string> toldUnread = [];
+    private static string Unread(string path, string reason) => Tr("“{0}” couldn’t be opened. {1}", NoteTitle(path), reason);
 
     private Task SelectTab(int number)
     {
@@ -136,19 +157,61 @@ public sealed partial class Workspace
 
     private async Task ReopenTab()
     {
-        while (recentlyClosed.TryPop(out var path))
+        string? away = null;
+        foreach (var tab in recentlyClosed.ToArray())
         {
-            if (session.Tabs.Contains(path) || await vault.Lacks(path)) continue;
-            await OpenTab(path);
+            if (session.Tabs.Contains(tab.Path)) { Unclose(tab.Path); continue; }
+            // Its file can come back, and then so can the tab.
+            if (await vault.Lacks(tab.Path)) { away ??= tab.Path; continue; }
+            Unclose(tab.Path);
+            await OpenTab(tab.Path);
+            if (ActiveTab != tab.Path) return;
+            if (tab.Pinned) PinTab(tab.Path);
+            ReorderTab(tab.Path, tab.Index);
             return;
         }
+        if (away != null) Message(Tr("“{0}” was deleted.", NoteTitle(away)));
     }
+    private void Unclose(string path)
+    {
+        var others = recentlyClosed.Where(tab => tab.Path != path).Reverse().ToArray();
+        recentlyClosed.Clear();
+        foreach (var tab in others) recentlyClosed.Push(tab);
+    }
+    // What opens in the place of a tab that goes: the nearest one after it, or else before it, that can be
+    // read. Another one stays, and says why when somebody chooses it. An HTML page comes without a note.
+    private async Task<(string Path, Note? Note)?> Beside(string path, bool notes = false)
+    {
+        var owner = vault;
+        var tabs = session.Tabs.ToArray();
+        int index = Array.IndexOf(tabs, path);
+        if (index < 0) index = tabs.Length;
+        foreach (string tab in tabs.Skip(index + 1).Concat(tabs.Take(index).Reverse()))
+        {
+            bool page = IsSource(tab);
+            if (notes && page || current is { Version.Length: 0 } && current.Path == tab || await owner.Lacks(tab)) continue;
+            try
+            {
+                if (!page) return (tab, await owner.Read(tab));
+                if (sheet?.Path != tab) await owner.Run("sourceRead", new() { ["path"] = tab });
+                return (tab, null);
+            }
+            catch (IOException) { }
+        }
+        return null;
+    }
+    // The same for the note, which stands behind an HTML page too. Without any it is a new one.
+    private async Task<Note> Neighbour(string path) =>
+        await Beside(path, notes: true) is { Note: { } note } ? await WithLooks(note) : Blank();
     private void RemoveTab(string path)
     {
-        if (!session.Tabs.Remove(path)) return;
-        session.Pinned.Remove(path);
+        int index = session.Tabs.IndexOf(path);
+        if (index < 0) return;
+        session.Tabs.RemoveAt(index);
+        bool pinned = session.Pinned.Remove(path);
         pasts.RemoveAll(past => past.Path == path);
-        if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push(path);
+        seen.RemoveAll(note => note.Path == path);
+        if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push((path, index, pinned));
     }
 
     private void PinTab(string path)
@@ -172,15 +235,17 @@ public sealed partial class Workspace
     // Closes the tabs beside this one. Those with a fixed place stay.
     private async Task CloseOthers(string path)
     {
-        path = Settled(path);
         await OpenTab(path);
+        // A new note can have got its name by this.
+        path = Settled(path);
         if (ActiveTab != path) return;
         await Navigate(async () =>
         {
             if (sheet != null && sheet.Path != path && !session.Pinned.Contains(sheet.Path) && !await LeaveSheet()) return;
+            // Behind a page that stays alone waits a new note, which has no tab until it is shown.
+            if (IsSource(path) && current is { Version.Length: > 0 } note && !session.Pinned.Contains(note.Path)) LoadNote(Blank(), reveal: false);
             foreach (var other in session.Tabs.ToArray())
-                if (other != path && !session.Pinned.Contains(other) && (!IsSource(path) || current?.Path != other))
-                    RemoveTab(other);
+                if (other != path && !session.Pinned.Contains(other)) RemoveTab(other);
             UpdateTitle();
         });
     }

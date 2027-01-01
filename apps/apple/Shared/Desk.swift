@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import SwiftUI
 #if os(iOS)
@@ -62,6 +61,9 @@ struct Position: Codable {
     var length: Int? = nil
     /// The line that the page shows, which stays right where styles or another width change the height of lines.
     var spot: PageSpot? = nil
+    /// The place of its tab, once that is closed, and whether the tab had a fixed place.
+    var tab: Int? = nil
+    var pinned: Bool? = nil
 }
 struct SearchPosition: Equatable {
     struct Page: Equatable {
@@ -93,6 +95,10 @@ private struct VaultSnapshot {
     let bookmark: Data?
     let position: Position?
     let note: Note?
+    /// The note of the last time is gone from its place.
+    let lost: Bool
+    /// Why the note of the last time cannot be read although it is there.
+    let unread: String?
 
     init(_ core: Core, defaults: UserDefaults, automatic: Bool) throws {
         self.core = core
@@ -103,20 +109,29 @@ private struct VaultSnapshot {
             try? JSONDecoder().decode(Position.self, from: $0)
         }
         position = saved
-        if let position = saved {
-            let read = { try core.decoded(Note.self, "read", ["path": position.path]) }
-            // The folder opens without a note that another app or device has deleted.
-            if core.lacks(position.path) { note = nil }
-            else if automatic && core.selectedFolder { note = try read() }
-            else { note = try? read() }
-        } else {
-            note = nil
+        // The folder opens without a note that another app or device has deleted or moved. It is looked for then.
+        let gone = saved.map { core.lacks($0.path) } ?? false
+        var found: Note?, reason: String?
+        if let saved, !gone {
+            do { found = try core.decoded(Note.self, "read", ["path": saved.path]) }
+            catch {
+                // One note does not keep its folder closed. At the start, a folder that fails itself does not open.
+                if automatic && core.selectedFolder { _ = try core.process("movedFrom") }
+                reason = error.localizedDescription
+            }
         }
+        note = found
+        lost = gone
+        unread = reason
     }
 }
 
 @MainActor protocol EditorLink: AnyObject {
     func capture()
+    /// Takes the word that an input method has not confirmed yet as it stands.
+    func takeWord()
+    /// Puts other lines into the text, as one step that can be taken back. False where the view does not have the text.
+    func take(_ change: TextMove) -> Bool
     func insert(_ value: String, completion: Bool)
     @discardableResult func replace(_ edit: NoteEdit) -> Bool
     /// Writes into the box of a task and moves neither the caret nor the page.
@@ -135,18 +150,27 @@ private struct VaultSnapshot {
     func follow(_ spot: PageSpot)
     /// Gives the lines that an edit changed their looks, or all of the page without one.
     func restyle(_ change: LookChange?)
+    /// Gives the keyboard away, where the text has it.
+    func letGo()
 }
 extension EditorLink {
     var spot: PageSpot? { nil }
+    func takeWord() {}
+    func take(_ change: TextMove) -> Bool { false }
     func follow(_ spot: PageSpot) {}
     func restyle(_ change: LookChange?) {}
+    func letGo() {}
 }
 
 @MainActor final class Desk: ObservableObject {
     enum SyncPhase { case checking, unavailable, unlinked, missingKey, review, active }
     let cloud = Official()
     let assistant = AssistantPanel()
-    @Published var core = Core(root: Core.local.appendingPathComponent(tr("Notes")), external: false)
+    /// The desks of all windows. They tell each other what they do in the same vault.
+    static let windows = NSHashTable<Desk>.weakObjects()
+    @Published var core = Core(root: Core.local.appendingPathComponent(tr("Notes")), external: false) {
+        didSet { if core.owner != ObjectIdentifier(self) { core.owner = ObjectIdentifier(self) } }
+    }
     @Published var localVaults: [String] = []
     @Published var knownFolders: [KnownFolder] = []
     @Published var note = Note(path: "", text: "", version: "")
@@ -158,12 +182,23 @@ extension EditorLink {
     @Published private(set) var syncFailure: String?
     @Published var problem = "" {
         didSet {
+            // A notice that leads to the drafts tells of all of them. Another problem that takes its place only
+            // stands before it.
+            if draftsWait { draftsHeld = !problem.isEmpty }
             draftsWait = false
+            folderWaits = false
             if !problem.isEmpty && problem != oldValue { announce(problem) }
+            if problem.isEmpty && draftsHeld { seekDrafts() }
         }
     }
     /// The problem is about text under the drafts, so its line leads there.
     @Published var draftsWait = false
+    /// The problem is about the folder that did not open, so its line offers to try again.
+    @Published private(set) var folderWaits = false
+    /// What was said about syncs that did not work.
+    private(set) var syncTrouble = SyncTrouble()
+    /// How the problem was put that is over once the note is saved.
+    private var saveTroubles: [String] = []
     /// The last save of the open note did not work, and its text is still only here.
     @Published private(set) var saveFailed = false
     @Published var news: News?
@@ -179,7 +214,7 @@ extension EditorLink {
     private var afterPanel: (@MainActor () -> Void)?
     /// The pointer rests on the news, perhaps on the way to its button.
     var newsHeld = false
-    @Published private(set) var syncPhase = SyncPhase.checking
+    @Published var syncPhase = SyncPhase.checking
     @Published private(set) var syncID = UUID()
     @Published private(set) var provider = ""
     @Published private(set) var destination = ""
@@ -192,7 +227,13 @@ extension EditorLink {
     @Published var panel: Panel? {
         didSet {
             if oldValue != panel {
-                if oldValue == nil { keepFocus() }
+                if oldValue == nil {
+                    #if os(iOS)
+                    if !editorFocused { focused = nil }
+                    #endif
+                    keepFocus()
+                }
+                if panel != nil { sheetStands = true }
                 panelSession = UUID()
                 missingLink = nil
                 deletion = nil
@@ -209,7 +250,11 @@ extension EditorLink {
     /// The list of the changes opens on those that were approved.
     private(set) var approvalsFirst = false
     @Published var mode = Editing.live {
-        didSet { if mode != .read { written = mode } }
+        didSet {
+            if mode != .read { written = mode }
+            // The reading view alone begins with the text as it is now.
+            else if reading != nil && !pageIsCurrent { reading = nil }
+        }
     }
     /// The view that the note was written in last, for the way back from the reading view.
     private var written = Editing.live
@@ -234,6 +279,10 @@ extension EditorLink {
     @Published var closed: [Position] = []
     var tabPositions: [String: Position] = [:]
     @Published var document = 0
+    /// Another note comes to the screen because a person asked for it, and the keyboard comes with it.
+    private(set) var takesKeyboard = true
+    /// The note took the place of one that vanished. What is typed on must not land in it.
+    private(set) var leavesKeyboard = false
     private(set) var textGeneration = 0
     @Published var paint = 0
     let formulas = FormulaBook()
@@ -241,9 +290,16 @@ extension EditorLink {
     let embeds = EmbedBook()
     /// The looks of the text. They follow every key, so the views hear of them only with the next `paint`.
     private(set) var structure = Markdown()
+    /// The callouts that were folded or opened by hand. What the note says about the others counts.
+    var folding: [FoldKey: Bool] = [:]
+    /// A place that somebody went to before the looks of the note are known.
+    private var sought: Int?
     /// The text that they belong to.
     private var parsedText = ""
     @Published var reading: EmbeddedReading?
+    /// The change of the text that the reading view has already. Beside the text, an older page stays until the next
+    /// one is ready, so that other notes do not come and go with every pause in the typing.
+    private var readRevision = -1
     @Published private(set) var searchPosition = SearchPosition(query: "")
     @Published private(set) var searching = false
     @Published private var nextCursor: String?
@@ -253,6 +309,13 @@ extension EditorLink {
     }
     var hasNextPage: Bool { nextCursor?.isEmpty == false }
     @Published var hits: [Hit] = []
+    /// The path for the words of the search, where no note has it yet.
+    @Published private(set) var offered: String?
+    /// The rows are those of some words, and not of an empty field.
+    @Published private(set) var answered = false
+    /// What was typed into conflicts, by their notes. It stays until they are resolved.
+    var merges: [String: String] = [:]
+    func mergeKey(_ record: Version) -> String { core.root.path + "/" + (record.path ?? record.id) }
     @Published var incoming = LinkedMentions()
     private var incomingPath: String?
     @Published var choices: [String] = []
@@ -264,9 +327,33 @@ extension EditorLink {
     }
     /// The note whose text had the keyboard when something came over it.
     private var focused: Int?
+    /// A sheet is still on the screen, although its panel may be closed already.
+    private(set) var sheetStands = false
     private var choiceHeading: String?
+    private var choiceTab = false
+    /// What other programs did in the folder since the last look at it.
+    private var heard: Set<String> = []
+    private var heardMore = false
+    private var hearing: Task<Void, Never>?
+    /// The open note whose file is gone, until it is known what became of it.
+    private(set) var missed: (path: String, look: UUID)?
+    /// What a save said that found no file. It is told once nobody knows where the note is.
+    private var missTrouble: String?
+    /// The note whose loss was told. A pause in the typing does not tell it again.
+    private var missTold: String?
+    /// What a save left among the drafts whose file was gone.
+    private var leftDraft: (path: String, version: String, text: String)?
+    /// Other tabs whose files are gone, until it is known what became of them.
+    var lostTabs: Set<String> = []
+    var seeksTabs = false
+    /// The notes that cannot be read and were named when something went past them, or when they were open.
+    var toldUnread: Set<String> = []
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
+    /// Where the brackets or the "#" of the typed name stand.
+    private var matchingMark: Int?
+    /// The name that gets no candidates, since Escape closed them. After a tag was taken, only as long as it stays as it is.
+    private var refused: (mark: Int, typed: String?)?
     /// The line where the typed name begins. The candidates open next to it.
     @Published private(set) var suggestionLine: CGRect?
     private var matchingCaret = 0
@@ -289,9 +376,13 @@ extension EditorLink {
     var sourceText = ""
     var sourceNext: (@MainActor () -> Void)?
     var sourceSaving = false
+    /// The unsaved source is on the disk of this device too.
+    var sourceKept = false
     var sourceVault: Core?
     private var quickLookScope: URL?
     @Published var records: [Version] = []
+    /// The note that the versions in the list are from. Another one can come to the screen while they are read.
+    private(set) var historyOf = ""
     @Published private(set) var olderThan: String?
     @Published var proposal: Proposal?
     @Published private(set) var commandList: CommandList?
@@ -354,6 +445,8 @@ extension EditorLink {
     @Published private(set) var treeRows: [VaultEntry] = []
     /// Remembered for each vault.
     @Published private(set) var sort = VaultSort.name
+    /// The list has the attachments among the notes. Remembered for each vault too.
+    @Published private(set) var showsAttachments = false
     @Published private(set) var bookmarks: [String] = []
     /// The suggested changes that nobody has decided about.
     @Published private(set) var waiting = 0
@@ -361,15 +454,28 @@ extension EditorLink {
     @Published private(set) var collapsed: Set<String> = []
     private var inventoryRevision = 0
     private var draftsSought = false
+    /// Text that was not saved is told of once the notice that is there now is gone.
+    private var draftsHeld = false
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
-    @Published private(set) var syncing = false
-    private var syncAgain = false
+    /// The sync of the vault that runs, whichever window began it.
+    @Published private(set) var syncRun: SyncRun?
+    var syncing: Bool { syncRun != nil }
+    /// What a sync does. The tests have no service.
+    var transfer: @MainActor (Desk, SyncRun) async throws -> SyncResult = { desk, run in try await desk.send(run) }
+    /// When the last sync ended, whether it worked or not.
+    private var syncedAt = ContinuousClock.now
+    /// Somebody asked for the next sync and waits for an answer.
+    private var syncAsked = false
+    /// The sync that runs is the one that somebody asked for here.
+    private var syncAnswers = false
     let defaults: UserDefaults
     private let restore: @Sendable (Data, Bool) throws -> Core
     init(defaults: UserDefaults = .standard,
          restore: @escaping @Sendable (Data, Bool) throws -> Core = { try Core.restore($0, osSync: $1) }) {
         self.defaults = defaults
         self.restore = restore
+        core.owner = ObjectIdentifier(self)
+        Self.windows.add(self)
     }
     private var position: Position {
         if let now = editor?.spot { spot = now }
@@ -405,11 +511,15 @@ extension EditorLink {
         startup = nil
         core = .scratch
         syncPhase = .unlinked
-        if announce { problem = tr("The folder couldn’t be opened. Using the scratchpad.") }
-        if mode == .read { mode = .live }
+        if announce { tellFolder() }
         show(untitled(), keepPanel: panel != nil)
         refreshLibrary()
         loadVaults()
+    }
+    /// Says which folder did not open. It stays the vault of the next start until the person opens another one.
+    private func tellFolder() {
+        problem = tr("“{0}” couldn’t be opened. Its notes are not lost. Using the scratchpad.", awaitedFolder)
+        folderWaits = canReconnect
     }
     func perform(_ body: @escaping @MainActor () async throws -> Void) {
         Task {
@@ -418,14 +528,19 @@ extension EditorLink {
             catch { problem = error.localizedDescription }
         }
     }
-    func present(_ item: Panel) {
+    /// An action does not wait for an input method. The word is taken as it stands.
+    func takeWord() {
+        sourceEditor?.takeWord()
         editor?.capture()
+    }
+    func present(_ item: Panel) {
+        takeWord()
         guard !composing else { problem = tr("Finish text input first."); return }
         guard item != .templates || editable else { return }
         // A menu command can arrive over the source of an HTML app: unsaved text is settled first.
         leaveSource { self.panel = item }
     }
-    private func keepFocus() {
+    func keepFocus() {
         #if os(iOS)
         if editorFocused { focused = document }
         #endif
@@ -460,6 +575,7 @@ extension EditorLink {
     }
     /// The sheet over the note is gone from the screen.
     func panelClosed() {
+        sheetStands = false
         if let next = afterPanel {
             afterPanel = nil
             next()
@@ -484,17 +600,19 @@ extension EditorLink {
         }
     }
     func turnSidebar() { sidebarTurns += 1 }
-    func toggleReading() { switchMode(mode == .read ? written : .read) }
+    /// The view that the button in the header leads to.
+    var otherMode: Editing { mode == .read ? written : .read }
+    func toggleReading() { switchMode(otherMode) }
     // Menu and hardware-keyboard commands. A key equivalent can arrive during
     // composition, so each one checks the live state of the editor first.
     func switchMode(_ next: Editing) {
-        editor?.capture()
+        takeWord()
         guard !composing else { problem = tr("Finish text input first."); return }
         mode = next
     }
     func togglePreview() {
         guard wide else { return }
-        editor?.capture()
+        takeWord()
         splitPreview = focusMode || !splitPreview
         focusMode = false
     }
@@ -503,12 +621,12 @@ extension EditorLink {
         editor?.findMatch(step)
     }
     func find(replace: Bool = false) {
-        editor?.capture()
+        takeWord()
         guard ready, !busy, !composing, panel == nil else { return }
         editor?.find(replace: replace && mode != .read)
     }
     func searchVault() {
-        editor?.capture()
+        takeWord()
         guard ready, !busy, !composing, panel == nil || panel == .commands else { return }
         if selection.length > 0, let range = Range(selection, in: source) {
             query = String(source[range]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -516,19 +634,20 @@ extension EditorLink {
         panel = .library
     }
     func searchTag(_ tag: String) {
+        takeWord()
         guard !tag.isEmpty, !busy, !composing else { return }
         query = "tag:#" + tag
         panel = .library
     }
     func syncNow() {
-        if syncPhase == .active { sync() }
-        else if core.selectedFolder && syncPhase == .unlinked { sync(); refreshLibrary() }
+        if syncPhase == .active { sync(asked: true) }
+        else if core.selectedFolder && syncPhase == .unlinked { sync(asked: true); refreshLibrary() }
         else if !busy { present(.sync) }
     }
     /// Runs an action after the open note is saved. One that leaves the note is not held back by a
     /// note that cannot be saved: its text is kept, and the person hears where.
     func transition(leaving: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
-        editor?.capture()
+        takeWord()
         guard !busy else { return }
         guard !composing else { problem = tr("Finish text input first."); return }
         // The same for a command that opens another note or Vault under the panel.
@@ -539,9 +658,14 @@ extension EditorLink {
         busy = true
         // An explicit action takes priority even if a previous load has already
         // enqueued its result and the main actor has yet to consume it.
+        let early = !ready && defaults.data(forKey: "folder") != nil
         if !ready { offline(announce: false) }
         perform {
-            defer { self.busy = false }
+            defer {
+                self.busy = false
+                // Nobody should write into the scratchpad without knowing it.
+                if early && self.core.isScratch && self.problem.isEmpty { self.tellFolder() }
+            }
             guard leaving else {
                 try await self.flush()
                 guard !self.dirty else { throw Failure(tr("Save your changes before switching notes.")) }
@@ -565,7 +689,6 @@ extension EditorLink {
     }
     private func open(automatic: Bool = false, selected: Bool = true,
                       resolve: @escaping @Sendable () throws -> Core) async throws {
-        guard !syncing else { throw Failure(tr("Wait for sync to finish.")) }
         // Files can block inside URL resolution, bookmarking or coordination.
         // Only the stream can deliver a snapshot. Finishing it releases the
         // caller without waiting for an uncooperative OS operation to return.
@@ -592,7 +715,10 @@ extension EditorLink {
         var iterator = stream.makeAsyncIterator()
         guard let snapshot = try await iterator.next(), !automatic || !ready else { throw CancellationError() }
         try Task.checkCancellation()
-        guard !syncing else { throw Failure(tr("Wait for sync to finish.")) }
+        // A sync holds nobody in its vault.
+        let left = syncRun
+        syncRun = nil
+        left?.leave()
         let next = snapshot.core, bookmark = snapshot.bookmark
         let previous = snapshot.note, saved = snapshot.position
         listing?.cancel()
@@ -609,6 +735,7 @@ extension EditorLink {
         closeQuickLook()
         core = next
         sort = VaultSort(rawValue: defaults.string(forKey: "sort." + next.root.path) ?? "") ?? .name
+        showsAttachments = defaults.bool(forKey: "showAttachments." + next.root.path)
         defaults.set(bookmark, forKey: "folder")
         if let bookmark {
             defaults.set(bookmark, forKey: "lastFolder")
@@ -624,6 +751,9 @@ extension EditorLink {
         tabPositions = [:]
         journals = []
         journal = TextJournal("")
+        named = ("", "")
+        lostTabs = []
+        toldUnread = []
         query = ""
         hits = []
         syncID = UUID()
@@ -637,16 +767,19 @@ extension EditorLink {
         lastApproval = nil
         connection = core.external ? "Synced Folder" : "On This Device"
         syncFailure = nil
+        syncTrouble = SyncTrouble()
+        syncAsked = false
+        draftsHeld = false
         problem = ""
         news = nil
         draftsSought = false
-        // A blank note takes text at once.
-        if previous == nil, mode == .read { mode = .live }
         show(previous ?? untitled(), at: previous == nil ? nil : saved)
-        if previous == nil && !automatic && next.selectedFolder { panel = .library }
+        if previous == nil && snapshot.unread == nil && !automatic && next.selectedFolder { panel = .library }
         refreshLibrary()
         loadVaults(opened: bookmark)
         if syncPhase == .checking { restoreSync() }
+        if snapshot.lost, let saved { seekLast(saved) }
+        if let reason = snapshot.unread, let saved { tellUnread(saved.path, reason) }
     }
     func choose(_ url: URL, osSync: Bool) {
         transition(leaving: true) { try await self.open(Core(root: url, external: osSync, selected: true)) }
@@ -654,8 +787,14 @@ extension EditorLink {
     func reconnect() {
         transition(leaving: true) {
             guard let data = self.defaults.data(forKey: "lastFolder") else { return }
-            let osSync = self.defaults.object(forKey: "lastFolderOS") as? Bool ?? true
-            try await self.open { [restore = self.restore] in try restore(data, osSync) }
+            let osSync = self.defaults.object(forKey: "lastFolderOS") as? Bool ?? true, waits = self.folderWaits
+            // The same words come again where the folder is still not there.
+            if waits { self.problem = "" }
+            do { try await self.open { [restore = self.restore] in try restore(data, osSync) } }
+            catch {
+                guard waits, !(error is CancellationError) else { throw error }
+                self.tellFolder()
+            }
         }
     }
     func openFolder(_ folder: KnownFolder) {
@@ -665,7 +804,7 @@ extension EditorLink {
         transition(leaving: true) { try await self.open(.scratch) }
     }
     func saveLocally() {
-        editor?.capture()
+        takeWord()
         guard !busy, !composing, core.selectedFolder else { return }
         let target = Core.scratch, path = untitled().path, text = source
         busy = true
@@ -694,13 +833,13 @@ extension EditorLink {
     @Published private(set) var pdf: PdfFile?
     /// A note as PDF. The open note is taken with its unsaved text.
     func exportPdf(_ path: String? = nil) {
-        editor?.capture()
+        takeWord()
         guard ready else { return }
         guard !composing else { problem = tr("Finish text input first."); return }
         let path = path ?? note.path
         let text = path == note.path ? source : nil
         leaveSource {
-            self.problem = ""
+            self.dropProblem()
             self.pdf = nil
             self.panel = .pdf
             let session = self.panelSession, core = self.core, typography = EditorPreferences().typography
@@ -726,9 +865,10 @@ extension EditorLink {
     }
     /// The provisional path of the last note that got its name, and that name.
     private var named = (from: "", to: "")
-    /// A menu or a sheet may still hold the provisional path of a note that was saved meanwhile.
-    private func settled(_ path: String) -> String { path == named.from ? named.to : path }
-    private func untitled() -> Note {
+    /// A menu or a sheet may still hold the provisional path of a note that was saved meanwhile. A path that is in the
+    /// list stands for the note that it names.
+    private func settled(_ path: String) -> String { path == named.from && !tree.contains(path) ? named.to : path }
+    func untitled() -> Note {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "yyyy-MM-dd HHmmss-SSS"
@@ -754,27 +894,30 @@ extension EditorLink {
         transition(leaving: true) {
             let clock = Self.localTime(now)
             let daily = try await self.core.get(Note.self, "dailyNote", ["date": clock.date, "time": clock.time])
-            self.openInTab(daily)
+            self.openInTab(daily, looks: await self.looks(of: daily))
             self.refreshLibrary(index: false)
             if self.linked { self.sync() }
+            if daily.text.isEmpty { await self.beginWriting() }
         }
     }
-    private func openInTab(_ next: Note) {
+    private func openInTab(_ next: Note, looks: Markdown? = nil) {
         if note.path == next.path && note.version == next.version {
             panel = nil
             return
         }
-        if !note.version.isEmpty && note.path != next.path {
-            leave(BackEntry(position: position, blank: false, search: nil, anchor: nil, reopen: false))
-        }
-        show(next, at: tabPositions[next.path])
+        if !note.version.isEmpty && note.path != next.path { leave(BackEntry(position: position, blank: false, search: found, anchor: nil, reopen: false)) }
+        show(next, at: tabPositions[next.path], looks: looks)
+        query = ""
     }
+    /// The search in the list, for the way back to it.
+    private var found: SearchPosition? { searchPosition.term.isEmpty ? nil : searchPosition }
     func insertTemplate(_ path: String, now: Date = Date()) {
         guard panel == .templates, editable else { return }
         let session = panelSession, generation = document
         transition {
             guard self.panelSession == session, self.document == generation else { return }
-            let title = VaultEntry(path: self.note.path, kind: .note).title
+            // A note without a name has none for the template either.
+            let title = self.note.version.isEmpty ? "" : VaultEntry(path: self.note.path, kind: .note).title
             let clock = Self.localTime(now)
             let result = try await self.core.get(TextResult.self, "templateText",
                 ["path": path, "title": title, "date": clock.date, "time": clock.time])
@@ -785,16 +928,45 @@ extension EditorLink {
             self.panel = nil
         }
     }
-    func show(_ value: Note, at pos: Position? = nil, keepPanel: Bool = false, heading: String? = nil) {
+    /// What a note looks like, so that its page does not begin as plain text. The page before it stays that long. A
+    /// very long note would take longer than somebody waits, and gets its looks later.
+    func looks(of value: Note) async -> Markdown? {
+        guard !value.text.isEmpty, value.text.utf16.count <= 150_000, mode != .source || isSplit else { return nil }
+        let (stream, done) = AsyncStream<Markdown?>.makeStream(), current = core
+        Task.detached(priority: .userInitiated) {
+            done.yield(try? current.parse(value.text, path: value.path))
+            done.finish()
+        }
+        let timer = Task {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            done.finish()
+        }
+        defer { timer.cancel() }
+        for await found in stream { return found }
+        return nil
+    }
+    func looks(ofAny value: Note?) async -> Markdown? {
+        guard let value else { return nil }
+        return await self.looks(of: value)
+    }
+    func show(_ value: Note, at pos: Position? = nil, keepPanel: Bool = false, heading: String? = nil, byHand: Bool = true,
+              looks: Markdown? = nil) {
+        takesKeyboard = byHand
+        leavesKeyboard = false
+        if value.path != note.path && value.version != note.version { folding = [:] }
+        // A blank note takes text at once, whatever the last note was shown in.
+        if value.version.isEmpty && value.text.isEmpty && mode == .read { mode = writing.view == .source ? .source : .live }
         revision += 1
         capturedRevision = revision
         textGeneration += 1
         turnJournal(to: value)
         note = value
+        toldUnread.remove(value.path)
         source = value.text
         dirty = false
         let count = value.text.utf16.count
-        let start = min(max(pos?.index ?? 0, 0), count)
+        let start = min(max(pos?.index ?? Markdown.afterProperties(in: value.text), 0), count)
+        sought = pos?.length ?? 0 > 0 ? start : nil
         selection = NSRange(location: start, length: min(max(pos?.length ?? 0, 0), count - start))
         scroll = pos?.scroll ?? 0
         spot = pos?.spot
@@ -802,6 +974,7 @@ extension EditorLink {
         if !keepPanel || panel == .commandList { panel = nil }
         composing = false
         dismissMatching()
+        refused = nil
         choices = []
         missingLink = nil
         deletion = nil
@@ -813,20 +986,67 @@ extension EditorLink {
         if !keepPanel && cover != nil { cover = nil }
         pictures.forget()
         embeds.forget()
-        saveFailed = false
+        saveWorked()
+        leftDraft = nil
         counts = nil
+        if let looks {
+            take(looks, of: value.text, at: revision)
+            if let place = sought { unfold(around: place) }
+        }
         document += 1
+        #if os(iOS)
+        // With real keys, the text takes them as soon as the sheet over it is gone.
+        if byHand, RealKeys.ready, sheetStands || fileAction != nil { focused = document }
+        #endif
         status = value.version.isEmpty ? "New Note" : "Saved"
         reveal(value.path)
         remember()
-        analyze(heading: heading)
+        analyze(heading: heading, painted: looks != nil)
         refresh()
     }
     /// Another text of a note came into its file.
     func reload(_ saved: Note) {
-        if note.path == saved.path { show(saved, at: position) } else { openInTab(saved) }
+        if note.path == saved.path { renew(saved, keepPanel: false) } else { openInTab(saved) }
         refreshLibrary(index: false)
         if linked { sync() }
+    }
+    /// Another text of the open note came from somewhere else. The page takes it as one change that can be taken back,
+    /// so that the caret stays at its words and the page at its lines.
+    private func renew(_ latest: Note, keepPanel: Bool) {
+        guard let change = TextMove(from: source, to: latest.text) else {
+            // Only the version is another one.
+            idle?.cancel()
+            note = latest
+            dirty = false
+            status = "Saved"
+            saveWorked()
+            if !keepPanel || panel == .commandList { panel = nil }
+            return
+        }
+        let place = change.place(position)
+        if !dirty, !needsSnapshot, let sourceEditor {
+            spot = place.spot
+            if sourceEditor.take(change), source.utf8.elementsEqual(latest.text.utf8) {
+                idle?.cancel()
+                note = latest
+                dirty = false
+                status = "Saved"
+                saveWorked()
+                if !keepPanel || panel == .commandList { panel = nil }
+                remember()
+                refresh()
+                return
+            }
+        }
+        show(latest, at: place, keepPanel: keepPanel, byHand: false)
+    }
+    /// The text is in its file, or in another place that a person chose.
+    private func saveWorked() {
+        saveFailed = false
+        if saveTroubles.contains(problem) { problem = "" }
+        saveTroubles = []
+        missTrouble = nil
+        missTold = nil
     }
     /// A new way from here. The one that was ahead is given up.
     private func leave(_ entry: BackEntry) {
@@ -839,6 +1059,7 @@ extension EditorLink {
                 tabs.append(note.path)
                 saveTabs()
             }
+            if closed.contains(where: { $0.path == note.path }) { closed.removeAll { $0.path == note.path } }
             tabPositions[note.path] = position
             defaults.set(try? JSONEncoder().encode(position), forKey: "position." + core.root.path)
         }
@@ -846,55 +1067,120 @@ extension EditorLink {
     var visibleTabs: [String] {
         note.version.isEmpty && !note.path.isEmpty && !tabs.contains(note.path) ? tabs + [note.path] : tabs
     }
-    private func forget(_ path: String) {
+    func forget(_ path: String) {
         tabs.removeAll { $0 == path }
         pinned.remove(path)
         tabPositions.removeValue(forKey: path)
         journals.removeAll { $0.path == path }
+        // Another note can get that name.
+        if named.to == path { named = ("", "") }
         saveTabs()
     }
     /// The same for a tab that a person closes, and may want back.
     func close(_ path: String) {
-        guard tabs.contains(path) else { return }
-        closed.append(tabPositions[path] ?? Position(path: path, index: 0, scroll: 0))
+        guard let tab = tabs.firstIndex(of: path) else { return }
+        var place = tabPositions[path] ?? Position(path: path, index: 0, scroll: 0)
+        place.tab = tab
+        place.pinned = pinned.contains(path)
+        closed.append(place)
         if closed.count > 20 { closed.removeFirst() }
         forget(path)
     }
     func cycleTab(_ delta: Int) {
         let paths = visibleTabs
         guard paths.count > 1, panel == nil, let index = paths.firstIndex(of: note.path) else { return }
-        go(paths[(index + paths.count + delta) % paths.count])
+        let others = (1..<paths.count).map { paths[(index + paths.count + delta * $0) % paths.count] }
+        go(others[0], orOneOf: others)
     }
     func closeTab(_ path: String) {
         guard panel == nil, !busy else { return }
         guard path == note.path else { close(path); return }
         transition(leaving: true) {
-            let current = self.core, path = self.settled(path)
-            let index = self.tabs.firstIndex(of: path) ?? self.tabs.count
-            let candidates = Array(self.tabs.dropFirst(index + 1)) + Array(self.tabs.prefix(index).reversed())
-            for other in candidates {
-                let missing = await Task.detached { current.lacks(other) }.value
-                if missing { self.forget(other); continue }
-                let next = try await current.get(Note.self, "read", ["path": other])
+            let path = self.settled(path)
+            if let next = await self.nextTab(beside: path) {
+                let looks = await self.looks(of: next)
                 self.close(path)
-                self.show(next, at: self.tabPositions[other])
+                self.show(next, at: self.tabPositions[next.path], looks: looks)
                 return
             }
             self.close(path)
-            self.defaults.removeObject(forKey: "position." + current.root.path)
+            self.defaults.removeObject(forKey: "position." + self.core.root.path)
             self.show(self.untitled())
         }
     }
-    func go(_ path: String? = nil, fromSearch: Bool = false, heading: String? = nil,
-            replaceTab: Bool = false, matching: Hit? = nil) {
-        let selectedSearch = fromSearch ? searchPosition : nil
+    /// The note of the tab that takes the place of this one.
+    func nextTab(beside path: String) async -> Note? {
+        let index = tabs.firstIndex(of: path) ?? tabs.count
+        return await firstTab(of: Array(tabs.dropFirst(index + 1)) + Array(tabs.prefix(index).reversed()))
+    }
+    /// The first of these tabs whose note can be read. A tab whose note is gone leaves. One whose note cannot be read
+    /// stays, is named once, and says why whenever somebody chooses it.
+    func firstTab(of paths: [String]) async -> Note? {
+        let current = core
+        var unread: [UnreadNote] = []
+        defer { if current.root == core.root { tellPassed(unread) } }
+        for path in paths {
+            guard let place = await whereabouts(of: path, in: current) else { close(path); continue }
+            if place != path { goOn(path, at: place) }
+            do { return try await current.get(Note.self, "read", ["path": place]) }
+            catch { unread.append(UnreadNote(path: place, reason: error.localizedDescription)) }
+        }
+        return nil
+    }
+    /// Reads a note that a person chose, also where another program moved it. One that is gone by now leaves the tabs
+    /// and the list.
+    private func readChosen(_ path: String) async throws -> Note {
+        let current = core
+        do { return try await current.get(Note.self, "read", ["path": path]) }
+        catch {
+            let missing = await Task.detached { current.lacks(path) }.value
+            guard missing else { throw error }
+            defer { refreshLibrary(index: false) }
+            if path != note.path, let place = await whereabouts(of: path, in: current) {
+                let found = try await current.get(Note.self, "read", ["path": place])
+                if place != path {
+                    goOn(path, at: place)
+                    bringOthers()
+                    tellMove(from: path, to: place)
+                }
+                return found
+            }
+            if tabs.contains(path), path != note.path { missTabs([path]) }
+            throw Failure(tr("“{0}” was deleted.", VaultEntry(path: path, kind: .note).title))
+        }
+    }
+    /// Gives the tab of a note to another one that has none. The way back keeps the place and the steps of the first.
+    private func handTab(of path: String, to next: String) {
+        guard let place = tabs.firstIndex(of: path), !tabs.contains(next), !pinned.contains(path) else { return }
+        tabs[place] = next
+        saveTabs()
+    }
+    /// Opens a note from a list or a link: in the tab of the open one, wherever it was found, or in a new tab.
+    func visit(_ path: String, fromSearch: Bool = false, heading: String? = nil, matching: Hit? = nil, inNewTab: Bool? = nil) {
+        go(path, fromSearch: fromSearch, heading: heading, replaceTab: !(inNewTab ?? Self.wantsTab), matching: matching)
+    }
+    /// Command is held, which asks for a new tab as in other programs.
+    static var wantsTab: Bool {
+        #if os(macOS)
+        return NSEvent.modifierFlags.contains(.command)
+        #else
+        return false
+        #endif
+    }
+    /// With `others`, the first of these tabs that can be read comes to the screen.
+    func go(_ path: String? = nil, orOneOf others: [String] = [], fromSearch: Bool = false, heading: String? = nil,
+            replaceTab: Bool = false, matching: Hit? = nil, atTab tab: Int? = nil, pinned fixed: Bool = false) {
+        let search = found
         let hit = fromSearch ? hits.first(where: { $0.path == path }) : matching
         let reopen = panel == .library
         transition(leaving: true) {
             let from = BackEntry(position: self.position, blank: self.note.version.isEmpty,
-                                 search: selectedSearch, anchor: fromSearch ? path : nil, reopen: reopen)
+                                 search: search, anchor: fromSearch ? path : nil, reopen: reopen)
             let destination: Note
-            if let path { destination = try await self.core.get(Note.self, "read", ["path": path]) }
+            if !others.isEmpty {
+                guard let next = await self.firstTab(of: others) else { throw CancellationError() }
+                destination = next
+            } else if let path { destination = try await self.readChosen(path) }
             else { destination = self.newNote() }
             var selected: Position?
             if let hit, hit.path == destination.path {
@@ -903,24 +1189,34 @@ extension EditorLink {
                     selected = Position(path: destination.path, index: range.location, scroll: 0, length: range.length)
                 }
             }
+            let looks = await self.looks(of: destination)
             if !from.blank || fromSearch { self.leave(from) } else { self.ahead = [] }
-            if replaceTab && !self.tabs.contains(destination.path) && !self.pinned.contains(from.position.path) { self.forget(from.position.path) }
-            self.show(destination, at: selected ?? self.tabPositions[destination.path], heading: heading)
+            if replaceTab { self.handTab(of: from.position.path, to: destination.path) }
+            else if let tab, !self.tabs.contains(destination.path) {
+                let first = self.tabs.filter { self.pinned.contains($0) }.count
+                self.tabs.insert(destination.path, at: fixed ? min(tab, first) : min(max(tab, first), self.tabs.count))
+                if fixed { self.pinned.insert(destination.path) }
+                self.saveTabs()
+            }
+            self.show(destination, at: selected ?? self.tabPositions[destination.path], heading: heading, looks: looks)
+            // Back brings the search again.
+            self.query = ""
             if path == nil { await self.beginWriting() }
         }
     }
-    /// A blank note takes text at once, whatever the last note was shown in.
+    /// Somebody asked for a note to write in, so its text gets the keyboard.
     private func beginWriting() async {
         if mode == .read { mode = writing.view == .source ? .source : .live }
         #if os(iOS)
         busy = false
+        // A sheet that is on its way out takes the keyboard once more.
+        if sheetStands || fileAction != nil { focused = document }
         await Task.yield()
         editor?.focus()
         #endif
     }
     func back() {
-        guard !stack.isEmpty else { present(.library); return }
-        travel(ahead: false)
+        if !stack.isEmpty { travel(ahead: false) }
     }
     /// Takes the last step back again.
     func forward() {
@@ -931,25 +1227,42 @@ extension EditorLink {
             let here = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: nil, anchor: nil, reopen: false)
             @MainActor func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
-            // Another app or device may have deleted a note since.
-            while let entry = forward ? self.ahead.last : self.stack.last, !entry.blank {
-                let core = self.core, path = entry.position.path
-                let gone = await Task.detached { core.lacks(path) }.value
-                if !gone { break }
-                self.forget(path)
+            var target: Note?, unread: [BackEntry] = [], passed: [UnreadNote] = []
+            while let entry = forward ? self.ahead.last : self.stack.last {
+                let path = entry.position.path
+                if entry.blank {
+                    target = Note(path: path, text: "", version: "")
+                    break
+                }
+                // Another app or device may have moved or deleted a note since.
+                if let place = await self.whereabouts(of: path, in: self.core) {
+                    if place != path { self.goOn(path, at: place) }
+                    do {
+                        target = try await self.core.get(Note.self, "read", ["path": place])
+                        break
+                    } catch {
+                        // One note that cannot be read does not end the way to the others.
+                        passed.append(UnreadNote(path: place, reason: error.localizedDescription))
+                        unread.append(entry.moved { $0 == path ? place : $0 })
+                    }
+                } else { self.close(path) }
                 drop()
             }
-            guard let last = forward ? self.ahead.last : self.stack.last else { throw Failure(tr("The previous note was deleted.")) }
-            let destination: Note
-            if last.blank { destination = Note(path: last.position.path, text: "", version: "") }
-            else { destination = try await self.core.get(Note.self, "read", ["path": last.position.path]) }
+            guard let destination = target, let last = forward ? self.ahead.last : self.stack.last else {
+                // With none that can be read, the whole folder may be away for a while.
+                if forward { self.ahead = unread.reversed() } else { self.stack = unread.reversed() }
+                throw Failure(passed.first?.words ?? tr("The previous note was deleted."))
+            }
+            let looks = await self.looks(of: destination)
             drop()
             if !here.blank { if forward { self.stack.append(here) } else { self.ahead.append(here) } }
-            self.show(destination, at: last.position)
+            if !last.blank { self.handTab(of: here.position.path, to: destination.path) }
+            self.show(destination, at: last.position, looks: looks)
+            self.tellPassed(passed)
             if let search = last.search {
                 self.selectSearch(search, anchor: last.anchor)
                 if last.reopen { self.panel = .library }
-            }
+            } else { self.query = "" }
         }
     }
     func jump(_ offset: Int, remember: Bool = true) {
@@ -958,6 +1271,9 @@ extension EditorLink {
             leave(BackEntry(position: position, blank: false, search: nil, anchor: nil, reopen: false))
         }
         selection = NSRange(location: min(offset, source.utf16.count), length: 0)
+        if unfold(around: offset) { paint += 1 }
+        takesKeyboard = true
+        leavesKeyboard = false
         // The page goes to the caret from here, unless it can be seen already.
         scroll = 0
         spot = nil
@@ -969,11 +1285,25 @@ extension EditorLink {
     func changed() {
         idle?.cancel()
         analysis?.cancel()
-        if reading != nil { reading = nil }
+        if reading != nil && !showsBeside { reading = nil }
         part.forget()
         revision += 1
         if !dirty { dirty = true }
         if status != "Editing" { status = "Editing" }
+    }
+    /// A page with the text as it is now: a new one, or the same one with another tick, which keeps its place.
+    func keepReading(_ page: EmbeddedReading?) {
+        guard let page else { return }
+        reading = page
+        readRevision = revision
+    }
+    /// The reading view has the text as it is now.
+    var pageIsCurrent: Bool { readRevision == revision }
+    /// The reading view stands beside text that somebody writes in.
+    private var showsBeside: Bool { isSplit && mode != .read }
+    /// The reading view waits for the looks of the text.
+    var keepsReading: Bool {
+        showsBeside ? composing || !annotationsReady : mode == .read && pageIsCurrent && !looksReady
     }
     func snapshot(_ text: String, marked: Bool) {
         composing = marked
@@ -986,6 +1316,8 @@ extension EditorLink {
         idle = Task {
             do {
                 try await Task.sleep(for: .milliseconds(delay))
+                // The note may be on its way to another place.
+                while missed?.path == note.path { try await Task.sleep(for: .milliseconds(100)) }
                 guard revision == rev else { return }
                 checkpoint(finished: false)
                 // A new note whose first line rests gets its name without another key.
@@ -1005,12 +1337,18 @@ extension EditorLink {
         let current = core
         if composing {
             let fields = ["path": note.path, "text": source, "version": note.version]
+            leftDraft?.text = source
             perform { try await current.run("draft", fields) }
         } else {
             perform {
                 do { try await self.flush(finished: finished) }
                 catch is CancellationError { throw CancellationError() }
-                catch { throw Failure(tr("Could not save: {0}", error.localizedDescription)) }
+                catch {
+                    let trouble = tr("Could not save: {0}", error.localizedDescription), lost = self.note
+                    guard self.missed?.path == lost.path else { throw Failure(trouble) }
+                    // The note is looked for, and this is told when nobody finds it.
+                    if finished || self.missTold != lost.path + "\n" + lost.version { self.missTrouble = trouble }
+                }
             }
         }
     }
@@ -1057,17 +1395,37 @@ extension EditorLink {
     }
     /// The window or the app closes. The text is kept without a question, so nothing holds them open.
     func keepBeforeClosing() async {
-        editor?.capture()
+        takeWord()
         if composing { try? await core.run("draft", ["path": note.path, "text": source, "version": note.version]) }
         else { _ = try? await keepText() }
     }
     /// Text of an earlier run that never reached its file. The core names new notes by itself.
     private func findDrafts() async {
         let current = core
-        guard let drafts = try? await current.get([Version].self, "drafts"), current.root == core.root, problem.isEmpty,
-              drafts.contains(where: { $0.version?.isEmpty == false && !(dirty && $0.path == note.path) }) else { return }
+        func waiting() async -> Bool {
+            guard let drafts = try? await current.get([Version].self, "drafts"), current.root == core.root else { return false }
+            return drafts.contains { $0.version?.isEmpty == false && !(dirty && $0.path == note.path) }
+        }
+        guard await waiting() else { return }
+        // A save that is under way keeps its text as a draft until it knows the place of the note.
+        if let saving { try? await saving.value }
+        guard await waiting(), !draftsWait else { return }
+        guard problem.isEmpty else { draftsHeld = true; return }
         problem = tr("There is text that was not saved.")
         draftsWait = true
+    }
+    /// Something begins anew, so what went wrong before is over. Text that was not saved is not.
+    private func dropProblem() {
+        if !draftsWait && !saveTroubles.contains(problem) { problem = "" }
+    }
+    /// Looks once more when the notice is gone that stood before.
+    private func seekDrafts() {
+        draftsHeld = false
+        Task {
+            // What took the notice away can still open another vault or fail.
+            while busy { try? await Task.sleep(for: .milliseconds(50)) }
+            await findDrafts()
+        }
     }
     func flush(finished: Bool = true) async throws {
         while let saving { try await saving.value }
@@ -1094,10 +1452,20 @@ extension EditorLink {
             : ["path": path, "text": text, "version": note.version]
         status = "Saving"
         do {
-            let result = try await current.get(Note.self, created ? "saveNew" : "save", fields)
+            let base = note.text
+            let answer = try await created ? (note: current.get(Note.self, "saveNew", fields), joined: false)
+                : Self.write(fields, over: base, in: current)
+            let result = answer.note
             try Task.checkCancellation()
             guard current.root == core.root && path == note.path else { throw CancellationError() }
+            let left = leftDraft
+            leftDraft = nil
+            if answer.joined {
+                takeJoined(result, saved: text, at: rev)
+                return
+            }
             if result.version.isEmpty {
+                saveWorked()
                 if revision == rev {
                     dirty = text.contains { !$0.isWhitespace }
                     status = dirty ? "Draft saved" : "New Note"
@@ -1106,7 +1474,7 @@ extension EditorLink {
             }
             if created { named = (path, result.path) }
             note = result
-            saveFailed = false
+            saveWorked()
             if revision == rev {
                 dirty = false
                 status = "Saved"
@@ -1115,17 +1483,69 @@ extension EditorLink {
             if created {
                 inventoryRevision += 1
                 tree.addNote(result.path, sort: sort)
-                treeRows = tree.rows(collapsed: collapsed)
+                drawRows()
                 search()
             }
             refresh()
+            if let left, left.path != result.path {
+                await Self.discard(left, savedAs: text, in: current)
+                guard current.root == core.root else { return }
+            }
             if linked { sync() }
         } catch {
-            guard !Task.isCancelled, current.root == core.root else { throw CancellationError() }
+            // Another window can have given the note a new path meanwhile.
+            guard !Task.isCancelled, current.root == core.root, path == note.path else { throw CancellationError() }
+            let lost = note, gone = await Task.detached { !created && current.lacks(path) }.value
+            if gone {
+                leftDraft = (path, lost.version, text)
+                // Perhaps the note only has another name or place.
+                let place = await Task.detached { current.moved(path, version: lost.version, text: lost.text) }.value
+                guard !Task.isCancelled, current.root == core.root, path == note.path else { throw CancellationError() }
+                if let place, place == path || !tabs.contains(place) {
+                    if place != path { follow(to: place, saving: false) }
+                    try await saveRevision(finished: finished)
+                    return
+                }
+                missNote(after: .seconds(2))
+            }
             status = "Cannot Save"
             saveFailed = true
+            saveTroubles = [error.localizedDescription, tr("Could not save: {0}", error.localizedDescription)]
             throw error
         }
+    }
+    /// The text of a save that failed is in a file now, so it is no longer among those that were not saved.
+    private static func discard(_ left: (path: String, version: String, text: String), savedAs text: String, in core: Core) async {
+        guard let drafts = try? await core.get([Version].self, "drafts") else { return }
+        for draft in drafts where draft.path == left.path && draft.version == left.version
+            && (draft.text == left.text || draft.text == text) {
+            try? await core.run("discard", ["id": draft.id])
+        }
+    }
+    /// Writes a text over the one that it came from. Where another program, device or window wrote other lines
+    /// meanwhile, the file and the answer have both changes. Otherwise the person is asked.
+    private static func write(_ fields: [String: Any], over base: String, in core: Core) async throws -> (note: Note, joined: Bool) {
+        do { return (try await core.get(Note.self, "save", fields), false) }
+        catch {
+            var both = fields
+            both["base"] = base
+            guard !(error is CancellationError), let note = try? await core.get(Note.self, "saveMerged", both) else { throw error }
+            return (note, true)
+        }
+    }
+    /// The file has the saved text and what others wrote. The page gets their part as a change from outside.
+    private func takeJoined(_ latest: Note, saved text: String, at rev: Int) {
+        saveWorked()
+        if revision == rev, !composing {
+            dirty = false
+            renew(latest, keepPanel: true)
+        } else {
+            // What was typed since belongs to the text that was saved. With its old version, the next save joins it
+            // with the file in the same way.
+            note = Note(path: note.path, text: text, version: note.version)
+        }
+        refresh()
+        if linked { sync() }
     }
     private struct Reading {
         let parsed: Markdown
@@ -1182,36 +1602,73 @@ extension EditorLink {
             }
         }
     }
-    /// The notes and headings for the text after "[[". The core ranks them identically on every OS.
-    private func candidates(in text: String, caret: Int) async -> (found: [LinkCandidate], typed: String) {
-        guard mode != .read, let query = Markdown.completionQuery(in: text as NSString, caret: caret) else { return ([], "") }
+    private struct Matches {
+        var found: [LinkCandidate] = []
+        var typed = ""
+        /// Nil where no name is typed.
+        var mark: Int?
+    }
+    private func refuses(_ name: Matches) -> Bool {
+        guard let refused, refused.mark == name.mark else { return false }
+        return refused.typed == nil || refused.typed == name.typed
+    }
+    /// The notes and headings for the text after "[[", or the tags for the one after "#". The core ranks them
+    /// identically on every OS.
+    private func candidates(in text: String, caret: Int, looks: Markdown, typing: Bool) async -> Matches {
+        guard mode != .read, selection.length == 0 else { return Matches() }
+        let source = text as NSString
+        guard let query = Markdown.completionQuery(in: source, caret: caret),
+              let begin = Markdown.completionRange(in: source, caret: caret)?.location, !looks.isCode(begin) else {
+            // A tag that is only read keeps Enter for the line.
+            guard typing, let tag = Markdown.tagLine(in: source, caret: caret), !looks.isCode(tag.mark) else { return Matches() }
+            let letters = NSRange(location: tag.mark + 1, length: caret - tag.mark - 1)
+            let name = Matches(typed: source.substring(with: letters), mark: tag.mark)
+            var request: [String: Any] = ["line": tag.line, "path": note.path, "limit": 8]
+            // Only the unsaved text tells which tags the note itself has.
+            if text.utf16.count <= 200_000 { request["text"] = text }
+            guard !refuses(name), let answer = try? await core.get(TagCandidates.self, "tagCandidates", request),
+                  !answer.tags.isEmpty else { return name }
+            return Matches(found: answer.items, typed: answer.typed, mark: tag.mark)
+        }
+        let name = Matches(typed: query, mark: begin)
+        if refuses(name) { return name }
         var request: [String: Any] = ["query": query, "path": note.path, "limit": 8]
         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
         if text.utf16.count <= 200_000 { request["text"] = text }
-        guard let found = try? await core.get([LinkCandidate].self, "linkCandidates", request) else { return ([], query) }
-        if found.isEmpty, let new = LinkCandidate(newNote: query) { return ([new], query) }
-        return (found, query)
+        if Markdown.isRow(caret, in: source, of: looks.tables) { request["table"] = true }
+        guard let found = try? await core.get([LinkCandidate].self, "linkCandidates", request) else { return name }
+        if found.isEmpty, let new = LinkCandidate(newNote: query) { return Matches(found: [new], typed: query, mark: begin) }
+        return Matches(found: found, typed: query, mark: begin)
     }
-    private func analyze(heading: String? = nil) {
+    /// `painted` stands for a page that began with its looks.
+    private func analyze(heading: String? = nil, painted: Bool = false) {
         analysis?.cancel()
-        let text = source, rev = revision, caret = selection.location
+        let text = source, rev = revision, caret = selection.location, typing = dirty
         analysis = Task {
             do {
                 try await Task.sleep(for: .milliseconds(70))
                 // The looks that followed the typing are here already.
                 var result: Reading?
                 if parsedRevision != rev { result = try await read(looksOf: text) }
-                let (options, typed) = await candidates(in: text, caret: caret)
+                let name = await candidates(in: text, caret: caret, looks: result?.parsed ?? structure, typing: typing)
                 guard !Task.isCancelled, revision == rev, !needsSnapshot, !composing else { return }
                 if let result { take(result.parsed, of: text, at: rev) }
-                paint += 1
+                if let place = sought { unfold(around: place) }
+                sought = nil
+                if !painted { paint += 1 }
+                // Without a link there is no other note that the page would wait for.
+                if reading != nil, !pageIsCurrent, embedRequest == nil { reading = nil }
                 checkLinks()
                 recount()
                 if let heading { followHeading(heading, remember: false); return }
-                if selection.location == caret {
+                if selection == NSRange(location: caret, length: 0) {
+                    // Escape can have come while the core looked for them.
+                    let options = refuses(name) ? [] : name.found
+                    if refused?.mark != name.mark { refused = nil }
                     matchingCaret = caret
-                    if typed != matchingQuery { matchingIndex = 0 }
-                    matchingQuery = typed
+                    matchingMark = name.mark
+                    if name.typed != matchingQuery { matchingIndex = 0 }
+                    matchingQuery = name.typed
                     if matching != options { matching = options }
                     if !matching.indices.contains(matchingIndex) { matchingIndex = 0 }
                     locateMatching()
@@ -1237,8 +1694,21 @@ extension EditorLink {
     var canComplete: Bool { !matching.isEmpty && mode != .read && panel == nil && !busy }
     func complete(_ candidate: LinkCandidate) {
         guard canComplete else { return }
-        editor?.insert("[[" + candidate.insert + "]]", completion: true)
+        if candidate.kind == "tag" { takeTag(candidate.insert) }
+        else { editor?.insert("[[" + candidate.insert + "]]", completion: true) }
         dismissMatching()
+    }
+    /// A late click finds other letters there, and changes nothing.
+    private func takeTag(_ tag: String) {
+        editor?.capture()
+        let length = matchingQuery.utf16.count, typed = NSRange(location: matchingCaret - length, length: length)
+        let text = source as NSString
+        guard editable, !composing, selection == NSRange(location: matchingCaret, length: 0), typed.location > 0,
+              NSMaxRange(typed) <= text.length, text.substring(with: typed) == matchingQuery else { return }
+        // The tag is complete now, also where no other note has it.
+        refused = (mark: typed.location - 1, typed: tag)
+        editor?.replace(NoteEdit(range: typed, replacement: tag,
+                                 selection: NSRange(location: typed.location + tag.utf16.count, length: 0)))
     }
     // A key accepts the chosen candidate only at the caret it was computed for.
     func completeChosen(at caret: NSRange) -> Bool {
@@ -1254,6 +1724,13 @@ extension EditorLink {
     func canChoose(at caret: NSRange) -> Bool {
         canComplete && !composing && caret.length == 0 && caret.location == matchingCaret
             && matching.indices.contains(matchingIndex)
+    }
+    /// Escape closes the candidates of the name that is typed now. The next name gets its own.
+    func closeMatching() -> Bool {
+        guard canComplete, !composing else { return false }
+        if let mark = matchingMark { refused = (mark: mark, typed: nil) }
+        dismissMatching()
+        return true
     }
     func dismissMatching() {
         if !matching.isEmpty { matching = [] }
@@ -1281,11 +1758,11 @@ extension EditorLink {
     }
     func toggleFolder(_ path: String) {
         if !collapsed.insert(path).inserted { collapsed.remove(path) }
-        treeRows = tree.rows(collapsed: collapsed)
+        drawRows()
     }
     func setFoldersCollapsed(_ value: Bool) {
         collapsed = value ? Set(tree.folders) : []
-        treeRows = tree.rows(collapsed: collapsed)
+        drawRows()
     }
     func refreshBookmarks() async throws {
         let id = UUID()
@@ -1315,7 +1792,14 @@ extension EditorLink {
         guard !collapsed.isEmpty else { return }
         let before = collapsed.count
         collapsed = collapsed.filter { !path.hasPrefix($0 + "/") }
-        if collapsed.count != before { treeRows = tree.rows(collapsed: collapsed) }
+        if collapsed.count != before { drawRows() }
+    }
+    private func drawRows() { treeRows = tree.rows(collapsed: collapsed, attachments: showsAttachments) }
+    func showAttachments(_ shown: Bool) {
+        guard shown != showsAttachments else { return }
+        showsAttachments = shown
+        defaults.set(shown, forKey: "showAttachments." + core.root.path)
+        drawRows()
     }
     func sortList(by order: VaultSort) {
         guard order != sort else { return }
@@ -1336,23 +1820,29 @@ extension EditorLink {
                 try await Task.sleep(for: .milliseconds(120))
                 var build = index
                 while true {
-                    let generation = inventoryRevision, order = sort
-                    let inventory = try await Task.detached(priority: .utility) {
+                    let generation = inventoryRevision, order = sort, before = treeRows, closed = collapsed, all = showsAttachments
+                    let (inventory, rows) = try await Task.detached(priority: .utility) { () throws -> (VaultTree, [VaultEntry]?) in
                         let folders = try current.decoded([String].self, "folders", ["sort": order.folders.rawValue])
                         try Task.checkCancellation()
                         let files = try current.decoded([String].self, "list", ["includeAttachments": true, "sort": order.rawValue])
                         try Task.checkCancellation()
                         let sources = try current.decoded([String].self, "sourceList", [:])
-                        return VaultTree(folders: folders, files: files, sources: sources)
+                        let tree = VaultTree(folders: folders, files: files, sources: sources)
+                        let rows = tree.rows(collapsed: closed.intersection(folders), attachments: all)
+                        // Nothing is drawn again for a list that stays the same.
+                        return (tree, rows == before ? nil : rows)
                     }.value
                     try Task.checkCancellation()
                     if generation == inventoryRevision {
                         tree = inventory
-                        // Another program can have taken the note of a tab away.
-                        for path in tabs where path != note.path && !inventory.contains(path) { forget(path) }
-                        collapsed.formIntersection(inventory.folders)
-                        treeRows = tree.rows(collapsed: collapsed)
+                        // Another program can have moved the note of a tab, or taken it away.
+                        missTabs(tabs.filter { $0 != note.path && !inventory.contains($0) })
+                        let folded = collapsed.intersection(inventory.folders)
+                        if folded != collapsed { collapsed = folded }
+                        if collapsed != closed.intersection(inventory.folders) || showsAttachments != all || treeRows != before { drawRows() }
+                        else if let rows { treeRows = rows }
                         search()
+                        if !note.version.isEmpty, !inventory.contains(note.path) { try? await reloadCurrent() }
                     }
                     if build { try await current.run("index") }
                     if generation == inventoryRevision {
@@ -1422,9 +1912,13 @@ extension EditorLink {
     private func selectSearch(_ position: SearchPosition, anchor: String? = nil) {
         resultAnchor = anchor
         guard searchPosition != position else { return }
+        // The rows for other words stay until the new ones are there. Another page begins empty.
+        if position.query == searchPosition.query || !position.pages.isEmpty || anchor != nil {
+            hits = []
+            answered = false
+        }
         searchPosition = position
         nextCursor = nil
-        hits = []
         search()
     }
     private func search() {
@@ -1433,6 +1927,8 @@ extension EditorLink {
         searching = !term.isEmpty
         if term.isEmpty {
             if !hits.isEmpty { hits = [] }
+            if offered != nil { offered = nil }
+            if answered { answered = false }
             return
         }
         searchJob = Task {
@@ -1448,6 +1944,8 @@ extension EditorLink {
                 // Rust ranks and deduplicates names, aliases and body matches across pages.
                 hits = Hit.joined(named: named, page: page.items, first: position.pages.isEmpty)
                 nextCursor = page.next
+                offered = hasNextPage ? nil : creatable(term)
+                answered = true
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
     }
@@ -1455,9 +1953,9 @@ extension EditorLink {
     private func notes(named term: String) async throws -> [String] {
         let filter = CommandFilter(term)
         guard filter.isSeveralWords else { return [] }
-        let current = core, paths = tree.notes
+        let current = core, tree = self.tree
         let found = await Task.detached(priority: .userInitiated) { () -> [String] in
-            let names = (try? current.decoded([NoteAlias].self, "aliases", [:])) ?? []
+            let paths = tree.notes, names = (try? current.decoded([NoteAlias].self, "aliases", [:])) ?? []
             return filter.notes(paths, others: Dictionary(grouping: names, by: \.path).mapValues { $0.map(\.title) })
         }.value
         try Task.checkCancellation()
@@ -1469,12 +1967,12 @@ extension EditorLink {
         }) { jump(heading.start, remember: remember) }
         else { problem = tr("Heading not found.") }
     }
-    func chooseLink(_ path: String) { go(path, heading: choiceHeading) }
+    func chooseLink(_ path: String) { visit(path, heading: choiceHeading, inNewTab: choiceTab) }
     func createLinkedNote(_ path: String) {
         missingLink = nil
         apply(.newNote((path as NSString).deletingLastPathComponent), to: path)
     }
-    func resolve(_ link: String) {
+    func resolve(_ link: String, inNewTab: Bool = false) {
         let heading = link.firstIndex(of: "#").map { String(link[link.index(after: $0)...]) }
         if link.hasPrefix("#") {
             followHeading(heading ?? "")
@@ -1515,6 +2013,7 @@ extension EditorLink {
                 return
             }
             self.choiceHeading = heading
+            self.choiceTab = inNewTab
             if found.count == 1 { self.chooseLink(found[0]) }
             else { self.choices = found; self.panel = .outline }
         }
@@ -1531,15 +2030,16 @@ extension EditorLink {
         quickLookScope?.stopAccessingSecurityScopedResource()
         quickLookScope = nil
     }
-    func openEntry(_ entry: VaultEntry, inNewTab: Bool = false, fromSearch: Bool = false) {
+    func openEntry(_ entry: VaultEntry, inNewTab: Bool? = nil, fromSearch: Bool = false) {
         switch entry.kind {
         case .folder: toggleFolder(entry.path)
-        case .note: go(entry.path, fromSearch: fromSearch, replaceTab: !inNewTab)
+        case .note: visit(entry.path, fromSearch: fromSearch, inNewTab: inNewTab)
         case .source: openSource(entry.path)
+        case .hidden: showAttachments(true)
         case .attachment:
             let current = core
             perform {
-                let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": entry.path])
+                let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": "./" + entry.path])
                 guard current.root == self.core.root else { return }
                 self.showQuickLook(URL(fileURLWithPath: file.file), in: current)
             }
@@ -1586,10 +2086,11 @@ extension EditorLink {
                 } else {
                     next = try await self.core.get(Note.self, "save", ["path": name, "version": "", "text": ""])
                 }
-                self.openInTab(next)
+                self.openInTab(next, looks: await self.looks(of: next))
             case .move(let entry), .rename(let entry):
+                let old = self.settled(entry.path)
                 guard let links = try await self.move(entry, to: name) else { break }
-                let moved = VaultEntry(path: name, kind: entry.kind), old = self.settled(entry.path)
+                let moved = VaultEntry(path: name, kind: entry.kind)
                 let message = moved.parent == entry.parent ? tr("Renamed to {0}.", moved.title)
                     : moved.parent.isEmpty ? tr("Moved to the top of the vault.") : tr("Moved to {0}.", moved.parent)
                 self.offerUndo(message) {
@@ -1600,6 +2101,7 @@ extension EditorLink {
                 }
             }
             self.relist(name)
+            if case .newNote = action { await self.beginWriting() }
         }
     }
     /// The list shows an entry that got its place.
@@ -1613,10 +2115,14 @@ extension EditorLink {
         if entry.kind == .folder {
             let moved = try await core.get(FolderMove.self, "moveFolder", ["path": entry.path, "to": name])
             relocate(entry.path, to: name)
-            if note.path.hasPrefix(entry.path + "/") {
-                let path = name + String(note.path.dropFirst(entry.path.count))
-                show(Note(path: path, text: note.text, version: note.version), at: position)
-            }
+            reviewLinks(moved.proposals, skipped: moved.skipped)
+            return moved.proposals
+        }
+        if entry.kind == .attachment {
+            let version = try await self.version(ofFile: entry.path)
+            let moved = try await core.get(Renamed.self, "rename",
+                ["path": entry.path, "version": version, "to": name, "suggestLinks": true])
+            lookForPictures()
             reviewLinks(moved.proposals, skipped: moved.skipped)
             return moved.proposals
         }
@@ -1629,38 +2135,35 @@ extension EditorLink {
         let moved = try await core.get(Renamed.self, "rename",
             ["path": old.path, "version": old.version, "to": name, "suggestLinks": true])
         relocate(old.path, to: moved.path)
-        if old.path == note.path {
-            show(Note(path: moved.path, text: moved.text, version: moved.version), at: position)
-        }
         reviewLinks(moved.proposals, skipped: moved.skipped)
         return moved.proposals
     }
-    /// The content of an attachment with the version that the core gives to it.
-    private func attachment(_ path: String) async throws -> (bytes: Data, version: String) {
-        let current = core
-        let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": path])
+    /// The version of an attachment, which its deletion and its new name ask for.
+    private func version(ofFile path: String) async throws -> String {
+        let file = try await core.get(AttachmentFile.self, "attachmentFile", ["path": "./" + path, "version": true])
         guard file.path == path else { throw Failure(tr("File not found.")) }
-        return try await Task.detached(priority: .userInitiated) {
-            let access = current.root.startAccessingSecurityScopedResource()
-            defer { if access { current.root.stopAccessingSecurityScopedResource() } }
-            let bytes = try Data(contentsOf: URL(fileURLWithPath: file.file))
-            return (bytes, SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
-        }.value
+        guard let version = file.version else { throw Failure(tr("Files over 50 MiB cannot be renamed, moved or deleted here.")) }
+        return version
+    }
+    /// A file came, went or has another name, so the page asks for its pictures once more.
+    private func lookForPictures() {
+        pictures.forget()
+        if structure.hasPictures { paint += 1 }
     }
     func requestDeletion(_ target: VaultEntry? = nil) {
         let entry = target ?? VaultEntry(path: note.path, kind: .note)
-        guard ready, deletion == nil, entry.kind != .source else { return }
+        guard ready, deletion == nil, entry.kind != .source, entry.kind != .hidden else { return }
         let vault = syncID, session = panelSession, generation = document
         transition {
             let entry = entry.kind == .note ? VaultEntry(path: self.settled(entry.path), kind: .note) : entry
             let version: String
             switch entry.kind {
-            case .folder, .source: version = ""
-            case .attachment: version = try await self.attachment(entry.path).version
+            case .folder, .source, .hidden: version = ""
+            case .attachment: version = try await self.version(ofFile: entry.path)
             case .note: version = try await self.read(entry.path).version
             }
             var links = 0
-            if entry.kind == .note, !version.isEmpty {
+            if !version.isEmpty {
                 // Without the count, the question is asked all the same.
                 links = (try? await self.core.get([String].self, "backlinks", ["path": entry.path]))?.count ?? 0
             }
@@ -1684,13 +2187,11 @@ extension EditorLink {
                     self.relist(entry.path)
                 }
             } else if entry.kind == .attachment {
-                let file = try await self.attachment(entry.path)
-                guard file.version == request.version else { throw Failure(tr("The file changed. Try again.")) }
-                try await self.core.run("delete", ["path": entry.path, "version": file.version])
+                try await self.core.run("delete", ["path": entry.path, "version": request.version])
+                self.lookForPictures()
                 self.offerUndo(tr("Deleted {0}.", entry.name)) {
-                    let bytes = file.bytes
-                    let content = await Task.detached { bytes.base64EncodedString() }.value
-                    try await self.core.run("attach", ["path": entry.path, "base64": content])
+                    try await self.core.run("restoreMissing", ["path": entry.path, "version": request.version])
+                    self.lookForPictures()
                     self.relist(entry.path)
                 }
             } else {
@@ -1699,8 +2200,10 @@ extension EditorLink {
                 } else {
                     guard self.note.path == entry.path, self.note.version.isEmpty else { return }
                 }
-                if entry.path == self.note.path { self.closeDeleted() }
-                else {
+                if entry.path == self.note.path {
+                    let next = await self.nextTab(beside: entry.path)
+                    self.closeDeleted(opening: next, looks: await self.looks(ofAny: next))
+                } else {
                     self.forget(entry.path)
                     self.stack.removeAll { $0.position.path == entry.path }
                     self.ahead.removeAll { $0.position.path == entry.path }
@@ -1709,7 +2212,7 @@ extension EditorLink {
                     self.offerUndo(tr("Deleted {0}.", entry.title), leaving: true) {
                         let back = try await self.core.get(Note.self, "restoreMissing",
                             ["path": entry.path, "version": request.version])
-                        self.openInTab(back)
+                        self.openInTab(back, looks: await self.looks(of: back))
                         self.relist(entry.path)
                     }
                 }
@@ -1718,15 +2221,17 @@ extension EditorLink {
             if self.linked { self.sync() }
         }
     }
-    private func closeDeleted(keepPanel: Bool = false) {
+    /// Opens the note of the tab beside a note that is gone, or a blank one.
+    private func closeDeleted(opening next: Note?, keepPanel: Bool = false, byHand: Bool = true, looks: Markdown? = nil) {
         let path = note.path
         forget(path)
         defaults.removeObject(forKey: "position." + core.root.path)
         stack.removeAll { $0.position.path == path }
         ahead.removeAll { $0.position.path == path }
-        show(untitled(), keepPanel: keepPanel)
+        show(next ?? untitled(), at: next.flatMap { tabPositions[$0.path] }, keepPanel: keepPanel, byHand: byHand, looks: looks)
     }
-    private func relocate(_ old: String, to next: String) {
+    /// Something in the vault has another path. The open note, its tab and the ways back follow it.
+    func relocate(_ old: String, to next: String) {
         func move(_ path: String) -> String {
             if path == old { return next }
             return path.hasPrefix(old + "/") ? next + String(path.dropFirst(old.count)) : path
@@ -1745,6 +2250,15 @@ extension EditorLink {
         }
         tabPositions = positions
         saveTabs()
+        historyOf = move(historyOf)
+        named.to = move(named.to)
+        let place = move(note.path)
+        guard place != note.path else { return }
+        // The same text goes on, with its caret and the way back of its changes.
+        note = Note(path: place, text: note.text, version: note.version)
+        remember()
+        reveal(place)
+        refresh()
     }
     #if os(iOS)
     /// A blank note that is ready to type in, whatever the last note was shown in.
@@ -1758,26 +2272,49 @@ extension EditorLink {
     /// note is saved, and one that cannot be saved does not keep the others waiting.
     func addShared() {
         transition(leaving: true) {
-            var problem: Error?
+            var problem: Error?, refused: [String] = []
             for item in SharedInbox.waiting() where Self.takenShares.insert(item.folder).inserted {
                 do {
-                    var parts = item.text.isEmpty ? [] : [item.text]
-                    for file in item.files {
-                        let data = try await Task.detached { try Data(contentsOf: file).base64EncodedString() }.value
-                        let result = try await self.core.get(Attachment.self, "attach",
-                            ["path": self.attachmentPath(file.lastPathComponent), "base64": data, "number": true])
-                        parts.append("![[" + result.path + "]]")
-                    }
-                    let saved = try await self.core.get(Note.self, "saveNew",
-                        ["path": self.untitled().path, "text": parts.joined(separator: "\n\n") + "\n", "finished": true])
+                    let made = try await self.noteOf(item)
                     SharedInbox.remove(item)
-                    self.openInTab(saved)
+                    refused += made.refused
+                    if let note = made.note { self.openInTab(note) }
                 } catch { problem = error }
             }
             self.refreshLibrary(index: false)
             if self.linked { self.sync() }
+            self.tellRefused(refused, untilSeen: true)
             if let problem { throw problem }
         }
+    }
+    /// The saved note of a share, and what was said about each picture that cannot be attached. Such a picture does
+    /// not keep the words back, and alone it makes no note.
+    func noteOf(_ item: SharedInbox.Item) async throws -> (note: Note?, refused: [String]) {
+        var parts = item.text.isEmpty ? [] : [item.text]
+        var refused = item.refused.map { tr("“{0}” could not be attached. {1}", $0.name, $0.reason) }
+        var trouble: Error?
+        for file in item.files {
+            do {
+                let picture = try await Task.detached(priority: .userInitiated) { try AttachmentSource.shared(file) }.value
+                do {
+                    let result = try await core.get(Attachment.self, "attach",
+                        ["path": attachmentPath(picture.name), "base64": picture.base64, "number": true])
+                    parts.append("![[" + result.path + "]]")
+                } catch {
+                    trouble = error
+                    throw error
+                }
+            } catch {
+                refused.append(tr("“{0}” could not be attached. {1}", file.lastPathComponent, error.localizedDescription))
+            }
+        }
+        guard !parts.isEmpty else {
+            // The vault may take a good picture the next time.
+            if let trouble { throw trouble }
+            return (nil, refused)
+        }
+        let text = parts.joined(separator: "\n\n") + "\n"
+        return (try await core.get(Note.self, "saveNew", ["path": untitled().path, "text": text, "finished": true]), refused)
     }
     var hasShared: Bool { SharedInbox.waiting().contains { !Self.takenShares.contains($0.folder) } }
     // Shared by the windows of an iPad, so that one share never becomes two notes.
@@ -1855,14 +2392,16 @@ extension EditorLink {
                         let code = Source.types.contains(Markdown.attachmentType(item.path) ?? "")
                         if action == .approve && !code { self.lastApproval = item.id }
                         else if self.lastApproval == item.id { self.lastApproval = nil }
-                        if self.note.path == saved.path && !self.hasUnfinishedEdits {
-                            self.show(saved, at: self.position, keepPanel: true)
-                        }
+                        if self.note.path == saved.path && !self.hasUnfinishedEdits { self.renew(saved, keepPanel: true) }
                         message = action == .approve ? tr("Approved") : tr("Undone")
                         refresh = true
                     }
                     progress(item.id, message, true)
-                } catch { progress(item.id, error.localizedDescription, false) }
+                } catch {
+                    var words = error.localizedDescription
+                    if action == .approve || action == .undo, let loss = await self.loss(of: item) { words = loss }
+                    progress(item.id, words, false)
+                }
             }
         }
     }
@@ -1870,19 +2409,24 @@ extension EditorLink {
         guard let id = lastApproval else { return }
         transition {
             let changed = try await self.core.get(Note.self, "undo", ["id": id])
-            self.show(changed)
+            if changed.path == self.note.path { self.renew(changed, keepPanel: false) }
+            else { self.show(changed, looks: await self.looks(of: changed)) }
             self.lastApproval = nil
         }
     }
     func history() {
-        let current = core, vault = syncID, session = panelSession, file = note.path, generation = document
+        let current = core, vault = syncID, session = panelSession, generation = document
         perform {
             // The list then has the text as it is. One that cannot be saved is among the drafts.
             try? await self.flush()
+            // A new note got its name just now.
+            guard self.syncID == vault, self.document == generation else { return }
+            let file = self.note.path
             let drafts = try await current.get([Version].self, "drafts")
             let history = try await current.get([Version].self, "history", ["path": file])
             guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
             self.records = drafts + history
+            self.historyOf = file
             self.olderThan = history.count == 100 ? history.last?.id : nil
             self.panel = .history
         }
@@ -1891,19 +2435,30 @@ extension EditorLink {
     func olderHistory() {
         guard let before = olderThan else { return }
         olderThan = nil
-        let current = core, vault = syncID, session = panelSession, file = note.path, generation = document
+        let current = core, vault = syncID, session = panelSession, file = historyOf
         perform {
             let page = try await current.get([Version].self, "history", ["path": file, "before": before])
-            guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
+            guard self.syncID == vault, self.panelSession == session, self.historyOf == file else { return }
             self.records += page
             self.olderThan = page.count == 100 ? page.last?.id : nil
         }
     }
-    func restoreMissing(_ preview: Note) {
+    func restoreMissing(_ preview: MissingFile) {
+        guard preview.text != nil else {
+            transition {
+                try await self.core.run("restoreMissing", ["path": preview.path, "version": preview.version])
+                // The word that it was deleted is no longer true.
+                self.news = nil
+                self.panel = nil
+                self.lookForPictures()
+                self.relist(preview.path)
+            }
+            return
+        }
         transition(leaving: true) {
             let saved = try await self.core.get(Note.self, "restoreMissing",
                 ["path": preview.path, "version": preview.version])
-            self.show(saved)
+            self.show(saved, looks: await self.looks(of: saved))
             self.refreshLibrary(index: false)
             if self.linked { self.sync() }
         }
@@ -1936,7 +2491,7 @@ extension EditorLink {
     }
     func recover(_ text: String, draft: String? = nil) {
         guard !busy else { return }
-        editor?.capture()
+        takeWord()
         guard !composing, !needsSnapshot else { problem = tr("Finish text input first."); return }
         busy = true
         idle?.cancel()
@@ -1958,7 +2513,7 @@ extension EditorLink {
                     try await self.core.run("discard", ["id": same.id])
                 }
             }
-            self.show(copy)
+            self.show(copy, looks: await self.looks(of: copy))
             self.refreshLibrary(index: false)
         }
     }
@@ -1967,7 +2522,7 @@ extension EditorLink {
         #if os(iOS)
         if BackgroundSync.shared.isEnabled(core) {
             refreshLibrary(index: false)
-            perform { try await self.reloadCurrent() }
+            perform { await self.lookAgain() }
         }
         #endif
         if syncPhase == .unlinked { sync() }
@@ -1976,8 +2531,11 @@ extension EditorLink {
     private func restoreSync() {
         guard !core.external, !core.isScratch else { return }
         let current = core, id = syncID, name = core.root.path
-        syncPhase = .checking
-        connection = "Checking…"
+        // What works goes on while it is looked at again, and the Sync panel stays as it is.
+        if syncPhase != .active {
+            syncPhase = .checking
+            connection = "Checking…"
+        }
         Task {
             do {
                 let known = try await Task.detached { try Secret.get(name) != nil }.value
@@ -1993,7 +2551,7 @@ extension EditorLink {
                             requireReview()
                         } else {
                             syncPhase = .active
-                            sync()
+                            sync(joining: true)
                         }
                         return
                     }
@@ -2010,7 +2568,6 @@ extension EditorLink {
     private func requireReview() {
         syncPhase = .review
         connection = "Needs Attention"
-        syncAgain = false
     }
     // Scanning only fills in an invitation. Pairing still requires the Connect button.
     func readInvitation(_ code: String?, session: UUID) async {
@@ -2026,15 +2583,18 @@ extension EditorLink {
         guard valid else { problem = tr("Invalid invitation link."); return }
         pairingPin = ""
         invite = code
-        problem = ""
+        dropProblem()
     }
     func pair() {
         let code = invite.trimmingCharacters(in: .whitespacesAndNewlines)
         let pin = pairingPin
-        invite = ""
+        // The invitation stays for another try. A few wrong PINs end it, so this one is typed anew.
         pairingPin = ""
         configureSync { current in
-            try await current.get(Connected.self, "pair", ["invite": code, "pin": pin, "device": "Apple", "review": true])
+            let account = try await current.get(Connected.self, "pair",
+                                                ["invite": code, "pin": pin, "device": "Apple", "review": true])
+            self.invite = ""
+            return account
         }
     }
     func configureSync(provider: String = "", destination: String? = nil,
@@ -2088,8 +2648,9 @@ extension EditorLink {
         return preview
     }
     func syncHistoryCleanup(id: UUID, confirmed: HistoryCleanup?) async throws -> HistoryCleanup {
+        // The core lets a sync that runs end first.
         guard panel == .sync, syncID == id, provider == "official", syncPhase == .active,
-              !busy, !syncing else { throw CancellationError() }
+              !busy else { throw CancellationError() }
         if let confirmed, confirmed.count <= 0 || confirmed.through <= 0 { throw CancellationError() }
         let session = panelSession, current = core
         busy = true
@@ -2121,7 +2682,8 @@ extension EditorLink {
         let id = syncID
         transition {
             guard self.syncID == id, self.linked, self.panel == .sync else { return }
-            guard !self.syncing else { throw Failure(tr("Try again after sync finishes.")) }
+            // That one can renew them too.
+            try await self.awaitSync(stopping: false, else: tr("Try again after sync finishes."))
             let name = self.core.root.path
             let secret = try await Task.detached { try Secret.get(name) }.value
             guard let secret else { throw Failure(tr("Reconnect to continue.")) }
@@ -2135,15 +2697,17 @@ extension EditorLink {
         let id = syncID
         transition {
             guard self.syncID == id, self.linked else { return }
-            guard !self.syncing else { throw Failure(tr("Wait for sync to finish before disconnecting.")) }
+            let late = tr("Wait for sync to finish before disconnecting.")
+            try await self.awaitSync(stopping: true, else: late)
             if let pending {
                 let status = try await self.syncDetails(id: id)
-                guard status.pending == pending else {
+                // A sync can have sent some of them while the question was open.
+                guard status.pending <= pending else {
                     self.syncID = UUID()
                     throw Failure(tr("Pending changes have been updated. Review them again."))
                 }
             }
-            guard !self.syncing else { throw Failure(tr("Wait for sync to finish before disconnecting.")) }
+            try await self.awaitSync(stopping: true, else: late)
             let phase = self.syncPhase
             self.syncPhase = .checking
             do { try await self.core.run("disconnect") }
@@ -2153,18 +2717,31 @@ extension EditorLink {
             #endif
             let name = self.core.root.path
             let official = self.provider == "official"
-            self.syncID = UUID()
-            self.syncPhase = .unlinked
-            self.provider = ""
-            self.destination = ""
             self.defaults.removeObject(forKey: "provider." + name)
             self.defaults.removeObject(forKey: "destination." + name)
-            self.connection = "On This Device"
-            self.syncFailure = nil
+            for desk in self.sharing { desk.disconnected() }
             try await Task.detached {
                 try Secret.put(name, nil)
                 if official { try Secret.put("official-vault-" + name, nil) }
             }.value
+        }
+    }
+    private func disconnected() {
+        syncID = UUID()
+        syncPhase = .unlinked
+        provider = ""
+        destination = ""
+        connection = "On This Device"
+        syncWorked()
+    }
+    /// Lets the sync of the vault end before something that cannot be done beside it. It takes a moment at most, unless
+    /// a service is slow to answer.
+    private func awaitSync(stopping: Bool, else late: String) async throws {
+        let end = ContinuousClock.now + .seconds(10)
+        while let run = SyncRun.of(core) {
+            if stopping { run.stop() }
+            guard ContinuousClock.now < end else { throw Failure(late) }
+            try await Task.sleep(for: .milliseconds(50))
         }
     }
     func watch() async {
@@ -2184,9 +2761,14 @@ extension EditorLink {
                 }
                 try Task.checkCancellation()
                 guard canWatch && syncID == id else { return }
-                sync()
+                // A sync that runs brings it too, or came too early for it. Then the next question is answered at once.
+                if !syncing { sync() }
                 repeat { try await Task.sleep(for: .milliseconds(300)) } while syncing
-                backoff = 2
+                if syncFailure == nil { backoff = 2 }
+                else {
+                    try await Task.sleep(for: .seconds(backoff))
+                    backoff = min(60, backoff * 2)
+                }
             } catch is Unauthorized {
                 guard !Task.isCancelled, canWatch, syncID == id else { return }
                 connection = "Sign In Again"
@@ -2230,66 +2812,300 @@ extension EditorLink {
             return try await authenticated(type, operation, current, fields: fields, retry: false)
         }
     }
-    private func reloadCurrent(resolving: Bool = false) async throws {
-        let rev = revision, current = core, path = note.path
-        guard !dirty, !composing, !note.version.isEmpty else { return }
-        let latest = try await current.get(Note?.self, "readCurrent", ["path": path])
-        guard rev == revision, current.root == core.root, note.path == path,
-              (!busy || resolving), !dirty, !composing else { return }
-        if let latest {
-            if latest.version != note.version { show(latest, at: position, keepPanel: true) }
-        } else {
-            closeDeleted(keepPanel: true)
-            status = "Note deleted"
+    /// The sync itself. It belongs to the vault and not to this window, which can go to another one meanwhile.
+    private func send(_ run: SyncRun) async throws -> SyncResult {
+        let current = run.core
+        var renewed = false
+        while true {
+            let saved = try await Task.detached { try Secret.get(current.root.path) }.value
+            guard !run.stopped else { throw CancellationError() }
+            guard let saved else { throw Failure(tr("Reconnect to continue.")) }
+            do { return try await current.get(SyncResult.self, "sync", ["credentials": saved, "syncId": run.id]) }
+            catch is Unauthorized {
+                guard !run.stopped else { throw CancellationError() }
+                guard !renewed && !run.provider.isEmpty else { throw Unauthorized() }
+                renewed = true
+                if run.provider == "official" { try await cloud.renew(core: current) }
+                else {
+                    // The service may take the old ones no more from here on, so the new ones are kept in any case.
+                    let updated = try await current.get(Connected.self, "refresh", ["credentials": saved])
+                    try await Task.detached { try Secret.put(current.root.path, updated.credentials) }.value
+                }
+            }
         }
     }
-    func sync() {
+    /// Takes what came to the open note. One that cannot be read is told of once, and to who asked.
+    private func lookAgain(asked: Bool = false) async {
+        let path = note.path
+        do { try await reloadCurrent() }
+        catch is CancellationError { }
+        catch { if asked || !toldUnread.contains(path) { tellUnread(path, error.localizedDescription) } }
+    }
+    private func reloadCurrent(resolving: Bool = false) async throws {
+        let rev = revision, current = core, path = note.path, version = note.version
+        guard !composing, !version.isEmpty else { return }
+        // Text that waits to be saved meets the other version then. A folder without a connection says so at once.
+        if dirty, !core.selectedFolder || linked {
+            let gone = await Task.detached { current.lacks(path) }.value
+            if gone, current.root == core.root, note.path == path, note.version == version { missNote(after: .seconds(2)) }
+            return
+        }
+        let latest: Note?
+        do {
+            latest = try await current.get(Note?.self, "readCurrent", ["path": path])
+            toldUnread.remove(path)
+        }
+        catch {
+            // The core may never have kept a version of it. The folder still tells that it is gone.
+            let missing = await Task.detached { current.lacks(path) }.value
+            guard missing else { throw error }
+            latest = nil
+        }
+        guard current.root == core.root, note.path == path, note.version == version, latest?.version != version else { return }
+        guard let found = latest else {
+            missNote(after: resolving ? .zero : .seconds(2))
+            return
+        }
+        if dirty {
+            status = "Modified elsewhere"
+            return
+        }
+        guard rev == revision, !busy || resolving, !composing else { return }
+        renew(found, keepPanel: true)
+    }
+    /// The file of the open note is gone. That can be for a moment only, as while another program writes it anew, so
+    /// the page stays as it is until a second look.
+    private func missNote(after pause: Duration) {
+        let lost = note, current = core, look = UUID()
+        guard missed?.path != lost.path else { return }
+        missed = (lost.path, look)
+        Task {
+            defer { if missed?.look == look { missed = nil } }
+            @MainActor func isOpen() -> Bool {
+                current.root == core.root && note.path == lost.path && note.version == lost.version
+            }
+            try? await Task.sleep(for: pause)
+            do {
+                while isOpen() {
+                    while isOpen(), busy || composing || saving != nil { try await Task.sleep(for: .milliseconds(200)) }
+                    guard isOpen() else { return }
+                    // What was typed since belongs to the text that the file had.
+                    var found = try await current.get(String?.self, "moved",
+                                                      ["path": lost.path, "version": lost.version, "text": lost.text])
+                    // Another program can have written in the note before it moved it.
+                    if found == nil { found = try await current.get(String?.self, "moved", ["path": lost.path, "version": ""]) }
+                    guard isOpen() else { return }
+                    if busy || composing || saving != nil { continue }
+                    missed = nil
+                    if found == lost.path {
+                        missTrouble = nil
+                        if dirty { checkpoint(finished: false) } else { try await reloadCurrent() }
+                    }
+                    // A note that has a tab was there before, so the lost one did not become it.
+                    else if let found, !tabs.contains(found) {
+                        follow(to: found)
+                        if !dirty { try await reloadCurrent() }
+                    }
+                    else { await closeMissed(lost) }
+                    return
+                }
+            } catch is CancellationError { } catch {
+                if isOpen() { problem = error.localizedDescription }
+            }
+        }
+    }
+    /// Another program gave the open note another name or place. The same text goes on there.
+    private func follow(to path: String, saving: Bool = true) {
+        let old = note.path
+        missTrouble = nil
+        relocate(old, to: path)
+        bringOthers()
+        tellMove(from: old, to: path)
+        refreshLibrary(index: false)
+        if dirty && saving { checkpoint(finished: false) }
+    }
+    /// Nobody knows where the open note is, so the one beside it takes its place. The keyboard does not go along.
+    private func closeMissed(_ lost: Note) async {
+        guard !dirty else {
+            if !saveFailed { status = "Modified elsewhere" }
+            if let trouble = missTrouble {
+                missTrouble = nil
+                missTold = lost.path + "\n" + lost.version
+                problem = trouble
+            }
+            return
+        }
+        let rev = revision, vault = core.root, next = await nextTab(beside: lost.path), looks = await self.looks(ofAny: next)
+        guard vault == core.root, note.path == lost.path, rev == revision, !dirty, !composing, !busy else { return }
+        if mode != .read { sourceEditor?.letGo() }
+        // The keyboard can leave a last word behind.
+        guard rev == revision else { return }
+        let place = position, tab = tabs.firstIndex(of: lost.path), fixed = pinned.contains(lost.path)
+        // Its tab can be opened again when another program brings the file back.
+        tabPositions[lost.path] = place
+        close(lost.path)
+        closeDeleted(opening: next, keepPanel: true, byHand: false, looks: looks)
+        leavesKeyboard = true
+        offerUndo(tr("“{0}” was deleted.", VaultEntry(path: lost.path, kind: .note).title), leaving: true, untilSeen: true) {
+            try await self.bringBack(lost, at: place, tab: tab, pinned: fixed)
+        }
+    }
+    /// The note of another tab comes in place of one that is gone. The keyboard does not go along.
+    func showNeighbour(_ next: Note, looks: Markdown?) {
+        if mode != .read { sourceEditor?.letGo() }
+        show(next, at: tabPositions[next.path], keepPanel: true, byHand: false, looks: looks)
+        leavesKeyboard = true
+    }
+    /// Writes a note again that another program took away, and opens it where it was.
+    func bringBack(_ lost: Note, at place: Position, tab: Int?, pinned fixed: Bool) async throws {
+        let kept = try? await core.get(Note.self, "missingNote", ["path": lost.path])
+        let back: Note
+        if kept?.version == lost.version {
+            back = try await core.get(Note.self, "restoreMissing", ["path": lost.path, "version": lost.version])
+        } else {
+            // The core has no copy of a text that only other programs wrote.
+            back = try await core.get(Note.self, "save", ["path": lost.path, "version": "", "text": lost.text])
+        }
+        if let tab, !tabs.contains(back.path) {
+            tabs.insert(back.path, at: min(tab, tabs.count))
+            if fixed { pinned.insert(back.path) }
+            saveTabs()
+        }
+        tabPositions[back.path] = place
+        openInTab(back, looks: await self.looks(of: back))
+        relist(back.path)
+    }
+    /// Another program did something in the folder: these files, or more than the system could name.
+    func folderChanged(_ files: [String]?) {
+        guard ready else { return }
+        if let files { heard.formUnion(files) }
+        if files == nil || heard.count > 500 {
+            heard = []
+            heardMore = true
+        }
+        guard hearing == nil else { return }
+        hearing = Task {
+            defer { hearing = nil }
+            while !heard.isEmpty || heardMore {
+                // One program often does several things at a time, and what this one saves is in the list by then.
+                try? await Task.sleep(for: .milliseconds(400))
+                while busy || composing || saving != nil { try? await Task.sleep(for: .milliseconds(200)) }
+                let files = heard, more = heardMore
+                heard = []
+                heardMore = false
+                if more || files.contains(note.path) { await lookAgain() }
+                let old = await listIsOld(files)
+                guard more || old else { continue }
+                refreshLibrary()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+    /// Whether one of these files came or went since the list was read. Only they are looked at, not the vault.
+    private func listIsOld(_ files: Set<String>) async -> Bool {
+        guard !files.isEmpty else { return false }
+        let current = core, tree = self.tree, open = note.path
+        return await Task.detached(priority: .utility) { () -> Bool in
+            let access = current.root.startAccessingSecurityScopedResource()
+            defer { if access { current.root.stopAccessingSecurityScopedResource() } }
+            let known = Set((try? current.decoded([String].self, "attachmentTypes", [:])) ?? [])
+            return files.contains { (path: String) -> Bool in
+                var folder: ObjCBool = false
+                let there = FileManager.default.fileExists(atPath: current.root.appendingPathComponent(path).path, isDirectory: &folder)
+                guard there != tree.contains(path), path != open else { return false }
+                // The list has no line for a file that the app cannot open.
+                let kind = (path as NSString).pathExtension.lowercased()
+                return !there || folder.boolValue || kind == "md" || known.contains(kind) || Source.types.contains(kind)
+            }
+        }.value
+    }
+    /// A sync worked, or there is none any more. What was said about the ones before is over.
+    func syncWorked() {
+        syncFailure = nil
+        let told = syncTrouble.told
+        syncTrouble = SyncTrouble()
+        if told.contains(problem) { problem = "" }
+    }
+    /// Keeps why a sync did not work for the state above the text and the panel. True where a notice tells it too.
+    func syncFailed(_ error: Error, asked: Bool = false) -> Bool {
+        connection = error is TemporaryFailure ? "Waiting to Send" : "Needs Attention"
+        syncFailure = error.localizedDescription
+        return syncTrouble.tells(error, asked: asked)
+    }
+    /// The windows that show this vault, and this one among them.
+    private var sharing: [Desk] {
+        let vault = SyncRun.key(core)
+        return [self] + Self.windows.allObjects.filter {
+            $0 !== self && $0.ready && !$0.core.external && SyncRun.key($0.core) == vault
+        }
+    }
+    /// Syncs the vault, once for all of its windows. One that only joins is content with a sync that runs already.
+    func sync(asked: Bool = false, joining: Bool = false) {
         #if os(iOS)
         // A wake for app refresh must use only the explicitly enabled vaults.
         guard UIApplication.shared.applicationState != .background else { return }
         #endif
         if core.selectedFolder && syncPhase == .unlinked && ready {
-            let rev = revision
-            let current = core, selected = note
-            if composing || selected.version.isEmpty { return }
-            perform {
-                let updated = try await current.get(Note.self, "read", ["path": selected.path])
-                guard self.core.root == current.root, self.note.path == selected.path,
-                      updated.version != self.note.version, !self.composing else { return }
-                if self.dirty {
-                    self.status = "Modified elsewhere"
-                } else if self.revision == rev && !self.busy && self.note.version == selected.version {
-                    self.show(updated, at: self.position, keepPanel: self.panel != nil)
-                }
-            }
+            perform { await self.lookAgain(asked: asked) }
             return
         }
         guard syncPhase == .active else { return }
-        if syncing { syncAgain = true; return }
-        let current = core
-        syncing = true
+        if asked { syncAsked = true }
+        if let running = syncRun ?? SyncRun.of(core) {
+            if !joining || running.stopped { running.again = true }
+            if syncRun == nil { join(running, answering: false) }
+            return
+        }
+        let run = SyncRun(core, provider: provider)
+        for desk in sharing where desk.syncPhase == .active { desk.join(run, answering: true) }
+        Task {
+            let outcome: Result<SyncResult, Error>
+            do { outcome = .success(try await transfer(self, run)) }
+            catch { outcome = .failure(error) }
+            run.end()
+            let desks = Self.windows.allObjects.filter { $0.syncRun === run }
+            for desk in desks { desk.take(outcome, of: run, first: desk === self) }
+            if run.again { (desks.first { $0 === self } ?? desks.first)?.sync() }
+        }
+    }
+    private func join(_ run: SyncRun, answering: Bool) {
+        syncAnswers = answering && syncAsked
+        if answering { syncAsked = false }
+        syncRun = run
         connection = "Syncing"
-        perform {
-            defer {
-                self.syncing = false
-                if self.syncAgain { self.syncAgain = false; self.sync() }
-            }
-            do {
-                let result = try await self.authenticated(SyncResult.self, "sync", current)
-                self.syncFailure = nil
-                if result.review { self.requireReview(); return }
-                if result.conflicts > 0 || result.drafts > 0 { self.connection = "Needs Attention" }
-                else if result.pending > 0 { self.connection = "Waiting to Send" }
-                else { self.connection = (result.held ?? 0) > 0 ? "Needs Attention" : "Synced" }
-                if result.received > 0 { self.refreshLibrary(index: false) }
-            } catch is CancellationError {
-                return
-            } catch {
-                self.connection = error is TemporaryFailure ? "Waiting to Send" : "Needs Attention"
-                self.syncFailure = error.localizedDescription
-                throw error
-            }
-            try await self.reloadCurrent()
+    }
+    private func take(_ outcome: Result<SyncResult, Error>, of run: SyncRun, first: Bool) {
+        syncRun = nil
+        syncedAt = .now
+        guard syncPhase == .active else { return }
+        switch outcome {
+        case .success(let result):
+            syncWorked()
+            if result.review { requireReview(); return }
+            if result.conflicts > 0 || result.drafts > 0 { connection = "Needs Attention" }
+            else if result.pending > 0 { connection = "Waiting to Send" }
+            else { connection = (result.held ?? 0) > 0 ? "Needs Attention" : "Synced" }
+            // The other windows hear of new files as of everything that one window does.
+            if result.received > 0 && first { refreshLibrary(index: false) }
+            let asked = syncAnswers
+            perform { await self.lookAgain(asked: asked) }
+        case .failure(let error):
+            if run.stopped { connection = "Waiting to Send" }
+            else if syncFailed(error, asked: syncAnswers) { problem = error.localizedDescription }
+        }
+    }
+    /// Whether a sync that nobody asked for disturbs nothing. What is being written begins one itself once it is saved.
+    var canSyncAlone: Bool {
+        !syncing && !busy && !composing && !needsSnapshot && saving == nil && (!dirty || saveFailed)
+    }
+    /// Most services do not tell when another device wrote something, and what could not be sent waits for the next
+    /// attempt. So the vault syncs again from time to time while its window is in front.
+    func keepSyncing() async {
+        let id = syncID, system = SystemWishes.shared
+        while !Task.isCancelled, syncPhase == .active, syncID == id {
+            let left = syncTrouble.pause - syncedAt.duration(to: .now)
+            if left <= .zero, canSyncAlone, !system.spare { sync() }
+            try? await Task.sleep(for: SyncTrouble.rest(left, spare: system.spare))
         }
     }
     func conflicts() {
@@ -2304,7 +3120,9 @@ extension EditorLink {
     func keepAllConflicts() {
         transition {
             let listed = self.records.contains { $0.path == self.note.path }
+            let paths = self.records.map { self.mergeKey($0) }
             let result = try await self.core.get(KeptAll.self, "keepAllConflicts")
+            for path in paths { self.merges[path] = nil }
             self.panel = nil
             if listed { try await self.reloadCurrent(resolving: true) }
             self.refreshLibrary(index: false)
@@ -2314,8 +3132,18 @@ extension EditorLink {
     }
     func settle(_ id: String, choice: String, merged: String) {
         transition {
-            let path = self.records.first { $0.id == id }?.path
-            try await self.core.run("resolveConflict", ["id": id, "choice": choice, "text": merged])
+            let record = self.records.first { $0.id == id }, path = record?.path
+            do { try await self.core.run("resolveConflict", ["id": id, "choice": choice, "text": merged]) }
+            catch {
+                // Another version can have taken its place. What was merged by hand comes back with that one.
+                let now = try? await self.core.get([Version].self, "conflicts")
+                if let now, self.panel == .conflicts {
+                    self.records = now
+                    if now.isEmpty { self.panel = nil }
+                }
+                throw error
+            }
+            if let record { self.merges[self.mergeKey(record)] = nil }
             self.panel = nil
             if path == self.note.path { try await self.reloadCurrent(resolving: true) }
             self.refreshLibrary(index: false)

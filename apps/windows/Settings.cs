@@ -103,10 +103,11 @@ public sealed partial class Workspace
         var frame = new Window();
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Action leave = () => { };
-        void Fill(NoteOptions? shown, bool again, ConnectionSettings.Form? form = null)
+        var edits = options == null ? null : new OptionEdits(options);
+        void Fill(bool again, ConnectionSettings.Form? form = null)
         {
             leave();
-            leave = FillSettings(frame, fonts, shown, section, again, form, (changed, kept) => Fill(changed, true, kept));
+            leave = FillSettings(frame, fonts, edits, section, again, form, kept => Fill(true, kept));
         }
         frame.Closed += (_, _) =>
         {
@@ -117,19 +118,76 @@ public sealed partial class Workspace
             if (!closed && !IsSmoke) window.Activate();
         };
         settingsWindow = frame;
-        Fill(options, false);
+        Fill(false);
         DisplayToolWindow(frame);
         await done.Task;
     }
 
+    // What the fields for daily notes and templates say, and what the core has taken of it.
+    private sealed class OptionEdits(NoteOptions options)
+    {
+        public NoteOptions Kept = options, Wanted = options;
+        // Why a value was not taken, by the name of its field.
+        public readonly Dictionary<string, string> Refused = [];
+        public string Said = "";
+        public readonly Dictionary<string, Action<string?>> Fields = [];
+        public static readonly (string Name, Func<NoteOptions, string> Value, Func<NoteOptions, string, NoteOptions> With)[] Parts =
+        [
+            ("Daily notes folder", all => all.DailyFolder, (all, value) => all with { DailyFolder = value }),
+            ("Date format", all => all.DateFormat, (all, value) => all with { DateFormat = value }),
+            ("Daily note template", all => all.DailyTemplate, (all, value) => all with { DailyTemplate = value }),
+            ("Templates folder", all => all.TemplateFolder, (all, value) => all with { TemplateFolder = value })
+        ];
+    }
+
+    // The core takes the changed values together or none of them. So each one goes by itself with those
+    // that are kept already, and a wrong one holds back no other. False while it runs already.
+    private async Task<bool> KeepOptions(Vault owner, OptionEdits edits)
+    {
+        if (savingSettings) return false;
+        savingSettings = true;
+        try
+        {
+            NoteOptions tried;
+            bool took;
+            do
+            {
+                (tried, took) = (edits.Wanted, false);
+                edits.Refused.Clear();
+                foreach (var (name, value, with) in OptionEdits.Parts)
+                {
+                    var next = with(edits.Kept, value(tried));
+                    if (next == edits.Kept) continue;
+                    try
+                    {
+                        await owner.Call<NoteOptions>("setNoteOptions", new()
+                        {
+                            ["dailyFolder"] = next.DailyFolder, ["dailyTemplate"] = next.DailyTemplate,
+                            ["templateFolder"] = next.TemplateFolder, ["dateFormat"] = next.DateFormat
+                        });
+                        (edits.Kept, took) = (next, true);
+                    }
+                    catch (IOException error) { edits.Refused[name] = error.Message; }
+                }
+            }
+            while (edits.Wanted != tried || took && edits.Refused.Count > 0);
+            // A folder or a template that was kept can be gone meanwhile. The core lets the others through.
+            foreach (var (name, value, _) in OptionEdits.Parts)
+                if (name != "Date format" && value(edits.Kept) is { Length: > 0 } path && !Path.Exists(Path.Combine(owner.Root, path)))
+                    edits.Refused.TryAdd(name, Tr(name == "Daily note template" ? "Note not found." : "Folder not found."));
+            return true;
+        }
+        finally { savingSettings = false; }
+    }
+
     // Every choice applies at once. Another language builds the window again. Returns what to do
     // when the page goes away.
-    private Action FillSettings(Window frame, string[] fonts, NoteOptions? options, string start, bool again,
-        ConnectionSettings.Form? form, Action<NoteOptions?, ConnectionSettings.Form?> rebuild)
+    private Action FillSettings(Window frame, string[] fonts, OptionEdits? edits, string start, bool again,
+        ConnectionSettings.Form? form, Action<ConnectionSettings.Form?> rebuild)
     {
         var owner = vault;
         var connection = new ConnectionSettings(this, form);
-        NoteOptions? wanted = options;
+        edits?.Fields.Clear();
         var paints = new List<Action>();
         // The colours come from the main window, so they are taken again when its theme changes.
         void Paint(Action set) { set(); paints.Add(set); }
@@ -296,7 +354,7 @@ public sealed partial class Workspace
                 Keep();
                 if (!ChangeLanguage()) return;
                 // The box that changed is part of what is built again.
-                frame.DispatcherQueue.TryEnqueue(() => { if (settingsWindow == frame) rebuild(wanted, connection.Unfinished); });
+                frame.DispatcherQueue.TryEnqueue(() => { if (settingsWindow == frame) rebuild(connection.Unfinished); });
             });
         Choice(Tr("Theme"), [Tr("System default"), Tr("Light"), Tr("Dark")], (int)prefs.Theme, 0, index =>
         {
@@ -390,6 +448,7 @@ public sealed partial class Workspace
         Setting(Tr("Attachment folder"), attachments, () => attachments.Text = Tr("Attachments"),
             () => attachments.Text != Tr("Attachments"));
         Choice(Tr("Sort by"), SortLabels, (int)Sorting, 0, index => SortBy((FileOrder)index));
+        SwitchSetting(Tr("Show attachments"), session.ShowAttachments, false, on => { if (owner == vault) ShowAttachments(on); });
         var path = Label(vault.Root);
         path.FontSize = 13;
         Block(Tr("Vault location"), Column(Subheading(Tr("Vault location")), path));
@@ -398,53 +457,49 @@ public sealed partial class Workspace
         Block(Tr("Settings file") + " session.json", Column(Subheading(Tr("Settings file")), settingsPath));
 
         // The fields that name a folder or a note are written when someone leaves them.
-        async Task KeepOptions()
+        // What is wrong stands below its field until it is right, and is sent again each time.
+        async Task KeepAll()
         {
-            if (savingSettings) return;
-            savingSettings = true;
-            try
-            {
-                while (wanted is { } next && next != options)
-                {
-                    options = next;
-                    await owner.Call<NoteOptions>("setNoteOptions", new()
-                    {
-                        ["dailyFolder"] = next.DailyFolder, ["dailyTemplate"] = next.DailyTemplate,
-                        ["templateFolder"] = next.TemplateFolder, ["dateFormat"] = next.DateFormat
-                    });
-                }
-            }
-            finally { savingSettings = false; }
+            if (edits == null || !await KeepOptions(owner, edits)) return;
+            foreach (var (name, show) in edits.Fields) show(edits.Refused.GetValueOrDefault(name));
+            string wrong = string.Join("\n", edits.Refused.Select(one => $"{Tr(one.Key)}: {one.Value}"));
+            if (wrong != "" && settingsWindow != frame) Message(wrong, InfoBarSeverity.Error);
+            else if (wrong != "" && wrong != edits.Said) Announce(pages, wrong, urgent: true);
+            edits.Said = wrong;
         }
-        if (options != null)
+        if (edits != null)
         {
+            var options = edits.Wanted;
             Section("Daily notes and templates", "\uE787");
-            void PathField(string name, string value, string hint, Func<string[]> paths, Func<string, NoteOptions> with)
+            void PathField(string key, string value, string hint, Func<string[]> paths, Func<string, NoteOptions> with)
             {
                 var field = new AutoSuggestBox { Text = value, PlaceholderText = hint, Width = 222 };
                 void UpdatePaths() => field.ItemsSource = paths()
                     .Where(p => p.Contains(field.Text.Trim(), StringComparison.CurrentCultureIgnoreCase))
                     .Take(60).ToArray();
+                edits.Fields[key] = problem => field.Description = problem;
+                edits.Fields[key](edits.Refused.GetValueOrDefault(key));
                 field.GotFocus += (_, _) => { UpdatePaths(); field.IsSuggestionListOpen = true; };
                 field.TextChanged += (_, e) =>
                 {
-                    wanted = with(field.Text.Trim());
+                    edits.Wanted = with(field.Text.Trim());
                     if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput) UpdatePaths();
                 };
                 field.SuggestionChosen += (_, e) => field.Text = (string)e.SelectedItem;
-                field.LostFocus += (_, _) => Do(KeepOptions);
-                Setting(name, field, () => { wanted = with(field.Text = ""); Do(KeepOptions); }, () => field.Text.Length != 0);
+                field.LostFocus += (_, _) => Do(KeepAll);
+                Setting(Tr(key), field, () => { edits.Wanted = with(field.Text = ""); Do(KeepAll); }, () => field.Text.Length != 0);
             }
             var dates = new[] { "YYYY-MM-DD", "YYYYMMDD", "YYYY/MM/YYYY-MM-DD", "YYYY年MM月DD日" };
-            PathField(Tr("Daily notes folder"), options.DailyFolder, Tr("Vault root"), () => folders,
-                text => wanted! with { DailyFolder = text.TrimEnd('/') });
-            Choice(Tr("Date format"), dates, Array.IndexOf(dates, options.DateFormat), 0,
-                index => { wanted = wanted! with { DateFormat = dates[index] }; Do(KeepOptions); });
+            PathField("Daily notes folder", options.DailyFolder, Tr("Vault root"), () => folders,
+                text => edits.Wanted with { DailyFolder = text.TrimEnd('/') });
+            var date = Choice(Tr("Date format"), dates, Array.IndexOf(dates, options.DateFormat), 0,
+                index => { edits.Wanted = edits.Wanted with { DateFormat = dates[index] }; Do(KeepAll); });
+            edits.Fields["Date format"] = problem => date.Description = problem;
             // A note is called by its name here too. Its file has the ending.
-            PathField(Tr("Daily note template"), PlainPath(options.DailyTemplate), Tr("None"), () => files.Select(PlainPath).ToArray(),
-                text => wanted! with { DailyTemplate = text.Length == 0 || PlainPath(text) != text ? text : text + ".md" });
-            PathField(Tr("Templates folder"), options.TemplateFolder, Tr("Automatic"), () => folders,
-                text => wanted! with { TemplateFolder = text.TrimEnd('/') });
+            PathField("Daily note template", PlainPath(options.DailyTemplate), Tr("None"), () => files.Select(PlainPath).ToArray(),
+                text => edits.Wanted with { DailyTemplate = text.Length == 0 || PlainPath(text) != text ? text : text + ".md" });
+            PathField("Templates folder", options.TemplateFolder, Tr("Automatic"), () => folders,
+                text => edits.Wanted with { TemplateFolder = text.TrimEnd('/') });
         }
 
         Section("Sync", "\uE895");
@@ -585,7 +640,7 @@ public sealed partial class Workspace
             Shell.ActualThemeChanged -= recolor;
             connection.Close();
             Keep();
-            Guard(KeepOptions);
+            Guard(KeepAll);
         };
     }
 

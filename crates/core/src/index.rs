@@ -4,6 +4,7 @@ use crate::{
     *,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+mod attached;
 mod graph;
 mod references;
 mod search;
@@ -51,6 +52,16 @@ pub fn cancel(r: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The note that is meant among those with the same content: the only one, or the only one that
+/// kept its name, as when a folder with several empty notes has a new name.
+pub(crate) fn the_one(path: &str, mut found: Vec<String>) -> Option<String> {
+    let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    if found.len() > 1 {
+        found.retain(|other| name(other) == name(path));
+    }
+    (found.len() == 1).then(|| found.remove(0))
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, modified TEXT, stem TEXT, title TEXT);
 CREATE INDEX IF NOT EXISTS stems ON files(stem);
@@ -61,10 +72,16 @@ CREATE INDEX IF NOT EXISTS targets ON links(target);
 ";
 impl Vault {
     pub(crate) fn index_db(&self) -> Result<Connection> {
-        let index = db(&self.state.join("search.sqlite"), 4, |db, found| {
+        let index = db(&self.state.join("search.sqlite"), 6, |db, found| {
             if found < 1 {
                 db.execute_batch(SCHEMA)?;
             }
+            // When each path came and went, to tell a note that was moved from its copies.
+            db.execute_batch(
+                "DROP TABLE IF EXISTS known;
+                CREATE TABLE known(path TEXT PRIMARY KEY, came INTEGER, gone INTEGER, version TEXT);
+                INSERT OR IGNORE INTO known SELECT path,0,NULL,'' FROM files;",
+            )?;
             // Re-index the old link keys without touching drafts, pending edits or Markdown.
             db.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
                 CREATE INDEX IF NOT EXISTS alias_keys ON aliases(target);
@@ -95,8 +112,20 @@ impl Vault {
             db.execute("DELETE FROM tags WHERE path=?", [path])?;
             db.execute("DELETE FROM files WHERE path=?", [path])?;
         }
+        if data.is_none() {
+            db.execute(
+                "UPDATE known SET gone=unixepoch() WHERE path=? AND gone IS NULL",
+                [path],
+            )?;
+        }
         if let Some(data) = data {
             let text = text_of(data)?;
+            db.execute(
+                "INSERT INTO known VALUES(?1,unixepoch(),NULL,?2)
+                 ON CONFLICT(path) DO UPDATE SET version=?2,
+                    came=CASE WHEN gone IS NULL THEN came ELSE unixepoch() END,gone=NULL",
+                params![path, hash(data)],
+            )?;
             let stem = key(&path[..path.len() - 3]);
             let title = stem.rsplit('/').next().unwrap_or("");
             db.execute(
@@ -123,6 +152,41 @@ impl Vault {
         }
         Ok(())
     }
+    /// Whether a note that is at `to` can be the one that went from `path`. It is a copy when it
+    /// was there before the other went.
+    pub(crate) fn may_be_moved(&self, db: &Connection, path: &str, to: &str) -> Result<bool> {
+        let times = |path: &str| {
+            db.query_row("SELECT came,gone FROM known WHERE path=?", [path], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+            })
+            .optional()
+        };
+        Ok(match (times(path)?, times(to)?) {
+            (_, None | Some((_, Some(_)))) => true,
+            // A new name can be seen a little before the old one is missed.
+            (Some((_, Some(gone))), Some((came, None))) => came + 10 >= gone,
+            (_, Some((_, None))) => false,
+        })
+    }
+    /// The same for a note whose text nobody has read: the index knows what it held.
+    pub(crate) fn moved_unread(&self, path: &str) -> Result<Value> {
+        self.index_all()?;
+        let db = self.index_db()?;
+        let found: Vec<String> = db
+            .prepare(
+                "SELECT other.path FROM known JOIN known other USING(version)
+                 WHERE known.path=?1 AND version<>'' AND other.path<>?1 AND other.gone IS NULL",
+            )?
+            .query_map([path], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut new = vec![];
+        for to in found {
+            if self.may_be_moved(&db, path, &to)? {
+                new.push(to);
+            }
+        }
+        Ok(json!(the_one(path, new)))
+    }
     pub fn update_index(&self, path: &str, data: Option<&[u8]>) -> Result<()> {
         if !note_path(path) {
             return Ok(());
@@ -137,6 +201,7 @@ impl Vault {
     pub(crate) fn scrub_index(&self, path: &str) -> Result<()> {
         self.update_index(path, None)?;
         let db = self.index_db()?;
+        db.execute("DELETE FROM known WHERE path=?", [path])?;
         db.execute("INSERT INTO docs(docs) VALUES('optimize')", [])?;
         vault::erase::scrub(&db)
     }
@@ -295,10 +360,7 @@ impl Vault {
         Ok(candidates)
     }
     pub fn rename_preview(&self, path: &str, to: &str) -> Result<Value> {
-        ensure!(
-            note_path(path) && note_path(to),
-            crate::t("Select a Markdown file.")
-        );
+        vault::same_kind(path, to)?;
         ensure!(
             self.locate(path, false)?.is_file(),
             crate::t("Original note not found.")
@@ -320,14 +382,24 @@ impl Vault {
         if moves.is_empty() {
             return Ok(json!([]));
         }
+        // A note that cannot be read may hold a link that would break. One that is no text has none,
+        // and does not keep the others from getting another name.
         let scanned = self.index_all()?;
+        let skipped = scanned["skipped"].as_array().into_iter().flatten();
+        let mut skipped = skipped.filter_map(Value::as_str);
         ensure!(
-            scanned["skipped"] == json!([]),
+            skipped.all(|path| matches!(self.bytes(path), Ok(Some(_)))),
             crate::t("Some notes could not be read.")
         );
         let db = self.index_db()?;
         let mut result = vec![];
-        let sources = if let Some(path) = single {
+        let attachment = match single {
+            Some(path) if !note_path(path) => Some(attached::Attached::new(self, path)?),
+            _ => None,
+        };
+        let sources = if let Some(attachment) = &attachment {
+            attachment.inbound(&db)?
+        } else if let Some(path) = single {
             let mut sources = self.inbound(&db, path)?;
             sources.insert(path.to_owned());
             sources
@@ -364,6 +436,9 @@ impl Vault {
                 let exact = target.strip_prefix("./").unwrap_or(target);
                 let path = match targets.as_slice() {
                     [path] => path.as_str(),
+                    [] if attachment.as_ref().is_some_and(|a| a.found_by(target)) => {
+                        single.unwrap_or(exact)
+                    }
                     [] if moves.contains_key(exact) || moved => exact,
                     _ => continue,
                 };
@@ -376,6 +451,15 @@ impl Vault {
                         continue;
                     }
                     let original = raw.trim();
+                    if let Some(attachment) = &attachment {
+                        let new = attachment.renamed(original, to);
+                        if new == original {
+                            continue;
+                        }
+                        end = range.start;
+                        after.replace_range(range, &raw.replacen(original, &new, 1));
+                        continue;
+                    }
                     if !note_path(path) {
                         let Some(new) = original
                             .strip_suffix(path)
@@ -523,6 +607,12 @@ impl Vault {
                 json!({"insert":format!("{stem}|{alias}"),"label":alias,"detail":stem,"kind":"alias"}),
             ));
         }
+        // In a table, a bar without a backslash is the edge of a cell.
+        if r["table"] == true {
+            for (_, _, item) in &mut ranked {
+                item["insert"] = json!(item["insert"].as_str().unwrap_or("").replace('|', "\\|"));
+            }
+        }
         ranked.sort_by_key(|(rank, kind, _)| (*rank, *kind));
         out.extend(ranked.into_iter().take(limit).map(|(_, _, item)| item));
         if out.len() < limit
@@ -542,6 +632,9 @@ impl Vault {
         let db = self.index_db()?;
         if op == "linkCandidates" {
             return self.link_candidates(&db, r);
+        }
+        if op == "tagCandidates" {
+            return tags::candidates(&db, r);
         }
         if op == "tags" {
             return tags::list(&db, r);
@@ -573,7 +666,11 @@ impl Vault {
             return Ok(json!(missing));
         }
         if op == "backlinks" {
-            return Ok(json!(self.inbound(&db, field(r, "path")?)?));
+            let path = field(r, "path")?;
+            if !note_path(path) {
+                return Ok(json!(attached::Attached::new(self, path)?.inbound(&db)?));
+            }
+            return Ok(json!(self.inbound(&db, path)?));
         }
         if op == "linkedMentions" {
             return self.linked_mentions(&db, r);

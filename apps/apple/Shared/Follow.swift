@@ -47,15 +47,27 @@ extension Desk {
     func toggleTask(at offset: Int) -> Bool {
         guard ready, !busy, !composing, annotationsReady, let sourceEditor,
               let (range, value) = structure.taskAt(offset, in: source as NSString) else { return false }
-        return sourceEditor.tick(range, value)
+        let page = pageIsCurrent ? reading : nil
+        guard sourceEditor.tick(range, value) else { return false }
+        keepReading(page?.replacing(range, with: value))
+        return true
     }
-    /// The link at the caret, or the task of its line.
+    /// The task of the line with the caret, and nothing else.
+    func tickTask() {
+        takeWord()
+        guard panel == nil, annotationsReady, let box = structure.box(onLineOf: selection.location, in: source as NSString) else { return }
+        _ = toggleTask(at: box)
+    }
+    /// The link at the caret, or the task of its line, or the title of a callout that folds.
     func toggleOrFollow() {
-        editor?.capture()
+        takeWord()
         guard ready, !busy, !composing, panel == nil, annotationsReady else { return }
         let caret = selection.location
         if let link = structure.links.first(where: { $0.start <= caret && caret <= $0.end }) { resolve(link.target) }
         else if let link = structure.web.first(where: { $0.start <= caret && caret <= $0.end }) { open(link) }
         else if let box = structure.box(onLineOf: caret, in: source as NSString) { _ = toggleTask(at: box) }
+        else if let title = structure.callouts.first(where: { $0.title <= caret && caret < $0.body.location }) {
+            (sourceEditor as? Editor.Coordinator)?.turn(title)
+        }
     }
 }

@@ -17,15 +17,25 @@ public sealed partial class Workspace
         // Where a formula breaks depends on the room, unless it needs only one line.
         public bool Fits(double room) => Room == room || Whole <= Math.Min(room, Room);
     }
-    private sealed record FormulaSlot(Formula Formula, Paragraph Line, Inline Item);
+    // Marks: in a cell of a table the words that are marked there.
+    private sealed record FormulaSlot(Formula Formula, Paragraph Line, Inline Item, List<(Inline First, Inline Last)>? Marks = null);
+
+    // A formula in a cell of a table. One that leads somewhere stays code, as a link holds only words.
+    private static bool IsFormula(CellPiece piece) => piece.Target == null && piece.Web == null && piece.Look.Contains("math");
+    private static bool HasFormula(Cell cell) => cell.Pieces?.Any(IsFormula) == true;
+    private static Formula CellFormula(string tex) => new(0, 0, Display: false, Alone: false, Heading: 0, tex);
+    // The pictures for a drawn table and their scales, by the TeX.
+    private sealed class CellPictures : Dictionary<string, (DrawnFormula Picture, double Scale)>;
 
     private readonly Dictionary<string, DrawnFormula?> formulas = [];
     private readonly List<FormulaSlot> previewFormulas = [];
-    // The lines of a callout or of a note inside the open one, which have a bar at their left.
+    // The lines of a callout or of a note inside the open one, which have a bar at their left, and of code.
     private readonly record struct PreviewArea(string Kind, Paragraph First, Paragraph Last, double Left);
     private readonly List<PreviewArea> previewAreas = [];
     // Marked words, by the first and the last piece of their paragraph.
     private readonly List<(Paragraph Line, int First, int Last)> previewMarked = [];
+    // Draws the grounds again in the cells of tables that have marked words and a formula.
+    private readonly List<Action> markedCells = [];
     private double formulaRoom;
 
     private double FormulaSize(Formula formula) =>
@@ -46,11 +56,14 @@ public sealed partial class Workspace
     {
         var item = new Run { Text = source };
         line.Inlines.Add(item);
-        var slot = new FormulaSlot(formula, line, item);
-        if (!formulas.TryGetValue(FormulaKey(formula), out var known)) previewFormulas.Add(slot);
+        PlaceFormula(new(formula, line, item));
+    }
+    private void PlaceFormula(FormulaSlot slot)
+    {
+        if (!formulas.TryGetValue(FormulaKey(slot.Formula), out var known)) previewFormulas.Add(slot);
         else if (known != null)
         {
-            if (!known.Fits(FormulaRoom(line))) previewFormulas.Add(slot);
+            if (!known.Fits(FormulaRoom(slot.Line))) previewFormulas.Add(slot);
             else previewFormulas.Add(ShowFormula(slot, known));
         }
     }
@@ -79,6 +92,11 @@ public sealed partial class Workspace
         int at = slot.Line.Inlines.IndexOf(slot.Item);
         slot.Line.Inlines.RemoveAt(at);
         slot.Line.Inlines.Insert(at, place);
+        for (int i = 0; i < slot.Marks?.Count; ++i)
+        {
+            var (first, last) = slot.Marks[i];
+            slot.Marks[i] = (first == slot.Item ? place : first, last == slot.Item ? place : last);
+        }
         return slot with { Item = place };
     }
 
@@ -131,6 +149,14 @@ public sealed partial class Workspace
                     if (previewFormulas.IndexOf(slot) is >= 0 and var at && formulas.GetValueOrDefault(FormulaKey(slot.Formula)) is { } drawn)
                         previewFormulas[at] = ShowFormula(slot, drawn);
             }
+        // A picture is seldom as wide as its TeX.
+        foreach (var (_, grid, wanted, least, _) in previewTables)
+            if (least != null) MeasureCells(grid, wanted, least);
+        FitPreview();
+        if (markedCells.Count == 0) return;
+        // A cell keeps its size where another one sets the width of the column.
+        Preview.UpdateLayout();
+        foreach (var draw in markedCells) draw();
     }
 
     // A narrower or wider page breaks long formulas at other places.
@@ -167,6 +193,7 @@ public sealed partial class Workspace
     private void DrawAreas()
     {
         PreviewAreas.Children.Clear();
+        MarkFoundSoon();
         if (previewAreas.Count + previewMarked.Count == 0 || Preview.ActualWidth <= 0) return;
         double left = Preview.TransformToVisual(PreviewAreas).TransformPoint(default).X;
         foreach (var (kind, first, last, inset) in previewAreas.Take(300))
@@ -174,13 +201,13 @@ public sealed partial class Workspace
             var top = first.ContentStart.GetCharacterRect(LogicalDirection.Forward);
             var bottom = last.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
             double height = bottom.Bottom - top.Top;
-            // A note inside the open one has only the bar.
-            bool embed = kind == "embed";
-            if ((embed ? "MutedBrush" : ToneBrush(kind)) is not { } key || !(height > 0)) continue;
+            // A note inside the open one has only the bar, and code only the ground.
+            bool embed = kind == "embed", code = kind == "block";
+            if ((embed ? "MutedBrush" : code ? "PanelBrush" : ToneBrush(kind)) is not { } key || !(height > 0)) continue;
             var tone = Themed(key);
-            var tint = embed ? null : tone is SolidColorBrush { Color: var color } ? new SolidColorBrush(color) { Opacity = 0.1 } : tone;
+            var tint = embed ? null : code ? tone : tone is SolidColorBrush { Color: var color } ? new SolidColorBrush(color) { Opacity = 0.1 } : tone;
             var area = new Grid { Width = Math.Max(20, Preview.ActualWidth - inset), Height = height + 10, CornerRadius = new(6), Background = tint };
-            area.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = tone, Opacity = embed ? 0.5 : 1 });
+            if (!code) area.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = tone, Opacity = embed ? 0.5 : 1 });
             Canvas.SetLeft(area, left + inset);
             Canvas.SetTop(area, top.Top - 5);
             PreviewAreas.Children.Add(area);
@@ -188,7 +215,7 @@ public sealed partial class Workspace
         foreach (var (line, first, last) in previewMarked.Take(500))
         {
             if (last >= line.Inlines.Count) continue;
-            foreach (var row in RowsOf(Inner(line.Inlines[first]).ContentStart, Inner(line.Inlines[last]).ContentEnd))
+            foreach (var row in RowsOf(line.Inlines[first], line.Inlines[last]))
                 PreviewAreas.Children.Add(MarkGround(new(row.X + left, row.Y, row.Width, row.Height)));
         }
     }

@@ -78,16 +78,32 @@ pub(crate) fn messages(request: &Value) -> Result<Value> {
     })?)
 }
 
+static TRANSLATIONS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    #[allow(unused_mut)]
+    let mut strings: HashMap<String, String> = serde_json::from_str(CORE).expect("core messages");
+    #[cfg(target_os = "linux")]
+    strings.extend(serde_json::from_str::<HashMap<String, String>>(CLIENT).expect("GTK messages"));
+    strings
+});
+
+/// What a text that is shown is called in the other language, for a search that knows both. Texts
+/// with the same translation all count.
+pub fn other_words(shown: &str) -> String {
+    let japanese = use_japanese();
+    let other = |(english, translated): (&'static String, &'static String)| {
+        let (from, to) = if japanese {
+            (translated, english)
+        } else {
+            (english, translated)
+        };
+        (from == shown).then_some(to.as_str())
+    };
+    let mut words: Vec<_> = TRANSLATIONS.iter().filter_map(other).collect();
+    words.sort_unstable();
+    words.join(" ")
+}
+
 pub fn t(message: &'static str) -> &'static str {
-    static TRANSLATIONS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
-        #[allow(unused_mut)]
-        let mut strings: HashMap<String, String> =
-            serde_json::from_str(CORE).expect("core messages");
-        #[cfg(target_os = "linux")]
-        strings
-            .extend(serde_json::from_str::<HashMap<String, String>>(CLIENT).expect("GTK messages"));
-        strings
-    });
     if use_japanese()
         && let Some(value) = TRANSLATIONS.get(message)
     {
@@ -236,5 +252,17 @@ mod tests {
         assert!(message("ja").contains("入力"));
         assert_eq!(message("fr"), "Missing field: op");
         assert_eq!(render("{1}{0}", &[&"A", &"{0}"]), "{0}A");
+    }
+
+    #[test]
+    fn a_shown_text_knows_its_words_in_the_other_language() {
+        let of = |language: &str, text: &str| {
+            with_language(&json!({"language":language}), || other_words(text))
+        };
+        let key = "There is no space left.";
+        let shown = with_language(&json!({"language":"ja"}), || t(key));
+        assert_eq!(of("en", key), shown);
+        assert_eq!(of("ja", shown), key);
+        assert_eq!(of("ja", "どこにもない言葉"), "");
     }
 }

@@ -18,11 +18,18 @@ public sealed partial class Workspace
         public string? Shown { get; init; }
         public string Id => Known ?? (Key == VirtualKey.None ? Caption : Caption.Split("  ", 2, StringSplitOptions.TrimEntries)[0]);
         public string Title => Key == VirtualKey.None ? Get(Caption) : Get(Caption).Split("  ", 2, StringSplitOptions.TrimEntries)[0];
+        public string? Keys => Key != VirtualKey.None && Caption.LastIndexOf("  ", StringComparison.Ordinal) is >= 0 and var at ? Caption[(at + 2)..] : null;
         public KeyChord Default => Key == VirtualKey.None ? default : new(Key, Mods);
         // Runs before the text control sees the key, which has rich text of its own on some of them.
         public bool Early { get; init; }
         // Needs the caret in the note.
         public bool Writes { get; init; }
+        // Changes the rows and columns of the table at the caret.
+        public bool Table { get; init; }
+        // Needs a note, so an HTML page in front of it leaves the command out.
+        public bool Note { get; init; }
+        // Other words that find it.
+        public string? Also { get; init; }
     }
     private const VirtualKeyModifiers CtrlShift = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
         CtrlAlt = VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu;
@@ -41,16 +48,16 @@ public sealed partial class Workspace
         new("Add bookmark", () =>
         {
             if (current is { Version.Length: >0 } note && !sheetVisible) Guard(() => ToggleBookmark(note.Path));
-        }) { Known = "Toggle bookmark", Shown = BookmarkLabel(current?.Path ?? "") },
-        new("Insert template…", () => Guard(InsertTemplate)),
-        new("Properties    Ctrl+;", () => Guard(EditProperties), KeyChord.Semicolon),
+        }) { Known = "Toggle bookmark", Note = true, Shown = BookmarkLabel(current?.Path ?? "") },
+        new("Insert template…", () => Guard(InsertTemplate)) { Note = true },
+        new("Properties    Ctrl+;", () => Guard(EditProperties), KeyChord.Semicolon) { Note = true },
         new("Tags", () => Guard(ShowTags)),
         new("Graph    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
-        new("Unlinked mentions", ShowMentions),
-        new("Find in note    Ctrl+F", () => ShowFind(false), VirtualKey.F),
-        new("Replace    Ctrl+H", () => ShowFind(true), VirtualKey.H),
-        new("Next match    F3", () => { if (Finding) Locate(1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.None),
-        new("Previous match    Shift+F3", () => { if (Finding) Locate(-1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.Shift),
+        new("Unlinked mentions", ShowMentions) { Note = true },
+        new("Find in note    Ctrl+F", () => ShowFind(false), VirtualKey.F) { Note = true },
+        new("Replace    Ctrl+H", () => ShowFind(true), VirtualKey.H) { Note = true },
+        new("Next match    F3", () => { if (Finding) Locate(1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.None) { Note = true },
+        new("Previous match    Shift+F3", () => { if (Finding) Locate(-1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.Shift) { Note = true },
         Writing("Bold    Ctrl+B", "bold", VirtualKey.B),
         Writing("Italic    Ctrl+I", "italic", VirtualKey.I),
         Writing("Strikethrough    Ctrl+Shift+X", "strike", VirtualKey.X, CtrlShift),
@@ -62,23 +69,24 @@ public sealed partial class Workspace
         Writing("Numbered list    Ctrl+Shift+7", "numbers", VirtualKey.Number7, CtrlShift),
         Writing("Bulleted list    Ctrl+Shift+8", "bullets", VirtualKey.Number8, CtrlShift),
         Writing("Insert task    Ctrl+Shift+9", "tasks", VirtualKey.Number9, CtrlShift),
-        Writing("Quote", "quote"),
-        Writing("Code block", "codeblock"),
-        Writing("Table", "table"),
-        Writing("Horizontal line", "rule"),
+        Writing("Quote", "quote") with { Also = Get("Insert quote") },
+        Writing("Code block", "codeblock") with { Also = Get("Insert code") },
+        Writing("Table", "table") with { Also = Get("Insert table") },
+        .. TableActions.Select(change => new ActionItem(change.Title, () => ChangeTable(change.Action)) { Early = true, Writes = true, Table = true }),
+        Writing("Horizontal line", "rule") with { Also = Get("Insert line") },
         Writing("Web link    Ctrl+Shift+K", "weblink", VirtualKey.K, CtrlShift),
-        new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
-        new("Attach file…", () => Attach()),
-        new("Toggle task", () => ActivateLine()) { Known = "Toggle task   Ctrl+Enter", Shown = Tr("Toggle task") + "    Ctrl+Enter" },
+        new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K) { Note = true },
+        new("Attach file…", () => Attach()) { Note = true },
+        new("Toggle task    Ctrl+L", () => TickLine(), VirtualKey.L) { Known = "Toggle task   Ctrl+Enter", Early = true, Writes = true },
         new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : () => SaveOrTell(finished: true)), VirtualKey.S),
         new("Rename…    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None) { Known = "Rename" },
-        new("Move to…", () => WithNote(ChooseDestination)),
-        new("Duplicate", () => WithNote(row => Duplicate(row.Path))),
-        new("Copy link", () => WithNote(row => CopyText(LinkFor(row)))),
-        new("Copy path", () => WithNote(row => CopyText(row.Path))),
-        new("Show in File Explorer", () => WithNote(row => ShowInExplorer(row))),
-        new("Export as PDF…", () => Guard(() => ExportPdf())),
-        new("Delete…", () => WithNote(DeleteEntry)),
+        new("Move to…", () => WithNote(ChooseDestination)) { Note = true },
+        new("Duplicate", () => WithNote(row => Duplicate(row.Path))) { Note = true },
+        new("Copy link", () => WithNote(row => CopyText(LinkFor(row)))) { Note = true },
+        new("Copy path", () => WithNote(row => CopyText(row.Path))) { Note = true },
+        new("Show in File Explorer", () => WithNote(row => ShowInExplorer(row))) { Note = true },
+        new("Export as PDF…", () => { if (!sheetVisible) Guard(() => ExportPdf()); }) { Note = true },
+        new("Delete…", () => WithNote(DeleteEntry)) { Note = true },
         new("Next tab    Ctrl+Tab", () => Guard(() => CycleTab(1)), VirtualKey.Tab),
         new("Previous tab    Ctrl+Shift+Tab", () => Guard(() => CycleTab(-1)), VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Move tab left    Ctrl+Shift+Page Up", () => MoveActiveTab(-1), VirtualKey.PageUp, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
@@ -93,10 +101,10 @@ public sealed partial class Workspace
         new("Reopen closed tab    Ctrl+Shift+T", () => Guard(ReopenTab), VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Back    Alt+←", () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
         new("Forward    Alt+→", () => GoForward(), VirtualKey.Right, VirtualKeyModifiers.Menu),
-        new("Live preview", () => SelectMode("live")),
-        new("Source", () => SelectMode("source")),
-        new("Split view    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E, CtrlShift),
-        new("Reading view", () => SelectMode("read")),
+        new("Live preview", () => SelectMode("live")) { Note = true },
+        new("Source", () => SelectMode("source")) { Note = true },
+        new("Split view    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E, CtrlShift) { Note = true },
+        new("Reading view", () => SelectMode("read")) { Note = true },
         new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Focus mode    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
         new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
@@ -116,8 +124,11 @@ public sealed partial class Workspace
         new("Restore deleted notes", () => Guard(MissingNotes)),
         new("Suggested changes", () => Guard(Changes)),
         new("Approval history", () => Guard(UndoApproval)),
-        new("Open tasks in selection", () => Guard(() => Transform("taskList"))),
-        new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))),
+        new("Open tasks in selection", () => Guard(() => Transform("taskList"))) { Note = true },
+        new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))) { Note = true },
+        // Behind those for the note, so that the word finds "Move to…" first.
+        Writing("Move line up    Alt+↑", "lineUp", VirtualKey.Up, VirtualKeyModifiers.Menu),
+        Writing("Move line down    Alt+↓", "lineDown", VirtualKey.Down, VirtualKeyModifiers.Menu),
         new("Plugins", () => Guard(Plugins)),
         new("AI panel    Ctrl+`", () => Guard(ToggleAgent), (VirtualKey)192),
         new("AI settings", () => Guard(ConfigureEndpoint)),
@@ -155,8 +166,8 @@ public sealed partial class Workspace
         {
             KeyChord key = prefs.KeyBindings.GetValueOrDefault(command.Id, command.Default);
             if (key != command.Default && !key.CanAssign()) key = command.Default;
-            if (key != command.Default && command.Key != VirtualKey.None)
-                hints[command.Default.Display()] = key.Display();
+            // The labels are written for an English keyboard. They name the key that works.
+            if (command.Keys is { } label && label != key.Display()) hints[label] = key.Display();
             if (key == default || !shortcuts.TryAdd(key, command)) continue;
             var accel = new KeyboardAccelerator { Key = key.Key, Modifiers = key.Modifiers };
             accel.Invoked += (_, args) =>
@@ -244,71 +255,149 @@ public sealed partial class Workspace
     private async Task<string?> Pick(string title, string[] options, Func<string, (string Name, string Place)>? describe = null)
     {
         if (options.Length == 0) { Message(Tr("No results")); return null; }
-        return await FilterList(title, Tr("Filter"), filter => Typed.Find(options, describe, filter), describe);
+        // Thousands of names are compared away from the window.
+        return await FilterList(title, Tr("Filter"), filter => options.Length > 500
+            ? Task.Run(() => Typed.Find(options, describe, filter)) : Task.FromResult(Typed.Find(options, describe, filter)), describe);
     }
 
-    private async Task<string?> FilterList(string title, string hint, Func<string,string[]> load, Func<string, (string Name, string Place)>? describe = null)
+    private Task<string?> FilterList(string title, string hint, Func<string, string[]> load) =>
+        FilterList(title, hint, filter => Task.FromResult(load(filter)), null);
+
+    private async Task<string?> FilterList(string title, string hint, Func<string, Task<string[]>> load, Func<string, (string Name, string Place)>? describe)
     {
+        describe ??= option => (option, "");
         var field = new TextBox { PlaceholderText = hint, IsSpellCheckEnabled = false };
-        var choices = new ListView { MaxHeight = 320, MinHeight = 80, IsItemClickEnabled = true };
+        var choices = new ListView { MaxHeight = 320, MinHeight = 80, IsItemClickEnabled = true, ItemTemplate = (DataTemplate)Shell.Resources["ChoiceRow"] };
         var muted = Themed("MutedBrush");
         var none = new TextBlock { Text = Tr("No results"), Foreground = muted, Visibility = Visibility.Collapsed,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var area = new Grid();
         area.Children.Add(choices);
         area.Children.Add(none);
-        if (describe != null)
+        string Spoken(string option)
         {
-            choices.ItemTemplate = (DataTemplate)Shell.Resources["ChoiceRow"];
-            choices.ContainerContentChanging += (_, e) =>
-            {
-                if (e.InRecycleQueue || e.Item is not string option || e.ItemContainer.ContentTemplateRoot is not TextBlock row) return;
-                var (name, place) = describe(option);
-                row.Inlines.Clear();
-                row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = name });
-                if (place != "") row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "   " + place, FontSize = 12, Foreground = muted });
-                AutomationProperties.SetName(e.ItemContainer, place == "" ? name : name + "  " + place);
-            };
+            var (name, place) = describe(option);
+            return place == "" ? name : name + "  " + place;
         }
+        choices.ContainerContentChanging += (_, e) =>
+        {
+            if (e.InRecycleQueue || e.Item is not string option || e.ItemContainer.ContentTemplateRoot is not TextBlock row) return;
+            var (name, place) = describe(option);
+            row.Inlines.Clear();
+            row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = name });
+            if (place != "") row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "   " + place, FontSize = 12, Foreground = muted });
+            AutomationProperties.SetName(e.ItemContainer, Spoken(option));
+            HintRow(row, Spoken(option));
+        };
         AutomationProperties.SetName(field, hint);
         AutomationProperties.SetName(choices, title);
         string? chosen = null;
         bool typing = false;
+        int asked = 0;
+        var updating = Task.CompletedTask;
+        // The keyboard stays in the field, so a screen reader is told which row Enter takes.
+        void Say() { if (choices.SelectedItem is string option) Announce(choices, Spoken(option)); }
+        // A dialog gives the keyboard back to what had it when it opened, and that is the unseen field.
+        var origin = HoldsKeys();
+        ExpectKeys();
         var result = await Ask(title, Column(field, area), Tr("Select"), init: dialog =>
         {
-            void Update()
+            async Task Update()
             {
                 if (typing) return;
-                choices.ItemsSource = load(field.Text.Trim());
-                choices.SelectedIndex = choices.Items.Count > 0 ? 0 : -1;
-                none.Visibility = Visible(choices.Items.Count == 0);
-                dialog.IsPrimaryButtonEnabled = choices.SelectedIndex >= 0;
+                int ticket = ++asked;
+                // The rows stay until the answer comes.
+                var found = await load(field.Text.Trim());
+                if (ticket != asked || closed) return;
+                var before = choices.SelectedItem as string;
+                choices.ItemsSource = found;
+                choices.SelectedIndex = found.Length > 0 ? 0 : -1;
+                none.Visibility = Visible(found.Length == 0);
+                dialog.IsPrimaryButtonEnabled = found.Length > 0;
                 if (choices.SelectedItem != null) choices.ScrollIntoView(choices.SelectedItem);
+                if (before != null && choices.SelectedItem as string != before) Say();
             }
-            field.TextChanged += (_, _) => Update();
+            void Narrow() => Guard(() => updating = Update());
+            field.TextChanged += (_, _) => Narrow();
             field.TextCompositionStarted += (_, _) => { typing = true; dialog.IsPrimaryButtonEnabled = false; };
-            field.TextCompositionEnded += (_, _) => { typing = false; Update(); };
+            field.TextCompositionEnded += (_, _) => { typing = false; Narrow(); };
             dialog.Tag = FilterTag;
             dialog.DefaultButton = ContentDialogButton.Primary;
-            dialog.Opened += (_, _) => field.Focus(FocusState.Keyboard);
+            dialog.Opened += (_, _) =>
+            {
+                field.Focus(FocusState.Keyboard);
+                if (TakeKeys() is not { Length: > 0 } early) return;
+                field.Text = early + field.Text;
+                field.Select(field.Text.Length, 0);
+            };
+            dialog.PrimaryButtonClick += async (_, args) =>
+            {
+                // Enter can come before the answer about the last letter.
+                if (updating.IsCompleted) return;
+                var deferral = args.GetDeferral();
+                try { await updating; }
+                catch (IOException) { }
+                finally
+                {
+                    args.Cancel = choices.SelectedIndex < 0;
+                    deferral.Complete();
+                }
+            };
             field.KeyDown += (_, e) =>
             {
                 if (typing || choices.Items.Count == 0 || e.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
                 int delta = e.Key == VirtualKey.Down ? 1 : -1;
                 choices.SelectedIndex = (choices.SelectedIndex + delta + choices.Items.Count) % choices.Items.Count;
                 choices.ScrollIntoView(choices.SelectedItem);
+                Say();
                 e.Handled = true;
             };
             choices.ItemClick += (_, e) => { chosen = (string)e.ClickedItem; dialog.Hide(); };
-            Update();
+            Narrow();
         });
+        TakeKeys();
+        if (!dialogOpen && !closed && origin is { IsLoaded: true })
+        {
+            lastFocus = origin;
+            ReturnFocus();
+        }
         return chosen ?? (result == ContentDialogResult.Primary ? (string?)choices.SelectedItem : null);
+    }
+
+    // A dialog needs a moment to open. Letters that are typed in it belong to its field and not to the
+    // note, so an unseen field has the keyboard until then.
+    private void ExpectKeys()
+    {
+        if (dialogOpen || composing || closed) return;
+        if (EarlyKeys == null) FindName(nameof(EarlyKeys));
+        EarlyKeys!.Text = "";
+        EarlyKeys.Visibility = Visibility.Visible;
+        EarlyKeys.UpdateLayout();
+        EarlyKeys.Focus(FocusState.Programmatic);
+    }
+    private string TakeKeys()
+    {
+        if (EarlyKeys is not { Visibility: Visibility.Visible }) return "";
+        string typed = EarlyKeys.Text;
+        EarlyKeys.Text = "";
+        bool here = EarlyKeys.FocusState != FocusState.Unfocused;
+        EarlyKeys.Visibility = Visibility.Collapsed;
+        if (here) ReturnFocus();
+        return typed;
+    }
+
+    // A tooltip for a row whose words are cut. The rows of a list are used again for other words.
+    private static void HintRow(TextBlock row, string words)
+    {
+        if (row.Tag == null) row.IsTextTrimmedChanged += (_, _) => ToolTipService.SetToolTip(row, row.IsTextTrimmed ? row.Tag : null);
+        row.Tag = words;
+        ToolTipService.SetToolTip(row, row.IsTextTrimmed ? words : null);
     }
     private void PaletteClick(object sender, RoutedEventArgs e) => Guard(Palette);
     private async Task Palette()
     {
-        var commands = Commands().ToList();
-        foreach (var plugin in session.Plugins.Values)
+        var commands = CommandsHere().ToList();
+        foreach (var plugin in session.Plugins.Values.Where(_ => !sheetVisible))
             foreach (var item in plugin.Commands)
                 commands.Add(new($"{plugin.Id}   /   {item.Title}", () => Guard(() => Transform(item.Id, plugin.Id))));
         string LabelFor(ActionItem command)
@@ -317,9 +406,27 @@ public sealed partial class Workspace
             var title = command.Shown ?? command.Title;
             return key == default ? title : title + "    " + key.Display();
         }
-        string? selected = await Pick(Tr("Commands"), commands.Select(LabelFor).ToArray());
+        // Those for a table stand behind the others, and outside of one only a search has them.
+        bool inside = InTable();
+        string[] usual = [.. commands.Where(c => !c.Table).Select(LabelFor)], table = [.. commands.Where(c => c.Table).Select(LabelFor)];
+        var also = commands.Where(c => c.Also != null).ToDictionary(LabelFor, c => c.Also!);
+        string? selected = await FilterList(Tr("Commands"), Tr("Filter"), typed => CommandsFor(usual, table, typed, inside, also));
         commands.FirstOrDefault(c => LabelFor(c) == selected)?.Run();
     }
+    private IEnumerable<ActionItem> CommandsHere()
+    {
+        if (!sheetVisible) return Commands();
+        bool row = FocusedRow() is { Editable: true };
+        return Commands().Where(command => command.Id switch
+        {
+            // It also works on the row of the list that has the keyboard.
+            "Rename" => row,
+            "Toggle reading view" => sheet is { Html: true },
+            _ => !command.Note && !command.Writes
+        });
+    }
+    private static string[] CommandsFor(string[] usual, string[] table, string typed, bool inside, Dictionary<string, string>? also = null) =>
+        [.. Typed.Find(usual, label => (label, also?.GetValueOrDefault(label) ?? ""), typed), .. typed.Length > 0 || inside ? Typed.Find(table, null, typed) : []];
     private void PreferencesClick(object sender, RoutedEventArgs e) => Guard(Settings);
     private static TextBox Body(string title, string text, bool edit = false) => new()
     {
@@ -360,15 +467,15 @@ public sealed partial class Workspace
     private static string MissingTitle => Tr("Restore deleted notes");
     private Task MissingNotes() => Navigate(async () =>
     {
-        var missing = await vault.Call<string[]>("missingNotes");
+        var missing = await vault.Call<string[]>("missingNotes", new() { ["includeAttachments"] = true });
         if (missing.Length == 0) { Message(Tr("No deleted notes. The notes that you delete can be restored here.")); return; }
         var path = await Pick(MissingTitle, missing, NoteRow);
         if (path == null) return;
-        var preview = await vault.Call<Note>("missingNote", new() { ["path"] = path });
+        var preview = await vault.Call<Missing>("missingNote", new() { ["path"] = path });
         bool erasing = false;
         var erase = new Button { Content = Tr("Erase for good…"), HorizontalAlignment = HorizontalAlignment.Right };
-        var choice = await Ask(MissingTitle, Column(Label(PlainPath(path)), Body(Tr("Local copy"), preview.Text),
-            Label(Tr("Restored notes will sync. The moved file stays in place.")), erase), Tr("Restore to original location"), Tr("Save as new note"),
+        var choice = await Ask(MissingTitle, Column(Label(PlainPath(path)), preview.Text is { } text ? Body(Tr("Local copy"), text) : Label(SizeText(preview.Size)),
+            Label(Tr("Restored notes will sync. The moved file stays in place.")), erase), Tr("Restore to original location"), preview.Text == null ? "" : Tr("Save as new note"),
             init: dialog => erase.Click += (_, _) => { erasing = true; dialog.Hide(); });
         if (erasing)
         {
@@ -380,11 +487,12 @@ public sealed partial class Workspace
         }
         if (choice == ContentDialogResult.Primary)
         {
-            LoadNote(await vault.Call<Note>("restoreMissing", new() { ["path"] = path, ["version"] = preview.Version }));
+            var restored = await vault.Call<Missing>("restoreMissing", new() { ["path"] = path, ["version"] = preview.Version });
+            if (restored.Text != null) LoadNote(new(restored.Path, restored.Text, restored.Version));
             ScheduleSync();
             Guard(Refresh);
         }
-        else if (choice == ContentDialogResult.Secondary) await CopyRevision(preview.Text);
+        else if (choice == ContentDialogResult.Secondary && preview.Text != null) await CopyRevision(preview.Text);
     });
 
     // The core hands over 100 versions at a time, the latest first.

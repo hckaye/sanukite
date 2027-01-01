@@ -23,6 +23,7 @@
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
                         <SolidColorBrush x:Key="MarkBrush" Color="#6BF5C542"/>
+                        <SolidColorBrush x:Key="FoundBrush" Color="#F5B83D"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="#7A4F01"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
@@ -48,6 +49,7 @@
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
                         <SolidColorBrush x:Key="MarkBrush" Color="#4DF5C542"/>
+                        <SolidColorBrush x:Key="FoundBrush" Color="#7A5200"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="#F5D48B"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
@@ -73,6 +75,7 @@
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="MarkBrush" Color="{ThemeResource SystemColorHighlightColor}" Opacity="0.4"/>
+                        <SolidColorBrush x:Key="FoundBrush" Color="{ThemeResource SystemColorHighlightColor}" Opacity="0.6"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
@@ -330,6 +333,9 @@
                         <!-- What live preview draws below the letters of the line with the caret. -->
                         <Canvas x:Load="False" x:Name="ActiveStyles" IsHitTestVisible="False"
                             AutomationProperties.AccessibilityView="Raw"/>
+                        <!-- What the search in the note found, behind the letters. -->
+                        <Canvas x:Load="False" x:Name="FoundMarks" IsHitTestVisible="False"
+                            AutomationProperties.AccessibilityView="Raw"/>
                         <!-- Give RichEdit one family and let DirectWrite handle fallback.
                              A comma-separated family list makes mixed Japanese runs slow to load. -->
                         <RichEditBox x:Name="Editor" FontSize="17" FontFamily="Yu Gothic UI" AcceptsReturn="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0" Padding="8,8,10,12"
@@ -347,6 +353,7 @@
                             <ScrollViewer>
                                 <Grid>
                                     <Canvas x:Name="PreviewAreas" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                    <Canvas x:Name="ReadMarks" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                                     <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}"/>
                                 </Grid>
                             </ScrollViewer>
@@ -487,7 +494,7 @@
                 </ScrollViewer>
                 <!-- Nothing answers yet: what the panel needs, and the way there. -->
                 <StackPanel Grid.Row="1" x:Name="AgentSetup" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12" MaxWidth="560">
-                    <TextBlock Text="{x:Bind local:UiText.Get('The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.')}" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource MutedBrush}"/>
+                    <TextBlock x:Name="SetupWords" Text="{x:Bind local:UiText.Get('The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.')}" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource MutedBrush}"/>
                     <Button x:Name="SetupButton" HorizontalAlignment="Center" Click="EditEndpoint" Content="{x:Bind local:UiText.Get('AI settings')}"/>
                 </StackPanel>
                 <Grid Grid.Row="2" x:Name="AgentInput" ColumnSpacing="8">
@@ -513,6 +520,12 @@
                 </Grid>
             </Border>
         </Grid>
+        <!-- Takes the letters that are typed while a list opens and its field has no keyboard yet. -->
+        <TextBox x:Name="EarlyKeys" x:Load="False" Grid.ColumnSpan="2" Width="1" Height="1" MinWidth="0" MinHeight="0" Opacity="0" Visibility="Collapsed" IsHitTestVisible="False"
+                 IsSpellCheckEnabled="False" HorizontalAlignment="Left" VerticalAlignment="Top" AutomationProperties.AccessibilityView="Raw"/>
+        <!-- Has the keyboard while no note shall get what someone types. -->
+        <ContentControl x:Name="KeyRest" x:Load="False" Grid.ColumnSpan="2" Width="1" Height="1" MinWidth="0" MinHeight="0" Visibility="Collapsed" IsHitTestVisible="False"
+                        IsTabStop="True" UseSystemFocusVisuals="False" HorizontalAlignment="Left" VerticalAlignment="Top" AutomationProperties.AccessibilityView="Raw"/>
         <Border x:Name="RailShade" Grid.ColumnSpan="2" Canvas.ZIndex="3" Visibility="Collapsed" Background="#40000000" PointerPressed="PressShade" AutomationProperties.AccessibilityView="Raw"/>
         <ContentControl x:Name="LeftDivider" Canvas.ZIndex="4" Style="{StaticResource SidebarDivider}" HorizontalAlignment="Right"
                         Margin="0,0,-5,0" AutomationProperties.Name="{x:Bind local:UiText.Get('Resize sidebar')}"/>

@@ -78,6 +78,8 @@ public sealed partial class Workspace
         report["processCountAfterIndex"] = tree.Count;
         report["treeWorkingSetAfterIndex"] = tree.WorkingSet;
         report["treePrivateWorkingSetAfterIndex"] = unshared;
+        // The figure that the tree counted for this process. Another moment has another one.
+        report["workingSetAfterIndex"] = process.WorkingSet64;
         if (memoryOnly) return;
         if (files.Length != 10000) throw new IOException("Incomplete test Vault");
         string[] words = ["会議の決定", "次回の予定", "設計と試作", "作業記録", "日本語の検索"];

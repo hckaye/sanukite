@@ -30,6 +30,8 @@ public sealed partial class Workspace
     private readonly DispatcherTimer syncTimer = new();
     private static string ReviewLabel => Tr("Review sync");
     private bool syncing, awaitingReview;
+    // Something was saved while a sync ran. That one may have passed it already.
+    private bool syncAgain;
     private string? lastSyncError;
     private bool retryHelps;
     // Something waits for a person: a conflict, a draft or a sign-in.
@@ -46,6 +48,27 @@ public sealed partial class Workspace
         if (ready && !closed && !IsSmoke && !awaitingReview && !session.OsFolder && session.Peer != null) Schedule(syncTimer, delay);
     }
     private void SyncClick(object sender, RoutedEventArgs e) => Guard(SyncPanel);
+
+    // What the notice about sync says, and the failure that was told last.
+    private string? syncNotice, toldSync;
+    // The state line says that the connection is lost for now, and every pause in the writing tries
+    // again. Only what waits for the person gets a notice, and only once.
+    private void SyncFailed(Exception problem)
+    {
+        if (problem is TemporaryException || problem.Message == toldSync) return;
+        // A way to take something back and text that is not saved stay. The next try tells it then.
+        if (Notice is { IsOpen: true } open && open.Message != syncNotice) return;
+        toldSync = problem.Message;
+        syncNotice = Tr("Sync: {0}", problem.Message);
+        Message(syncNotice, InfoBarSeverity.Warning, Tr("Sync and conflicts"), SyncPanel);
+    }
+    private void SyncWorked()
+    {
+        toldSync = null;
+        if (syncNotice is not { } words) return;
+        syncNotice = null;
+        CloseNotice(words);
+    }
 
     private async Task SyncPanel()
     {
@@ -208,6 +231,7 @@ public sealed partial class Workspace
             awaitingReview = syncNeedsHelp = false;
             syncLabel = State.Text = Tr("Saved");
             lastSyncError = null;
+            SyncWorked();
             ToolTipService.SetToolTip(State, null);
             prefs.Persist();
         }
@@ -546,14 +570,17 @@ public sealed partial class Workspace
 
     private async Task Synchronize()
     {
-        if (syncing || awaitingReview || session.Peer == null || session.OsFolder || closed || closing) return;
+        if (syncing) { syncAgain = true; return; }
+        if (awaitingReview || session.Peer == null || session.OsFolder || closed || closing) return;
         if (composing || navigating || dialogOpen || dirty) { ScheduleSync(1500); return; }
         syncing = true;
+        syncAgain = false;
         State.Text = Tr("Syncing…");
         try
         {
             var result = await WithCredentials<SyncResult>("sync");
             lastSyncError = null;
+            SyncWorked();
             if (result.Review)
             {
                 awaitingReview = true;
@@ -561,6 +588,7 @@ public sealed partial class Workspace
                 return;
             }
             if (session.Provider == null && !closed) Guard(() => WatchChanges(vault, SyncKey()));
+            if (result.Conflicts == 0) KeepMerges([]);
             syncLabel = result.Conflicts > 0 ? Tr("Conflicts: {0}", result.Conflicts) :
                 result.Drafts > 0 ? Tr("Drafts: {0}", result.Drafts) :
                 result.Pending > 0 ? Tr("Waiting to send: {0}", result.Pending) :
@@ -574,15 +602,19 @@ public sealed partial class Workspace
             retryHelps = ex is TemporaryException;
             syncNeedsHelp = !retryHelps;
             syncLabel = retryHelps ? Tr("Waiting to send") : ex is UnauthorizedAccessException ? Tr("Sign in again") : Tr("Needs attention");
+            SyncFailed(ex);
         }
         finally
         {
             syncing = false;
             if (!closed && !dirty) State.Text = syncLabel;
             ToolTipService.SetToolTip(State, lastSyncError);
-            if (!syncTimer.IsEnabled) ScheduleSync(lastSyncError == null ? 90000 : 30000);
+            bool failed = lastSyncError != null;
+            if (!syncTimer.IsEnabled || syncAgain && !failed) ScheduleSync(NextSync(failed, syncAgain));
         }
     }
+    // After a failure the connection gets some time, whatever waits.
+    private static int NextSync(bool failed, bool again) => failed ? 30_000 : again ? 800 : 90_000;
 
     /// <summary>The marks say which side a line is from, and the colours repeat it.</summary>
     private StackPanel DifferenceRows(Comparison compare)
@@ -592,7 +624,7 @@ public sealed partial class Workspace
         {
             var text = new TextBlock
             {
-                Text = row.Kind switch { "local" => "− ", "remote" => "+ ", "gap" => "⋯ ", _ => "   " } + row.Text,
+                Text = row.Kind switch { "local" => "− ", "remote" => "+ ", "gap" => "⋯ ", _ => "   " } + LongLines.Brief(row.Text),
                 TextWrapping = TextWrapping.Wrap, Padding = new Thickness(6, 1, 6, 1),
                 Opacity = row.Kind == "gap" ? .7 : 1
             };
@@ -640,9 +672,19 @@ public sealed partial class Workspace
         if (result.Note != null) Message(result.Note);
     }
 
+    // What was merged by hand stays until its note has no conflict any more. A newer version of the note
+    // makes a new conflict of it, so the text goes by the path. It went by the conflict before.
+    private void KeepMerges(Conflict[] entries)
+    {
+        foreach (var entry in entries)
+            if (session.Merges.Remove(entry.Id, out var text)) session.Merges.TryAdd(entry.Path, text);
+        foreach (string solved in session.Merges.Keys.Except(entries.Select(c => c.Path)).ToArray()) session.Merges.Remove(solved);
+    }
+
     private async Task ResolveConflicts()
     {
         var entries = await vault.Call<Conflict[]>("conflicts");
+        KeepMerges(entries);
         var all = Tr("Keep both for all ({0})", entries.Length);
         var paths = entries.Select(r => r.Path);
         var path = await Pick(Tr("Resolve conflicts"), (entries.Length > 1 ? paths.Append(all) : paths).ToArray(),
@@ -656,7 +698,9 @@ public sealed partial class Workspace
         {
             "both" => Tr("Keep both"), "local" => Tr("Use this device's"), "remote" => Tr("Use the synced one"), _ => Tr("Merge by hand")
         }).ToArray();
-        var choices = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Header = Tr("Keep") };
+        string first = item.Local ?? item.Remote ?? "";
+        var kept = session.Merges.GetValueOrDefault(path);
+        var choices = new ComboBox { ItemsSource = labels, SelectedIndex = kept == null ? 0 : Math.Max(0, Array.IndexOf(item.Choices, "manual")), Header = Tr("Keep") };
         var content = item.Compare is { } compare
             ? Column(Subheading(compare.Summary), Differences(compare),
                 new Expander { Header = Tr("Full text"), Content = Column(left, right), HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -664,16 +708,35 @@ public sealed partial class Workspace
             : Column(left, right, choices);
         if (!await Confirm(NoteTitle(path), content, Tr("Next"))) return;
         string choice = item.Choices[choices.SelectedIndex];
-        var manual = Body(Tr("Merged text"), item.Local ?? item.Remote ?? "", true);
-        if (choice == "manual" && !await Confirm(Tr("Merge by hand"), Column(right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"))) return;
+        var manual = Body(Tr("Merged text"), kept ?? first, true);
+        if (choice == "manual")
+        {
+            bool done = await Confirm(Tr("Merge by hand"), Column(right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"));
+            // Escape and a failed answer throw nothing away. The next look at the conflict shows it again.
+            string merged = manual.Text.ReplaceLineEndings("\n");
+            if (kept != null || merged != first.ReplaceLineEndings("\n"))
+            {
+                session.Merges[path] = merged;
+                if (!IsSmoke) prefs.Persist();
+            }
+            if (!done) return;
+        }
         if (choice is "local" or "remote" && !await Confirm(Tr("Use this version?"), Label(Tr("This replaces the other version.")), Tr("Use this version"))) return;
-        await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") });
+        try { await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") }); }
+        catch (IOException error)
+        {
+            // A sync can have brought another version meanwhile. The button reads the list again.
+            Message(error.Message, InfoBarSeverity.Error, choice == "manual" ? Tr("Merge by hand") : Tr("Resolve conflicts"), () => Navigate(ResolveConflicts));
+            return;
+        }
+        if (session.Merges.Remove(path) && !IsSmoke) prefs.Persist();
         if (current?.Path == path)
         {
             if ((choice == "local" && item.Local == null) || (choice == "remote" && item.Remote == null))
             {
+                var beside = await Neighbour(path);
                 session.Tabs.Remove(path);
-                LoadNote(Blank());
+                LoadNote(beside);
             }
             else LoadNote(await vault.Read(path), Here);
         }

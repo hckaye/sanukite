@@ -52,16 +52,29 @@ enum PageAim: Equatable {
 
 extension NotePage {
     var textLeft: CGFloat { 0 }
+    /// Lays out what is on the screen. Heights above it were only guessed until now, and the lines
+    /// move when those become known, so this comes before any line is looked up.
+    func settle() {
+        guard let layout = textLayoutManager else { return }
+        let top = max(0, pageTop - textTop)
+        _ = layout.textLayoutFragment(for: CGPoint(x: 0, y: top))
+        layout.ensureLayout(for: CGRect(x: 0, y: top, width: 1, height: pageHeight))
+    }
     /// The line of an offset.
     func place(of offset: Int) -> (top: CGFloat, height: CGFloat)? {
         guard let line = textLayoutManager?.line(at: offset) else { return nil }
         return (line.top + textTop, line.height)
     }
+    /// Whether a place of the text view is below the last line.
+    func isBelowText(_ point: CGPoint) -> Bool {
+        guard let length = (textLayoutManager?.textContentManager as? NSTextContentStorage)?.textStorage?.length,
+              let last = place(of: length) else { return false }
+        return point.y >= last.top + last.height
+    }
     /// The line to come back to: the one with the caret when it can be seen, or else the top one.
     func spot(withCaret: Bool) -> PageSpot? {
         guard pageHeight > 1 else { return nil }
-        // Heights that were only guessed until now would move the lines while they are looked up.
-        textLayoutManager?.ensureLayout(for: CGRect(x: 0, y: max(0, pageTop - textTop), width: 1, height: pageHeight))
+        settle()
         if withCaret, let line = place(of: caretPlace) {
             let below = line.top - pageTop
             if below >= 0, below + line.height <= pageHeight { return PageSpot(line: caretPlace, below: Double(below)) }
@@ -157,7 +170,9 @@ extension NSTextLayoutManager {
         }
         held = next
         let height = page.pageHeight
-        guard height > 1, let line = page.place(of: next.aim == .caret ? page.caretPlace : next.line) else { return true }
+        guard height > 1 else { return true }
+        page.settle()
+        guard let line = page.place(of: next.aim == .caret ? page.caretPlace : next.line) else { return true }
         let below = line.top - page.pageTop
         let wanted = next.aim.wanted(below: below, height: line.height, page: height)
         if next.aim == .show { next.aim = .below(wanted) }

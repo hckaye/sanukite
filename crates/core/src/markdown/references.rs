@@ -125,7 +125,9 @@ pub(crate) fn found(text: &str, place: Option<Range<usize>>) -> [String; 3] {
             }
         }
     };
-    for (event, span) in parser(window).into_offset_iter() {
+    let read = emphasis::readable(window);
+    for event in parser(&read).into_offset_iter() {
+        let (event, span) = emphasis::original(window, &read, event);
         match event {
             Event::Text(value) => say(&value, span),
             Event::Code(value) => {
@@ -230,7 +232,9 @@ pub(crate) fn linked(text: &str, origin: &str, wanted: impl Fn(&str) -> bool) ->
     let mut passage = Passage::default();
     let mut open: Vec<(usize, Option<Range<usize>>)> = vec![];
     let mut literal = false;
-    for (event, span) in parser(text).into_offset_iter() {
+    let read = emphasis::readable(text);
+    for event in parser(&read).into_offset_iter() {
+        let (event, span) = emphasis::original(text, &read, event);
         match event {
             Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
                 let link = links.get(&span.start).map(|link| link.start..link.end);

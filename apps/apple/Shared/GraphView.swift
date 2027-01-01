@@ -32,9 +32,9 @@ struct GraphView: View {
     @State private var loading = true
 
     private var path: String { local && !desk.note.version.isEmpty ? desk.note.path : "" }
-    private var request: [String] {
-        [desk.syncID.uuidString, desk.note.version, path, query, String(depth), String(orphans), String(desk.indexing)]
-    }
+    /// What the graph is to show. When only the index or the text of a note is new, the zoom and the place stay.
+    private var subject: [String] { [desk.core.root.path, path, query, String(depth), String(orphans)] }
+    private var request: [String] { subject + [desk.syncID.uuidString, desk.note.version, String(desk.indexing)] }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -66,7 +66,7 @@ struct GraphView: View {
                 if let graph, !graph.nodes.isEmpty {
                     if listing {
                         List(graph.nodes) { node in
-                            Button { desk.go(node.path) } label: {
+                            Button { desk.visit(node.path) } label: {
                                 HStack {
                                     EntryName(node.path)
                                     Text(verbatim: String(node.degree)).foregroundStyle(.muted)
@@ -74,8 +74,8 @@ struct GraphView: View {
                             }.buttonStyle(.plain)
                         }
                     } else {
-                        GraphCanvas(graph: graph, current: desk.note.path) { desk.go($0) }
-                            .id(request)
+                        GraphCanvas(graph: graph, current: desk.note.path) { desk.visit($0) }
+                            .id(subject)
                     }
                 } else if !loading {
                     EmptyLine(tr("No results"))
@@ -118,7 +118,8 @@ private struct GraphCanvas: View {
     @GestureState private var drag: CGSize = .zero
     @State private var zoom: CGFloat = 1
     @State private var offset: CGSize = .zero
-    @State private var hovered: Int?
+    /// By its path, since its number is another one after the index was read again.
+    @State private var hovered: String?
 
     var body: some View {
         VStack(spacing: 6) {
@@ -126,24 +127,25 @@ private struct GraphCanvas: View {
                 let size = proxy.size
                 let scale = clipped(zoom * pinch)
                 let points = graph.nodes.map { point($0, size: size, scale: scale) }
-                let neighbors = hovered.map { graph.neighbors(of: $0) } ?? []
+                let chosen = hovered.flatMap { path in graph.nodes.firstIndex { $0.path == path } }
+                let neighbors = chosen.map { graph.neighbors(of: $0) } ?? []
                 ZStack(alignment: .topLeading) {
                     Canvas { context, _ in
                         for edge in graph.edges where points.indices.contains(edge.source) && points.indices.contains(edge.target) {
                             var link = Path()
                             link.move(to: points[edge.source])
                             link.addLine(to: points[edge.target])
-                            let highlighted = hovered == edge.source || hovered == edge.target
+                            let highlighted = chosen == edge.source || chosen == edge.target
                             context.stroke(link, with: .color(highlighted ? Color.jade : Color.muted.opacity(0.7)),
                                            lineWidth: highlighted ? 2 : 1)
                         }
                     }.accessibilityHidden(true)
                     ForEach(graph.nodes.indices, id: \.self) { index in
                         let node = graph.nodes[index]
-                        let active = hovered == index || current == node.path || neighbors.contains(index)
-                        nodeButton(node, index: index, active: active, scale: scale)
+                        let active = chosen == index || current == node.path || neighbors.contains(index)
+                        nodeButton(node, active: active, scale: scale)
                             .position(points[index])
-                            .zIndex(hovered == index ? 2 : active ? 1 : 0)
+                            .zIndex(chosen == index ? 2 : active ? 1 : 0)
                     }
                 }
                 .contentShape(Rectangle())
@@ -186,7 +188,7 @@ private struct GraphCanvas: View {
                        y: size.height / 2 + y + offset.height + drag.height)
     }
 
-    private func nodeButton(_ node: NoteGraph.Node, index: Int, active: Bool, scale: CGFloat) -> some View {
+    private func nodeButton(_ node: NoteGraph.Node, active: Bool, scale: CGFloat) -> some View {
         let diameter = min(24, 9 + 3 * CGFloat(max(node.degree, 0)).squareRoot())
         return Button { open(node.path) } label: {
             Circle()
@@ -206,8 +208,8 @@ private struct GraphCanvas: View {
         .accessibilityValue(tr("Links: {0}", node.degree))
         .help(VaultEntry(file: node.path).shown)
         .onHover { inside in
-            if inside { hovered = index }
-            else if hovered == index { hovered = nil }
+            if inside { hovered = node.path }
+            else if hovered == node.path { hovered = nil }
         }
     }
 }

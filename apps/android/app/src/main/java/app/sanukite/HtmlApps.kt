@@ -6,6 +6,7 @@ import android.net.Uri
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -84,6 +85,8 @@ fun HtmlApp(d: Desk) {
                     Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(message, Modifier.weight(1f), maxLines = 4, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall)
+                        if (!failure && d.sourceClash && d.sourceDirty)
+                            TextButton({ d.copySource(typed()) }) { Text(tr("Save as a copy")) }
                         IconButton({ if (failure) d.problem = "" else d.sourceNotice = "" }) {
                             Icon(Icons.Default.Close, tr("Close"))
                         }
@@ -96,7 +99,7 @@ fun HtmlApp(d: Desk) {
                     source -> key(file.path, d.sourceLoad) {
                         AndroidView(modifier = Modifier.fillMaxSize(),
                             factory = { context ->
-                                sourceEditor(context, d, file.text).also { editor = it }
+                                sourceEditor(context, d, file.text).also { editor = it; d.sourceField = it }
                             },
                             update = {
                                 if (it.typeface != code) it.typeface = code
@@ -107,6 +110,7 @@ fun HtmlApp(d: Desk) {
                                 // The view is rebuilt on rotation and on every switch to the page.
                                 if (d.sourceFile === file && d.sourceDirty) d.sourceState = it.onSaveInstanceState()
                                 if (editor === it) editor = null
+                                if (d.sourceField === it) d.sourceField = null
                             })
                     }
                     page != null -> key(page.session) { PageView(d, page) }
@@ -126,8 +130,13 @@ fun HtmlApp(d: Desk) {
     if (d.sourceLeaving != null) {
         AlertDialog(onDismissRequest = { d.settleSource(null, "") },
             title = { Text(tr("Unsaved changes")) },
-            text = { Text(tr("Save changes to “{0}”?", file.path)) },
-            confirmButton = { TextButton({ d.settleSource(true, typed()) }) { Text(tr("Save")) } },
+            text = {
+                Text(if (d.sourceClash) tr("This file changed outside the app. Your text can be saved as a copy beside it.")
+                    else tr("Save changes to “{0}”?", file.path))
+            },
+            confirmButton = { TextButton({ d.settleSource(true, typed()) }) {
+                Text(tr(if (d.sourceClash) "Save as a copy" else "Save"))
+            } },
             dismissButton = {
                 Row {
                     TextButton({ d.settleSource(null, "") }) { Text(tr("Cancel")) }
@@ -140,8 +149,7 @@ fun HtmlApp(d: Desk) {
 /** HTML, CSS, JavaScript and JSON files of the Vault, or the files a link may mean. */
 @Composable
 fun Sources(d: Desk, item: @Composable (String, () -> Unit) -> Unit) {
-    Text(tr("HTML apps and source"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(vertical = 8.dp))
+    PanelTitle(tr("HTML apps and source"), d::closePanel)
     if (d.sources.isEmpty()) EmptyPlace(tr("No HTML, CSS, JavaScript or JSON files in this vault."))
     d.sources.forEach { path -> item(path) { d.openSource(path) } }
 }
@@ -226,12 +234,14 @@ private fun sourceEditor(context: Context, d: Desk, text: String) = EditText(con
     typeface = Typeface.MONOSPACE
     textSize = 14f
     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+    imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
     setHorizontallyScrolling(false)
     isVerticalScrollBarEnabled = true
     val pad = (16 * resources.displayMetrics.density).toInt()
     setPadding(pad, pad, pad, pad * 4)
     speakAs("Source")
-    setText(text)
+    setText(d.sourceDraft ?: text)
+    d.sourceDraft = null
     // Unsaved text, selection and undo history of the view this one replaces.
     d.sourceState?.let { runCatching { onRestoreInstanceState(it) } }
     d.sourceState = null

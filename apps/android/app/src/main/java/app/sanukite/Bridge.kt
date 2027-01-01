@@ -70,7 +70,16 @@ class Proposal(data: JSONObject) {
     val before: String = data.getString("before")
     val after: String = data.getString("after")
 }
+/** The suggestion to show after some were decided: the one that is [open] while it waits, or the next one that does. */
+internal fun nextToReview(ids: List<String>, done: Set<String>, open: String?): String? {
+    if (open != null && open !in done) return open
+    val at = ids.indexOf(open)
+    return (ids.drop(at + 1) + ids.take(at + 1)).firstOrNull { it !in done } ?: open
+}
 data class Span(val kind: String, override val start: Int, override val end: Int) : MarkRange
+/** A picture, a file or a note that stands in the text. From [name] to [nameEnd] is what a person reads where it cannot be
+ *  shown. */
+data class Embed(override val start: Int, override val end: Int, val name: Int, val nameEnd: Int) : MarkRange
 data class NoteLink(val target: String, override val start: Int, override val end: Int) : MarkRange
 internal data class NoteEmbed(val link: NoteLink, private val note: NoteText) {
     val path get() = note.path
@@ -82,17 +91,36 @@ internal data class NoteEmbed(val link: NoteLink, private val note: NoteText) {
 data class Heading(val title: String, val plain: String, val start: Int)
 /** The heading of the part that a place of the text belongs to, or -1 before the first one. */
 internal fun List<Heading>.around(place: Int) = indexOfLast { it.start <= place }
+/** The same while the page is at its very top and ends at [end]: the first heading that can be seen, or the one that someone
+ *  went to in a note that needs no more room, where the [caret] is then. */
+internal fun List<Heading>.onFirstPage(end: Int, caret: Int): Int =
+    indexOfFirst { it.start == caret && caret < end }.takeIf { it >= 0 } ?: if (isNotEmpty() && first().start < end) 0 else -1
+/** The heading that was number [at] in an [earlier] outline: the same one of those with its title. */
+internal fun List<Heading>.again(earlier: List<Heading>, at: Int): Heading? {
+    val title = earlier.getOrNull(at)?.title ?: return null
+    val same = filter { it.title == title }
+    return same.getOrNull(earlier.take(at).count { it.title == title }) ?: same.lastOrNull() ?: getOrNull(at)
+}
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Heading>,
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
                      val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
                      val web: List<NoteLink> = emptyList(), val drawn: List<Span> = emptyList(),
-                     val drawable: List<LiveBlock> = emptyList()) {
+                     val drawable: List<LiveBlock> = emptyList(), val folds: List<Fold> = emptyList(),
+                     /** The pictures and the notes of the reading view. */
+                     val shown: List<LiveBlock> = emptyList()) {
     val styles = MarkIndex(spans)
     val live = MarkIndex(drawn)
     val blocks = MarkIndex(drawable)
     val read = MarkIndex(reading)
     val destinations = MarkIndex(targets)
     val addresses = MarkIndex(web)
+    /** The signs of the callouts that fold. The kind is the key of the fold. */
+    val signs = MarkIndex(folds.map { Span(it.key, it.sign, it.sign + 1) })
+    /** What the Tab key reaches in the reading view: links, boxes of tasks and the titles of callouts that fold. */
+    val stops by lazy {
+        (targets + web).map { Span("link", it.start, it.end) } + spans.filter { it.kind == "task" }.map { Span("task", it.end - 3, it.end) } +
+            folds.map { Span("fold", it.title, it.start - 1) }
+    }
     /** The box of the task in a line, as [taskAt] gives it. */
     fun taskIn(text: CharSequence, start: Int, end: Int): Pair<Int, String>? {
         var box = -1
@@ -110,6 +138,10 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
         }
         return marker
     }
+    /** Whether a place is in a table, or behind its last letter. */
+    fun inTable(place: Int) = tables.any { place in it.start..it.end }
+    /** Whether a place is in a block or a piece of code. The properties look like one, and links are links there. */
+    fun inCode(text: CharSequence, place: Int) = styles.at(place) { it.kind == "code" && (it.start > 0 || text[0] != '-') } != null
     fun blockAt(start: Int) = if (start < 0) null else blocks.at(start) { it.start == start }
     /** The blocks of the live preview that a selection reaches, whose source it opens. */
     fun touched(text: CharSequence, first: Int, last: Int): List<LiveBlock> {
@@ -138,7 +170,7 @@ fun webAddress(address: String) = address.substringBefore(':', "").lowercase() i
 fun JSONObject.note() = Note(getString("path"), getString("text"), getString("version"))
 /** The parts of a cell that have a look or a link of their own, and those between them. */
 internal fun JSONObject.pieces(): List<CellPiece> = optJSONArray("pieces")?.objects().orEmpty().map {
-    CellPiece(it.getString("text"), it.getJSONArray("look").strings(), it.opt("target") as? String, it.opt("web") as? String)
+    CellPiece(withoutFiles(it.getString("text")), it.getJSONArray("look").strings(), it.opt("target") as? String, it.opt("web") as? String)
 }
 fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 fun JSONArray.strings() = List(length()) { getString(it) }
@@ -211,13 +243,6 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         response.getJSONArray("items").objects().map(::hit),
         if (response.isNull("next")) null else response.getString("next"))
 
-    internal fun noteEmbeds(path: String, text: String, parsed: Structure): List<NoteEmbed> {
-        // Use parsed ranges so an example inside code or escaped markup never becomes an embed.
-        val links = parsed.targets.asSequence().filter { embedsNote(text, it) }.take(8).toList()
-        if (links.isEmpty()) return emptyList()
-        val found = noteTexts(path, links.map { it.target }.distinct())
-        return links.mapNotNull { link -> found[link.target]?.let { NoteEmbed(link, it) } }
-    }
     /** The texts of at most eight embedded notes, by their target. */
     internal fun noteTexts(path: String, targets: List<String>): Map<String, NoteText> =
         list("noteEmbeds", "path" to path, "targets" to JSONArray(targets)).objects().associate {
@@ -227,9 +252,17 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             it.getString("target") to note
         }
 
-    /** Notes, aliases and headings for the text typed after "[[". Unsaved [text] supplies own headings. */
-    fun linkCandidates(query: String, path: String, text: String?): List<Candidate> {
-        val input = mutableListOf<Pair<String, Any>>("query" to query, "path" to path, "limit" to 8)
+    /** The tags that the one at the end of [line] can become, which is what stands before the caret. Unsaved [text] tells
+     *  which tags the note itself has. */
+    fun tagCandidates(line: String, path: String, text: String = ""): List<Candidate> =
+        obj("tagCandidates", "line" to line, "path" to path, "text" to text).getJSONArray("tags").objects().map {
+            val tag = it.getString("tag")
+            Candidate(tag, "#$tag", it.getLong("count").toString())
+        }
+    /** Notes, aliases and headings for the text typed after "[[", as a row of a [table] can hold them. Unsaved [text]
+     *  supplies own headings. */
+    fun linkCandidates(query: String, path: String, text: String?, table: Boolean = false): List<Candidate> {
+        val input = mutableListOf<Pair<String, Any>>("query" to query, "path" to path, "limit" to 8, "table" to table)
         if (text != null) input += "text" to text
         return list("linkCandidates", *input.toTypedArray()).objects().map {
             Candidate(it.getString("insert"), it.getString("label"), it.getString("detail"))
@@ -257,6 +290,30 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         return HtmlPage(this, opened.getString("session"), entry, opened.getString("start"), files,
             opened.getJSONArray("missing").length() + opened.getJSONArray("blocked").length(),
             opened.getBoolean("scripts"))
+    }
+    /** The note as it is now, or null when its file is gone. */
+    internal fun current(path: String): Note? {
+        val found = try { run("readCurrent", "path" to path) }
+            catch (error: Exception) { if (vault.resolve(path).exists()) throw error else JSONObject.NULL }
+        return if (found === JSONObject.NULL) null else (found as JSONObject).note()
+    }
+    /** Where a note is: its own path when it is there, the one that another program moved it to, or null when it is gone.
+     *  [last] is what was read of it, if anything was. The index also knows what it held since. */
+    internal fun whereabouts(path: String, last: Note?): String? {
+        if (vault.resolve(path).exists()) return path
+        fun moved(vararg known: Pair<String, Any>) = runCatching { run("moved", "path" to path, *known) as? String }.getOrNull()
+        return last?.let { moved("version" to it.version, "text" to it.text) } ?: moved("version" to "")
+    }
+    /** Writes a note again whose file is gone. The core has its last version, apart from a file that only other programs wrote. */
+    internal fun bringBack(note: Note) {
+        val kept = try { obj("missingNote", "path" to note.path).getString("version") } catch (_: Exception) { "" }
+        if (kept == note.version) run("restoreMissing", "path" to note.path, "version" to note.version)
+        else run("save", "path" to note.path, "version" to "", "text" to note.text)
+    }
+    /** The version of an attachment, which the core asks for before it takes the file away. */
+    internal fun attachmentVersion(path: String): String = obj("attachmentFile", "path" to "./$path", "version" to true).let {
+        check(!it.isNull("version")) { tr("Files over 50 MiB cannot be renamed, moved or deleted here.") }
+        it.getString("version")
     }
     /** False once a file of the page differs from the copy on display. */
     fun pageCurrent(page: HtmlPage) = obj("appStatus", "session" to page.session).getBoolean("current")
@@ -287,6 +344,15 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         return (answer(withBase64(head, "base64", input, length, MAX_PICKED_ATTACHMENT)) as JSONObject).getString("path")
     }
 
+    /** Saves the [text] that someone made of [base], and tells whether it was joined with the change of another program or
+     *  device. The core does that when both changed different lines. Otherwise the reason for the first failure stands. */
+    internal fun save(base: Note, text: String): Pair<Note, Boolean> = try {
+        obj("save", "path" to base.path, "version" to base.version, "text" to text).note() to false
+    } catch (error: Exception) {
+        try { obj("saveMerged", "path" to base.path, "version" to base.version, "base" to base.text, "text" to text).note() to true }
+        catch (_: Exception) { throw error }
+    }
+
     fun parse(text: String, path: String): Structure {
         val parsed = obj("parse", "text" to text, "path" to path)
         val offsets = ByteOffsets(text)
@@ -308,16 +374,33 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val tables = parsed.getJSONArray("tables").objects().map { table ->
             val rows = table.getJSONArray("rows").let { all -> List(all.length()) { all.getJSONArray(it).objects() } }
             NoteTable(offsets[table.getInt("start")], offsets[table.getInt("end")], table.getJSONArray("align").strings(),
-                rows.map { row -> row.map { TableCell(it.getString("text"), it.pieces()) } },
+                rows.map { row -> row.map { TableCell(withoutFiles(it.getString("text")), it.pieces()) } },
                 rows.map { row -> row.map { endOfCell(text, offsets[it.getInt("start")], offsets[it.getInt("end")]) } })
         }
         val math = parsed.getJSONArray("math").objects().map {
             Formula(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("display"),
                 it.getBoolean("alone"), it.getInt("heading"), it.getString("tex"))
         }
+        val letters = parsed.getJSONArray("entities").objects().map {
+            letterMark(it.getString("text"), offsets[it.getInt("start")], offsets[it.getInt("end")])
+        }
+        val comments = parsed.getJSONArray("comments").objects().map {
+            Span("comment", offsets[it.getInt("start")], offsets[it.getInt("end")])
+        }
+        val embeds = parsed.getJSONArray("embeds").objects().map {
+            val name = it.getJSONObject("name")
+            Embed(offsets[it.getInt("start")], offsets[it.getInt("end")], offsets[name.getInt("start")], offsets[name.getInt("end")])
+        }
+        val folds = foldsOf(text, parsed.getJSONArray("folds").objects().map {
+            Triple(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("closed"))
+        })
+        val long = longLines(text)
+        val drawnTables = tables.outside(long, whole = true)
+        val drawnMath = math.outside(long, whole = true)
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links + web, tables), tables, math, web,
-            liveMarks(text, spans, hidden, links + web), liveBlocks(text, tables, math, links))
+            (readingMarks(text, spans, hidden, links + web, drawnTables, embeds, comments) + letters).outside(long), drawnTables, drawnMath, web,
+            (liveMarks(text, spans, hidden, links + web, embeds) + letters).outside(long),
+            liveBlocks(text, drawnTables, drawnMath, links).outside(long), folds, readingBlocks(text, links, drawnTables))
     }
 }
 

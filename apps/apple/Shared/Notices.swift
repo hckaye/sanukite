@@ -14,7 +14,18 @@ struct News: Identifiable {
 }
 
 extension Desk {
-    func inform(_ text: String, undo: (@MainActor () -> Void)? = nil) {
+    /// Whether somebody can see what the window shows.
+    private var isInFront: Bool {
+        let window = (sourceEditor as? Editor.Coordinator)?.view?.window
+        #if os(iOS)
+        if let scene = window?.windowScene { return scene.activationState == .foregroundActive }
+        return UIApplication.shared.applicationState == .active
+        #else
+        return NSApp.isActive && window?.isKeyWindow != false
+        #endif
+    }
+    /// With `untilSeen`, the time of the message begins when somebody comes back to the window.
+    func inform(_ text: String, undo: (@MainActor () -> Void)? = nil, untilSeen: Bool = false) {
         let item = News(text: text, undo: undo)
         news = item
         newsHeld = false
@@ -27,18 +38,31 @@ extension Desk {
         #endif
         guard undo == nil || !listening else { return }
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(undo == nil ? 8 : 12))
-            while self?.newsHeld == true { try? await Task.sleep(for: .seconds(1)) }
+            let time = undo == nil ? 8 : 12
+            var left = time, away = false
+            while left > 0 || self?.newsHeld == true {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.news?.id == item.id else { return }
+                if untilSeen && !self.isInFront {
+                    left = time
+                    away = true
+                    continue
+                }
+                if away { announce(text) }
+                away = false
+                left -= 1
+            }
             if self?.news?.id == item.id { self?.news = nil }
         }
     }
     /// Tells what was done, with a button that takes it back.
-    func offerUndo(_ text: String, leaving: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
+    func offerUndo(_ text: String, leaving: Bool = false, untilSeen: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
         let root = core.root
-        inform(text) { [weak self] in
+        let undo: @MainActor () -> Void = { [weak self] in
             guard let self, self.core.root == root else { return }
             self.transition(leaving: leaving, body)
         }
+        inform(text, undo: undo, untilSeen: untilSeen)
     }
 }
 
@@ -70,6 +94,7 @@ struct KeptText {
         app.reply(toApplicationShouldTerminate: true)
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        for desk in Self.desks.allObjects { desk.keepSource() }
         let open = Self.desks.allObjects.filter { $0.hasUnfinishedEdits }
         guard !open.isEmpty else { return .terminateNow }
         answered = false
@@ -174,6 +199,9 @@ struct Notice: View {
                 desk.problem = ""
                 desk.history()
             }
+        } else if desk.folderWaits {
+            Button(tr("Reconnect Folder")) { desk.reconnect() }.disabled(desk.busy)
+            Button(tr("Open Another Folder…")) { desk.present(.vault) }.disabled(desk.busy)
         }
         Button(tr("Close")) {
             desk.problem = ""

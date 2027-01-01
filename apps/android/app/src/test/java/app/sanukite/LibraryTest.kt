@@ -16,6 +16,31 @@ class LibraryTest {
             Library(notes.reversed(), folders.reversed()).visible(folders.toSet()).map { it.path })
     }
 
+    @Test fun attachmentsStandAmongTheNotesOrAreCounted() {
+        val folders = listOf("絵", "文", "文/図")
+        val files = listOf("a.png", "絵/b.PNG", "絵/c.mp3", "文/d.md", "文/e#1.pdf", "文/図/f.svg").map { Hit(it) }
+        assertEquals(listOf("絵", "絵/b.PNG", "絵/c.mp3", "文", "文/図", "文/図/f.svg", "文/d.md", "文/e#1.pdf", "a.png"),
+            Library(files, folders, attachments = true).visible(emptySet()).map { it.path })
+        val hidden = Library(files, folders)
+        assertEquals(listOf("絵", "絵/", "文", "文/図", "文/図/", "文/d.md"), hidden.visible(emptySet()).map { it.path })
+        assertEquals(listOf(2, 1), hidden.visible(emptySet()).filter { it.hidden > 0 }.map { it.hidden })
+        assertEquals("The line goes with the folder", listOf("絵", "文", "文/図", "文/図/", "文/d.md"),
+            hidden.visible(setOf("絵")).map { it.path })
+        assertEquals("b.PNG", Entry("絵/b.PNG").title)
+        assertEquals("絵", Entry("絵/").parent)
+    }
+
+    @Test fun aFileKeepsItsEndingAndANoteGetsItsOwn() {
+        assertEquals("絵/海.PNG", filePath("絵/海", "絵/浜.PNG"))
+        assertEquals("絵/海.png", filePath("絵/海.png", "絵/浜.PNG"))
+        assertEquals("絵/海.jpg.PNG", filePath("絵/海.jpg", "絵/浜.PNG"))
+        assertEquals("絵/2026.12.png", filePath("絵/2026.12", "絵/浜.png"))
+        assertEquals("朝.png.md", filePath("朝.png", "夜.md"))
+        assertEquals("朝.md", filePath("朝", "夜.md"))
+        assertEquals("![[絵/海 1.png]]", linkTo("絵/海 1.png"))
+        assertEquals("[[./日誌/朝]]", linkTo("日誌/朝.md"))
+    }
+
     @Test fun aFolderMoveOnlyChangesDescendantPaths() {
         assertEquals("B/C/朝.md", movedPath("A/C/朝.md", "A", "B", true))
         assertEquals("A plans/朝.md", movedPath("A plans/朝.md", "A", "B", true))
@@ -23,9 +48,36 @@ class LibraryTest {
         assertEquals("A/朝.MD", notePath(childPath("A", "朝.MD")))
     }
 
+    @Test fun anEarlierPathNeverLeadsToAnotherNote() {
+        val paths = EarlierPaths()
+        fun of(vararg names: String) = names.map(paths::of)
+        paths.add("草稿.md", "A/朝.md")
+        paths.add("A/朝.md", "B/朝.md")
+        assertEquals("Both names of the one note", listOf("B/朝.md", "B/朝.md", "夜.md"), of("草稿.md", "A/朝.md", "夜.md"))
+        paths.changed { movedPath(it, "B", "C", true) }
+        assertEquals(listOf("C/朝.md"), of("A/朝.md"))
+        // Another note has the old name by now, and it is the one that is deleted.
+        paths.taken("A/朝.md")
+        paths.forget("A/朝.md")
+        assertEquals(listOf("C/朝.md", "A/朝.md"), of("草稿.md", "A/朝.md"))
+        // What has the new path later is not the note that went there.
+        paths.forget("C/朝.md")
+        assertEquals(false to listOf("草稿.md"), paths.knows("草稿.md") to of("草稿.md"))
+        paths.add("一.md", "二.md")
+        paths.add("二.md", "一.md")
+        assertEquals("There and back", listOf("一.md", "一.md"), of("一.md", "二.md"))
+        paths.clear()
+        assertEquals(listOf("二.md"), of("二.md"))
+    }
+
     @Test fun aCopyLiesBesideTheNoteUnderAFreeName() {
         assertEquals("A/朝 copy.md", copyPath("A/朝.md", setOf("朝.md")))
+        assertEquals("site/style.min copy 1.css", copyPath("site/style.min.css", setOf("style.min.css", "style.min copy.css")))
         assertEquals("Plan copy 2.md", copyPath("Plan.md", setOf("plan copy.md", "plan copy 1.md", "plan copy 3.md")))
+    }
+    @Test fun aLastNoteThatCannotBeReadIsNamedWithTheReasonAndWhatOpened() {
+        assertEquals("“朝” couldn’t be opened: Not UTF-8.\nA new note is open instead.", unreadable("日記/朝.md", "Not UTF-8.", null))
+        assertEquals("“朝” couldn’t be opened: Not UTF-8.\n“昼” is open instead.", unreadable("朝.md", "Not UTF-8.", "日記/昼.md"))
     }
 
     @Test fun notesOpenByTheirNameAndTheLastOnesComeFirst() {
@@ -57,12 +109,56 @@ class LibraryTest {
         assertEquals(listOf("表.md", "宿 予定 表.md"), found("表.md"))
     }
 
+    @Test fun aNameIsFoundAmongTenThousand() {
+        val notes = List(10_000) { "棚${it % 100}/記録 $it.md" }
+        val aliases = notes.filterIndexed { at, _ -> at % 10 == 0 }.associateWith { listOf("別名 " + Entry(it).title) }
+        val found = openChoices("記録 777", notes.takeLast(20), notes, aliases)
+        assertEquals("棚77/記録 777.md", found.first())
+        assertEquals((7770..7779).map { "棚${it % 100}/記録 $it.md" }.toSet(), found.drop(1).take(10).toSet())
+        assertEquals("No more than a person looks through", 100, openChoices("記録", emptyList(), notes, aliases).size)
+        assertEquals(null, nameToCreate("記録 9999", notes, aliases))
+        assertEquals("記録 10000", nameToCreate("記録 10000", notes, aliases))
+        assertEquals("棚77/記録 777.md", notes.namedLike("777 棚77", ::noteName).first())
+    }
+
+    @Test fun aWindowNeedsWidthAndHeightForItsLists() {
+        assertEquals(listOf(true, true, false, false),
+            listOf(1280 to 800, 800 to 480, 915 to 412, 600 to 960).map { (width, height) -> isWide(width, height) })
+    }
+
+    @Test fun everyPageKnowsTheSheetThatLedToIt() {
+        fun trail(vararg way: Panel) = way.toList().zipWithNext().fold(emptyList<Panel>()) { trail, (from, to) -> trailTo(trail, from, to) }
+        assertEquals(emptyList<Panel>(), trail(Panel.CLOSED, Panel.SETTINGS))
+        assertEquals(listOf(Panel.SETTINGS, Panel.ABOUT), trail(Panel.CLOSED, Panel.SETTINGS, Panel.ABOUT, Panel.LICENCES))
+        assertEquals(listOf(Panel.SETTINGS), trail(Panel.CLOSED, Panel.SETTINGS, Panel.ABOUT, Panel.LICENCES, Panel.ABOUT))
+        assertEquals("What asks for a review is the sheet before it", listOf(Panel.SETTINGS),
+            trail(Panel.CLOSED, Panel.SETTINGS, Panel.SYNC, Panel.SYNC_REVIEW, Panel.SYNC))
+        assertEquals("A command is chosen and gone", emptyList<Panel>(), trail(Panel.CLOSED, Panel.COMMANDS, Panel.SETTINGS))
+        assertEquals(emptyList<Panel>(), trail(Panel.CLOSED, Panel.NOTES, Panel.VAULT, Panel.CLOSED))
+    }
+
+    @Test fun aNoticeLeavesTheLineThatIsWritten() {
+        assertEquals(900, noticeTop(100, 1000, null))
+        assertEquals("The line above is no reason to move", 900, noticeTop(100, 1000, 800..899))
+        assertEquals(850, noticeTop(100, 1000, 950..990))
+        assertEquals(780, noticeTop(100, 1000, 880..920))
+        assertEquals("No room above it", 50, noticeTop(100, 150, 60..100))
+        assertEquals(0, noticeTop(200, 150, null))
+    }
+
     @Test fun commandsAndFoldersAreFoundByTheirWords() {
         val commands = listOf("Close other tabs", "Move tab left", "Open note", "Close tab")
         assertEquals(commands, commands.namedLike(" ") { it })
         assertEquals(listOf("Close tab", "Close other tabs"), commands.namedLike("close tab") { it })
         assertEquals(listOf("Close other tabs", "Close tab"), commands.namedLike("TAB  cl") { it })
         assertEquals(emptyList<String>(), commands.namedLike("clt") { it })
+        val deletes = listOf("Delete row", "Delete column", "Undelete", "Delete…")
+        assertEquals("What a table needs comes last", listOf("Undelete", "Delete…", "Delete row", "Delete column"),
+            deletes.namedLike("delete", last = { it == "Delete row" || it == "Delete column" }) { it })
+        assertEquals(deletes, deletes.namedLike("", last = { it == "Delete row" }) { it })
+        val words = listOf("Insert link", "Quote\nInsert quote", "Table\nInsert table", "Bold\n")
+        assertEquals("Other words for a command", words.take(3), words.namedLike("insert") { it })
+        assertEquals(listOf(words[2]), words.namedLike("insert table") { it })
         assertEquals(listOf("仕事/会議/2026"), listOf("仕事", "仕事/会議/2026", "旅/2026").namedLike("2026　仕事") { it })
     }
 
@@ -91,6 +187,16 @@ class LibraryTest {
     @Test fun aLinkCanComeBeforeItsNote() {
         assertEquals(Candidate("旅の予定", "Link to a new note: 旅の予定", ""), newLink(" 旅の予定 "))
         for (typed in listOf("", " ", "旅#宿", "図.png")) assertEquals(typed, null, newLink(typed))
+    }
+
+    @Test fun theKeysGoThroughEveryOtherTabOnce() {
+        val tabs = listOf("a", "b", "c", "d")
+        assertEquals(listOf("c", "d", "a"), tabs.tabsFrom("b", 1))
+        assertEquals(listOf("a", "d", "c"), tabs.tabsFrom("b", -1))
+        assertEquals(listOf("d", "a", "b", "c"), tabs.tabsFrom("new", 1))
+        assertEquals(listOf("d", "c", "b", "a"), tabs.tabsFrom("new", -1))
+        assertEquals(emptyList<String>(), listOf("a").tabsFrom("a", 1))
+        assertEquals(emptyList<String>(), emptyList<String>().tabsFrom("a", -1))
     }
 
     @Test fun nothingMovesToWhereItIsOrIntoItself() {

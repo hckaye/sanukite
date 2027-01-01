@@ -1,6 +1,12 @@
 use super::*;
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+mod page;
+pub(crate) use page::Form;
+
+/// The keys that someone chose, by the name of the command. Empty ones were taken away.
+pub(crate) type Keys = std::collections::BTreeMap<String, String>;
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Theme {
     #[default]
@@ -9,7 +15,7 @@ enum Theme {
     Dark,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Preferences {
     language: String,
@@ -18,10 +24,20 @@ pub(crate) struct Preferences {
     code: String,
     size: i32,
     tab_width: u32,
+    line_spacing: f64,
+    default_view: String,
+    /// How long nobody types before the note is saved, in milliseconds.
+    pub save_delay: u64,
+    pub show_count: bool,
+    pub show_tools: bool,
     line_numbers: bool,
     wrap: bool,
     readable: bool,
+    pub continue_lists: bool,
     pub sidebar_widths: [i32; 2],
+    pub keys: Keys,
+    /// What the desktop said last, for the first frame of the next start.
+    pub desktop: look::Desktop,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -32,15 +48,52 @@ impl Default for Preferences {
             code: "Monospace".into(),
             size: 17,
             tab_width: 4,
+            line_spacing: 1.5,
+            default_view: "live".into(),
+            save_delay: 300,
+            show_count: true,
+            show_tools: true,
             line_numbers: false,
             wrap: true,
             readable: false,
+            continue_lists: true,
             sidebar_widths: [246, 220],
+            keys: Keys::new(),
+            desktop: Default::default(),
         }
     }
 }
 
 impl Preferences {
+    /// The size of the text that someone chose.
+    pub fn size(&self) -> i32 {
+        self.size.clamp(10, 48)
+    }
+    /// The same on the screen, where the system can make all text larger.
+    pub fn shown_size(&self) -> i32 {
+        (f64::from(self.size()) * text_scale()).round() as i32
+    }
+    /// How wide a sidebar is on the screen. Larger text of the system gets more room.
+    pub fn side_width(&self, index: usize) -> i32 {
+        (f64::from(self.sidebar_widths[index].max(0)) * side_scale()).round() as i32
+    }
+    pub fn keep_side_width(&mut self, index: usize, shown: i32) {
+        self.sidebar_widths[index] = (f64::from(shown) / side_scale()).round() as i32;
+    }
+    fn line_spacing(&self) -> f64 {
+        self.line_spacing.clamp(1.3, 2.2)
+    }
+    /// The view of a vault that has none of its own yet.
+    pub fn view(&self) -> Mode {
+        Mode::for_action(&self.default_view).unwrap_or(Mode::Live)
+    }
+    pub fn resize(&mut self, steps: i32) {
+        self.size = if steps == 0 {
+            Self::default().size
+        } else {
+            (self.size() + steps).clamp(10, 48)
+        };
+    }
     pub fn families(&self) -> (String, String) {
         (self.body.clone(), self.code.clone())
     }
@@ -55,27 +108,25 @@ impl Preferences {
     }
 }
 
-fn font_field(label: &'static str) -> gtk::FontButton {
-    let button = named(gtk::FontButton::new(), label);
-    button.set_title(label);
-    button.set_level(gtk::FontChooserLevel::empty());
-    button.set_use_size(false);
-    button.set_use_font(true);
-    button
+/// How much larger the system shows text than usual.
+pub(crate) fn text_scale() -> f64 {
+    let dots = gtk::Settings::default().map_or(-1, |settings| settings.gtk_xft_dpi());
+    if dots <= 0 {
+        return 1.;
+    }
+    (f64::from(dots) / 1024. / 96.).clamp(0.5, 4.)
 }
 
-fn family(button: &gtk::FontButton, fallback: &str) -> String {
-    button
-        .font_desc()
-        .and_then(|desc| desc.family())
-        .map_or_else(|| fallback.to_string(), |value| value.to_string())
+// More than this would leave too little of a small screen to the note.
+pub(crate) fn side_scale() -> f64 {
+    text_scale().clamp(1., 1.5)
 }
 
-fn group(page: &gtk::Box) -> gtk::Box {
-    let group = gtk::Box::new(Vertical, 8);
-    group.add_css_class("group");
-    page.append(&group);
-    group
+/// Large text on a small screen takes another line rather than push the controls out of it.
+fn may_break(label: &gtk::Label) {
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_width_chars(8);
 }
 
 pub(crate) fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
@@ -83,6 +134,7 @@ pub(crate) fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>
     let label = gtk::Label::new(Some(title));
     label.set_xalign(0.0);
     label.set_hexpand(true);
+    may_break(&label);
     label.set_mnemonic_widget(Some(control));
     speak_as(control, title);
     control.set_valign(gtk::Align::Center);
@@ -90,75 +142,6 @@ pub(crate) fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>
     row.append(control);
     group.append(&row);
     row
-}
-
-fn setting<T: IsA<gtk::Widget> + Clone>(
-    group: &gtk::Box,
-    title: &str,
-    control: &T,
-    restore: impl Fn(&T) + 'static,
-) {
-    let item = row(group, title, control);
-    let hint = tr!("Reset {0}", title);
-    let reset = named(gtk::Button::from_icon_name("edit-undo-symbolic"), &hint);
-    reset.set_tooltip_text(Some(&hint));
-    reset.add_css_class("flat");
-    let control = control.clone();
-    reset.connect_clicked(move |_| restore(&control));
-    item.append(&reset);
-}
-
-fn filter_settings(group: &gtk::Box, query: &str) -> bool {
-    let mut row = group.first_child();
-    let mut any = false;
-    while let Some(item) = row {
-        let matches = query.is_empty()
-            || item
-                .first_child()
-                .and_then(|w| w.downcast::<gtk::Label>().ok())
-                .is_some_and(|l| l.text().to_lowercase().contains(query));
-        item.set_visible(matches);
-        any |= matches;
-        row = item.next_sibling();
-    }
-    group.set_visible(any);
-    any
-}
-
-struct NoteOption {
-    key: &'static str,
-    values: Vec<String>,
-    control: gtk::DropDown,
-}
-
-impl NoteOption {
-    fn new(
-        group: &gtk::Box,
-        options: &Value,
-        key: &'static str,
-        title: &str,
-        default_label: &str,
-        mut values: Vec<String>,
-    ) -> Self {
-        let current = options[key].as_str().unwrap_or_default();
-        let index = values.iter().position(|v| v == current).unwrap_or_else(|| {
-            values.push(current.to_string());
-            values.len() - 1
-        });
-        let mut labels = values.iter().map(String::as_str).collect::<Vec<_>>();
-        if labels[0].is_empty() {
-            labels[0] = default_label;
-        }
-        let control = gtk::DropDown::from_strings(&labels);
-        control.set_enable_search(labels.len() > 8);
-        control.set_selected(index as u32);
-        setting(group, title, &control, |w| w.set_selected(0));
-        Self {
-            key,
-            values,
-            control,
-        }
-    }
 }
 
 // Allow font names such as "Source Sans 3" without interpreting digits as a size.
@@ -183,7 +166,7 @@ fn css_family(name: &str) -> String {
 impl Preferences {
     /// The letters of formulas are smaller than those of the text around them.
     pub fn formula_size(&self) -> i32 {
-        (f64::from(self.size.clamp(10, 48)) * 1.12).round() as i32
+        (f64::from(self.shown_size()) * 1.12).round() as i32
     }
 }
 impl Ui {
@@ -194,7 +177,7 @@ impl Ui {
         } else {
             34
         };
-        let width = prefs.size.clamp(10, 48) * 38;
+        let width = prefs.shown_size() * 38;
         // The width of the pane, since a table or a rule can hold the text itself wider.
         for (view, pane) in [
             (self.edit.upcast_ref::<gtk::TextView>(), &self.source_pane),
@@ -209,13 +192,21 @@ impl Ui {
             view.set_right_margin(margin);
         }
         self.size_note_previews();
+        drop(prefs);
+        self.redraw_live();
     }
 
     pub fn apply_preferences(&self) {
         let prefs = self.preferences.borrow();
         if let Some(settings) = gtk::Settings::default() {
+            let system = self.desktop.get();
             match prefs.theme {
-                Theme::System => settings.reset_property("gtk-application-prefer-dark-theme"),
+                Theme::System => {
+                    settings.reset_property("gtk-application-prefer-dark-theme");
+                    if system.dark {
+                        settings.set_gtk_application_prefer_dark_theme(true);
+                    }
+                }
                 Theme::Light => settings.set_gtk_application_prefer_dark_theme(false),
                 Theme::Dark => settings.set_gtk_application_prefer_dark_theme(true),
             }
@@ -228,40 +219,115 @@ impl Ui {
             let scheme = schemes
                 .scheme(if dark { "Adwaita-dark" } else { "Adwaita" })
                 .or_else(|| schemes.scheme(if dark { "classic-dark" } else { "classic" }));
-            self.text.set_style_scheme(scheme.as_ref());
+            self.text().set_style_scheme(scheme.as_ref());
             self.update_source_theme();
-            let accent = if dark { "#83dfc2" } else { "#126e5a" };
-            for name in ["task", "ref"] {
-                if let Some(tag) = self.text.tag_table().lookup(name) {
-                    tag.set_foreground(Some(accent));
+            let contrast = system.contrast
+                || settings
+                    .gtk_theme_name()
+                    .is_some_and(|name| name.to_lowercase().contains("contrast"));
+            let palette = look::Palette::choose(dark, contrast);
+            self.palette.set(palette);
+            self.colors.load_from_data(&palette.css());
+            self.color_matches();
+            for name in ["task", "ref", "name"] {
+                if let Some(tag) = self.text().tag_table().lookup(name) {
+                    tag.set_foreground(Some(palette.jade));
+                }
+            }
+            for name in ["missing", "property", "comment"] {
+                if let Some(tag) = self.text().tag_table().lookup(name) {
+                    tag.set_foreground(Some(palette.muted));
                 }
             }
             for (name, on_light, on_dark) in crate::presentation::CALLOUTS {
                 let color = if dark { on_dark } else { on_light };
-                let table = self.text.tag_table();
+                let table = self.text().tag_table();
                 if let Some(tag) = table.lookup(&name.replace("callout", "title")) {
                     tag.set_foreground(Some(color));
                 }
             }
             crate::reader::Reader::set_dark(&self.reader, dark);
             for (name, on_light, on_dark) in crate::presentation::CODE {
-                if let Some(tag) = self.text.tag_table().lookup(name) {
+                if let Some(tag) = self.text().tag_table().lookup(name) {
                     tag.set_foreground(Some(if dark { on_dark } else { on_light }));
                 }
             }
         }
-        let size = prefs.size.clamp(10, 48);
+        let size = prefs.shown_size();
         let body = css_family(&prefs.body);
         let code = css_family(&prefs.code);
         self.typography.load_from_data(&format!(
             ".manuscript {{ font: {size}px \"{body}\", sans-serif; }}\n\
              .source-document {{ font: {size}px \"{code}\", monospace; }}"
         ));
-        if let Some(tag) = self.text.tag_table().lookup("code") {
-            tag.set_family(Some(&prefs.code));
+        for name in ["code", "listing", "box"] {
+            if let Some(tag) = self.text().tag_table().lookup(name) {
+                tag.set_family(Some(&prefs.code));
+            }
+        }
+        // At the usual spacing of 1.5, lines stand 1.6 times the size of the text apart, whatever
+        // room the font asks for. The other clients count from the same number.
+        let font = self.edit.create_pango_context();
+        let metrics = font.metrics(Some(&description(&prefs.body, size)), None);
+        let height = (metrics.ascent() + metrics.descent()) / gtk::pango::SCALE;
+        let apart = f64::from(size) * 1.6 * prefs.line_spacing() / 1.5;
+        let room = (apart as i32 - height).max(2);
+        for view in [self.edit.upcast_ref::<gtk::TextView>(), &self.reader] {
+            view.set_pixels_above_lines(room / 2);
+            view.set_pixels_inside_wrap(room);
+            view.set_pixels_below_lines(room - room / 2 + 2);
+        }
+        // A step of a list is half as wide as the text is high, and a level has three of them,
+        // however many spaces or tabs the source has.
+        let space = self.edit.create_pango_layout(Some(" "));
+        space.set_font_description(Some(&description(&prefs.body, size)));
+        let table = self.text().tag_table();
+        let level = size * 3 / 2;
+        let mut stops = gtk::pango::TabArray::new(9, true);
+        for i in 0..9 {
+            stops.set_tab(i, gtk::pango::TabAlign::Left, (i + 1) * level);
+        }
+        for (i, name) in presentation::DEPTHS.iter().enumerate() {
+            if let Some(tag) = table.lookup(name) {
+                // Pango leaves out half of the spacing at the edge of a line.
+                let spaces = i as i32 + 1;
+                let more = level * gtk::pango::SCALE / spaces - space.size().0;
+                tag.set_letter_spacing(more);
+                // A tab goes to its stop.
+                let lost = if spaces == 1 { 0 } else { more.max(0) / 2 };
+                tag.set_left_margin(lost / gtk::pango::SCALE);
+                tag.set_tabs(Some(&stops));
+            }
+        }
+        for name in &presentation::ITEMS[1..] {
+            if let Some(tag) = table.lookup(name) {
+                tag.set_left_margin(level);
+            }
+        }
+        for (i, name) in presentation::INSETS.iter().enumerate() {
+            if let Some(tag) = table.lookup(name) {
+                tag.set_left_margin(i as i32 * level + 14);
+            }
+        }
+        for (i, name) in presentation::HANGS.iter().enumerate() {
+            if let Some(tag) = table.lookup(name) {
+                tag.set_indent(-(i as i32 + 1) * size / 2);
+            }
         }
         self.edit.set_tab_width(prefs.tab_width.clamp(2, 8));
         self.edit.set_show_line_numbers(prefs.line_numbers);
+        self.show_tools();
+        self.stats.set_visible(prefs.show_count);
+        self.count_soon();
+        // Without the count, the state of the note still stands at the other edge.
+        self.state.set_hexpand(!prefs.show_count);
+        if let Some(tag) = table.lookup("long") {
+            tag.set_wrap_mode(if prefs.wrap {
+                gtk::WrapMode::Char
+            } else {
+                gtk::WrapMode::None
+            });
+        }
         self.edit.set_wrap_mode(if prefs.wrap {
             gtk::WrapMode::WordChar
         } else {
@@ -273,300 +339,5 @@ impl Ui {
             gtk::PolicyType::Automatic
         });
         self.update_margins();
-    }
-
-    pub async fn preferences_dialog(&self) -> Result<()> {
-        let root = self.root();
-        let options = self.call("noteOptions", json!({})).await;
-        if root != self.root() || self.close.get() || self.busy.get() {
-            return Ok(());
-        }
-        let content = gtk::Box::new(Vertical, 4);
-        let filter = named(gtk::SearchEntry::new(), t("Search settings"));
-        filter.set_placeholder_text(Some(t("Search settings")));
-        filter.set_margin_bottom(8);
-        content.append(&filter);
-        let pages = gtk::Stack::new();
-        let switcher = gtk::StackSwitcher::builder()
-            .stack(&pages)
-            .halign(gtk::Align::Center)
-            .build();
-        content.append(&switcher);
-        content.append(&pages);
-        let no_results = caption(t("No matches"));
-        no_results.set_visible(false);
-        content.append(&no_results);
-        let warning = gtk::Label::new(None);
-        warning.set_wrap(true);
-        warning.add_css_class("error");
-        warning.set_visible(false);
-        content.append(&warning);
-        let appearance = gtk::Box::new(Vertical, 12);
-        let editor = gtk::Box::new(Vertical, 12);
-        let daily = gtk::Box::new(Vertical, 12);
-        for (name, title, page) in [
-            ("appearance", t("Appearance"), &appearance),
-            ("editor", t("Editor"), &editor),
-            ("daily", t("Daily notes and templates"), &daily),
-        ] {
-            page.add_css_class("preferences");
-            pages.add_titled(page, Some(name), title);
-        }
-        let general = group(&appearance);
-        let language = gtk::DropDown::from_strings(&[t("System default"), "English", "日本語"]);
-        setting(&general, t("Language (after restart)"), &language, |w| {
-            w.set_selected(0)
-        });
-        let theme = gtk::DropDown::from_strings(&[t("System default"), t("Light"), t("Dark")]);
-        setting(&general, t("Theme"), &theme, |w| w.set_selected(0));
-        let connection = gtk::Button::with_label(t("Connection…"));
-        connection.set_sensitive(!self.sending.get());
-        row(&general, t("OpenAI-compatible API"), &connection);
-        let fonts = group(&appearance);
-        let body = font_field(t("Text font"));
-        let code = font_field(t("Code font"));
-        let size = gtk::SpinButton::with_range(10.0, 48.0, 1.0);
-        let defaults = Preferences::default();
-        setting(&fonts, t("Text font"), &body, move |w| {
-            w.set_font_desc(&description(&defaults.body, defaults.size))
-        });
-        setting(&fonts, t("Code font"), &code, move |w| {
-            w.set_font_desc(&description(&defaults.code, defaults.size))
-        });
-        setting(&fonts, t("Font size (px)"), &size, move |w| {
-            w.set_value(f64::from(defaults.size))
-        });
-        let preview = group(&appearance);
-        let prose = caption(t("Aa Bb Cc · 0123456789"));
-        let mono = caption("0O iIl1  ( ) [ ] { } < >");
-        for label in [&prose, &mono] {
-            label.add_css_class("sample");
-            label.set_max_width_chars(24);
-            preview.append(label);
-        }
-        let layout = group(&editor);
-        let lines = gtk::Switch::new();
-        let wrap = gtk::Switch::new();
-        let readable = gtk::Switch::new();
-        let tab = gtk::SpinButton::with_range(2.0, 8.0, 1.0);
-        setting(&layout, t("Line numbers"), &lines, move |w| {
-            w.set_active(defaults.line_numbers)
-        });
-        setting(&layout, t("Wrap long lines"), &wrap, move |w| {
-            w.set_active(defaults.wrap)
-        });
-        setting(&layout, t("Readable line length"), &readable, move |w| {
-            w.set_active(defaults.readable)
-        });
-        setting(&layout, t("Tab width"), &tab, move |w| {
-            w.set_value(f64::from(defaults.tab_width))
-        });
-        let files = group(&editor);
-        let current = self.config.borrow().attachment_folder.clone();
-        let mut folders = vec![None, Some(String::new()), Some(".".into())];
-        folders.extend(
-            self.directories
-                .borrow()
-                .iter()
-                .filter(|p| p.as_str() != t("Attachments"))
-                .cloned()
-                .map(Some),
-        );
-        if !folders.contains(&current) {
-            folders.push(current.clone());
-        }
-        let mut names = vec![t("Attachments"), t("Vault root"), t("Same folder as note")];
-        names.extend(folders.iter().skip(3).filter_map(Option::as_deref));
-        let folder = gtk::DropDown::from_strings(&names);
-        folder.set_enable_search(true);
-        setting(&files, t("Attachment folder"), &folder, |w| {
-            w.set_selected(0)
-        });
-
-        let notes = group(&daily);
-        let fields = match &options {
-            Ok(values) => {
-                let folders: Vec<_> = std::iter::once(String::new())
-                    .chain(self.directories.borrow().iter().cloned())
-                    .collect();
-                let templates = std::iter::once(String::new())
-                    .chain(self.filenames.borrow().iter().cloned())
-                    .collect();
-                let formats = [
-                    "YYYY-MM-DD",
-                    "YYYYMMDD",
-                    "YYYY/MM/YYYY-MM-DD",
-                    "YYYY年MM月DD日",
-                ]
-                .map(String::from)
-                .to_vec();
-                vec![
-                    NoteOption::new(
-                        &notes,
-                        values,
-                        "dailyFolder",
-                        t("Daily note folder"),
-                        t("Vault root"),
-                        folders.clone(),
-                    ),
-                    NoteOption::new(&notes, values, "dateFormat", t("Date format"), "", formats),
-                    NoteOption::new(
-                        &notes,
-                        values,
-                        "dailyTemplate",
-                        t("Daily note template"),
-                        t("None selected"),
-                        templates,
-                    ),
-                    NoteOption::new(
-                        &notes,
-                        values,
-                        "templateFolder",
-                        t("Template folder"),
-                        t("Default"),
-                        folders,
-                    ),
-                ]
-            }
-            Err(e) => {
-                warning.set_text(&e.to_string());
-                warning.set_visible(true);
-                Vec::new()
-            }
-        };
-        let first = pages.page(&appearance);
-        let second = pages.page(&editor);
-        let third = pages.page(&daily);
-        third.set_visible(!fields.is_empty());
-        filter.connect_search_changed(move |field| {
-            let query = field.text().trim().to_lowercase();
-            let typography = filter_settings(&fonts, &query);
-            preview.set_visible(typography);
-            let look = filter_settings(&general, &query) || typography;
-            let edit = filter_settings(&layout, &query) | filter_settings(&files, &query);
-            let templates = filter_settings(&notes, &query);
-            first.set_visible(look);
-            second.set_visible(edit);
-            third.set_visible(templates);
-            no_results.set_visible(!look && !edit && !templates);
-        });
-
-        let update = || {
-            let (body, code, size) = (body.downgrade(), code.downgrade(), size.downgrade());
-            let (prose, mono) = (prose.clone(), mono.clone());
-            move || {
-                if let (Some(body), Some(code), Some(size)) =
-                    (body.upgrade(), code.upgrade(), size.upgrade())
-                {
-                    sample(&prose, &family(&body, "Sans"), size.value_as_int());
-                    sample(&mono, &family(&code, "Monospace"), size.value_as_int());
-                }
-            }
-        };
-        for button in [&body, &code] {
-            let refresh = update();
-            button.connect_notify_local(Some("font-desc"), move |_, _| refresh());
-        }
-        let refresh = update();
-        size.connect_value_changed(move |_| refresh());
-        let populate = |prefs: &Preferences| {
-            language.set_selected(match prefs.language.as_str() {
-                "en" => 1,
-                "ja" => 2,
-                _ => 0,
-            });
-            theme.set_selected(match prefs.theme {
-                Theme::Light => 1,
-                Theme::Dark => 2,
-                Theme::System => 0,
-            });
-            body.set_font_desc(&description(&prefs.body, prefs.size.clamp(10, 48)));
-            code.set_font_desc(&description(&prefs.code, prefs.size.clamp(10, 48)));
-            size.set_value(f64::from(prefs.size));
-            tab.set_value(f64::from(prefs.tab_width));
-            lines.set_active(prefs.line_numbers);
-            wrap.set_active(prefs.wrap);
-            readable.set_active(prefs.readable);
-            update()();
-        };
-        populate(&self.preferences.borrow());
-        folder.set_selected(folders.iter().position(|p| p == &current).unwrap_or(0) as u32);
-        let dialog = self.dialog(t("Settings"), &content);
-        commands::dismiss_filter(&dialog, &filter);
-        let parent = dialog.downgrade();
-        let ui = self.clone();
-        connection.connect_clicked(move |_| {
-            if let Some(parent) = parent.upgrade() {
-                ui.spawn(move |ui| async move { ui.edit_connection(&parent).await });
-            }
-        });
-        dialog.add_button(t("Reset defaults"), gtk::ResponseType::Apply);
-        dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
-        dialog.add_button(t("Apply"), gtk::ResponseType::Accept);
-        let accepted = loop {
-            match dialog.run_future().await {
-                gtk::ResponseType::Apply => {
-                    populate(&Preferences::default());
-                    folder.set_selected(0);
-                    for field in &fields {
-                        field.control.set_selected(0);
-                    }
-                }
-                gtk::ResponseType::Accept => {
-                    if let Ok(previous) = &options {
-                        let mut next = json!({});
-                        for field in &fields {
-                            next[field.key] =
-                                json!(field.values[field.control.selected() as usize]);
-                        }
-                        if &next != previous {
-                            dialog.set_sensitive(false);
-                            let result = self.call("setNoteOptions", next).await;
-                            dialog.set_sensitive(true);
-                            if let Err(error) = result {
-                                warning.set_text(&error.to_string());
-                                warning.set_visible(true);
-                                continue;
-                            }
-                        }
-                    }
-                    break true;
-                }
-                _ => break false,
-            }
-        };
-        dialog.close();
-        if accepted {
-            let next = Preferences {
-                language: match language.selected() {
-                    1 => "en",
-                    2 => "ja",
-                    _ => "system",
-                }
-                .into(),
-                theme: match theme.selected() {
-                    1 => Theme::Light,
-                    2 => Theme::Dark,
-                    _ => Theme::System,
-                },
-                body: family(&body, "Sans"),
-                code: family(&code, "Monospace"),
-                size: size.value_as_int(),
-                tab_width: tab.value_as_int() as u32,
-                line_numbers: lines.is_active(),
-                wrap: wrap.is_active(),
-                readable: readable.is_active(),
-                sidebar_widths: self.preferences.borrow().sidebar_widths,
-            };
-            Session::save_preferences(next.clone())?;
-            self.preferences.replace(next);
-            self.apply_preferences();
-            let ui = self.clone();
-            glib::idle_add_local_once(move || ui.refresh_formulas());
-            self.config.borrow_mut().attachment_folder =
-                folders.get(folder.selected() as usize).cloned().flatten();
-            self.remember()?;
-        }
-        Ok(())
     }
 }

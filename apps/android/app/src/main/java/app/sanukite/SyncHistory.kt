@@ -1,6 +1,7 @@
 package app.sanukite
 
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -72,6 +73,8 @@ fun ColumnScope.MissingNotes(d: Desk) {
     var names by remember { mutableStateOf(emptyList<String>()) }
     var path by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<Note?>(null) }
+    // An attachment has no text to look at, but a size.
+    var size by remember { mutableLongStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var warning by remember(path) { mutableStateOf<String?>(null) }
     var erased by remember { mutableStateOf<String?>(null) }
@@ -82,12 +85,18 @@ fun ColumnScope.MissingNotes(d: Desk) {
         d.problem = ""
         try {
             val target = path
-            if (target == null) names = d.missingNotes() else preview = d.missingNote(target)
+            if (target == null) names = d.missingNotes() else {
+                val (found, length) = d.missingNote(target)
+                size = length
+                preview = found
+            }
         } catch (cancel: CancellationException) { throw cancel }
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    Text(tr("Restore deleted notes"), style = MaterialTheme.typography.titleLarge)
+    val back = { path = null }
+    BackHandler(path != null, back)
+    PanelTitle(tr("Restore deleted notes"), d::closePanel, if (path == null) LocalStepBack.current else back)
     if (path == null) erased?.let { Text(it) }
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -99,9 +108,12 @@ fun ColumnScope.MissingNotes(d: Desk) {
         }
     } else {
         if (note != null) {
+            val file = isAttachment(note.path)
             Text(noteName(note.path), style = MaterialTheme.typography.titleMedium)
-            if (!d.external) Button({ d.restoreMissing(note) }) { Text(tr("Restore to original location")) }
-            TextButton({ d.copyRecovery(note.text) }) { Text(tr("Restore as a new note")) }
+            if (file) Text(Formatter.formatShortFileSize(LocalContext.current, size), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button({ d.restoreMissing(note) }) { Text(tr("Restore to original location")) }
+            if (!file) TextButton({ d.copyRecovery(note.text) }) { Text(tr("Restore as a new note")) }
             fun work(action: suspend () -> Unit) {
                 loading = true
                 d.problem = ""
@@ -126,8 +138,7 @@ fun ColumnScope.MissingNotes(d: Desk) {
                     }) { Text(tr("Erase"), color = MaterialTheme.colorScheme.error) } })
             }
         }
-        TextButton({ path = null }) { Text(tr("Back to list")) }
-        if (note != null) LazyColumn(Modifier.weight(1f)) {
+        if (note != null && !isAttachment(note.path)) LazyColumn(Modifier.weight(1f)) {
             item { SelectionContainer { Text(note.text.take(4096).ifEmpty { tr("(empty note)") }) } }
             if (note.text.length > 4096) item { Text(tr("Partial preview")) }
         }
@@ -137,24 +148,24 @@ fun ColumnScope.MissingNotes(d: Desk) {
 @Composable
 fun SyncHistory(d: Desk) {
     val vault = remember { d.vaultName }
-    val path = remember { d.note.path }
-    val generation = remember { d.display }
-    fun selected() = d.panel == Panel.SYNC_HISTORY && d.hasSyncHistory &&
-        d.vaultName == vault && d.note.path == path && d.display == generation
+    val path = d.note.path
+    // A sync can bring a new version of the open note. The list is read again then, and the version that is open stays.
+    val loaded = d.display
+    fun selected() = d.panel == Panel.SYNC_HISTORY && d.hasSyncHistory && d.vaultName == vault && d.note.path == path
     if (!selected()) return
 
     val dates = remember(Messages.language) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM, Messages.locale)
     }
     val list = rememberLazyListState()
-    var entries by remember { mutableStateOf(emptyList<SyncVersion>()) }
-    var more by remember { mutableStateOf(true) }
-    var preview by remember { mutableStateOf<SyncVersion?>(null) }
-    var body by remember { mutableStateOf<String?>(null) }
-    var request by remember { mutableStateOf<Request?>(Request()) }
-    var failed by remember { mutableStateOf<Request?>(null) }
+    var entries by remember(path, loaded) { mutableStateOf(emptyList<SyncVersion>()) }
+    var more by remember(path, loaded) { mutableStateOf(true) }
+    var preview by remember(path) { mutableStateOf<SyncVersion?>(null) }
+    var body by remember(path) { mutableStateOf<String?>(null) }
+    var request by remember(path, loaded) { mutableStateOf<Request?>(Request()) }
+    var failed by remember(path, loaded) { mutableStateOf<Request?>(null) }
     // Only the selected revision is decrypted. No account keys or text in saved state.
-    LaunchedEffect(request) {
+    LaunchedEffect(path, loaded, request) {
         val job = request ?: return@LaunchedEffect
         failed = null
         try {
@@ -174,10 +185,13 @@ fun SyncHistory(d: Desk) {
         request = null
     }
 
-    Text(tr("Sanukite Sync history"), style = MaterialTheme.typography.titleLarge)
-    Text(noteName(path), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
     val version = preview
     val retry = failed
+    val inside = version != null || retry != null
+    val back = { preview = null; body = null; failed = null }
+    BackHandler(inside, back)
+    PanelTitle(tr("Sanukite Sync history"), d::closePanel, if (inside) back else LocalStepBack.current)
+    Text(noteName(path), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
     when {
         request != null -> {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -185,10 +199,7 @@ fun SyncHistory(d: Desk) {
         }
         retry != null -> {
             Text(tr("Can’t load history. Check your connection and sign-in."))
-            Row {
-                Button({ request = retry }) { Text(tr("Retry")) }
-                TextButton({ failed = null }) { Text(tr("Back to list")) }
-            }
+            Button({ request = retry }) { Text(tr("Retry")) }
         }
         version != null -> {
             val text = body
@@ -197,7 +208,6 @@ fun SyncHistory(d: Desk) {
             else {
                 Button({ if (selected()) d.copyRecovery(text) }, enabled = !d.busy) { Text(tr("Restore as a new note")) }
             }
-            TextButton({ preview = null; body = null }) { Text(tr("Back to list")) }
             if (text != null) LazyColumn {
                 item { SelectionContainer { Text(text.take(4096).ifEmpty { tr("(empty note)") }) } }
                 if (text.length > 4096) item { Text(tr("Partial preview")) }

@@ -119,7 +119,7 @@ class SyncDetails(data: JSONObject) {
         catch (_: Exception) { failed = true }
     }
     Column(Modifier.fillMaxSize().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(tr("Review sync"), style = MaterialTheme.typography.titleLarge)
+        PanelTitle(tr("Review sync"), d::closePanel)
         val result = preview
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

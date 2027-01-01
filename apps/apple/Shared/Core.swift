@@ -73,7 +73,7 @@ struct LinkedMentions: Decodable, Equatable {
         var id: String { path }
     }
 }
-// A completion for the text typed after "[[". Kind is "note", "alias" or "heading".
+// A completion for the text typed after "[[" or "#". Kind is "note", "alias", "heading", "new" or "tag".
 struct LinkCandidate: Decodable, Hashable { let insert, label, detail, kind: String }
 struct Version: Decodable, Identifiable {
     let id: String
@@ -107,7 +107,7 @@ struct Proposal: Decodable, Identifiable {
 }
 /// A note under its new name, with the changes to links in other notes that wait for approval.
 struct Renamed: Decodable {
-    let path, text, version: String
+    let path, version: String
     let proposals: [Proposal]
     let skipped: [String]
 }
@@ -188,6 +188,15 @@ struct Attachment: Decodable { let path: String }
 struct AttachmentFile: Decodable {
     let path, type, file: String
     let size: Int64
+    /// Nil where nobody asked for it, and for a file that is too large to keep a copy of.
+    let version: String?
+}
+/// A note or an attachment that was deleted, as it was last.
+struct MissingFile: Decodable {
+    let path, version: String
+    /// Nil for an attachment, which has a size instead.
+    let text: String?
+    let size: Int64?
 }
 struct Span: Decodable {
     let kind: String
@@ -200,6 +209,13 @@ struct Heading: Decodable {
     var plain = ""
     let start: Int
     var shown: String { plain.isEmpty ? title : plain }
+    /// The same for a list. A line without an end, or a picture that is written into it, would take long to measure.
+    static func label(_ words: String) -> String {
+        let start = words.prefix(200)
+        if let data = start.range(of: "](data:", options: .caseInsensitive),
+           let end = start[data.upperBound...].firstIndex(where: { $0 == ";" || $0 == "," }) { return String(start[..<end]) + "…" }
+        return start.endIndex == words.endIndex ? words : String(start) + "…"
+    }
 }
 struct NoteLink: Decodable {
     let target: String
@@ -207,9 +223,15 @@ struct NoteLink: Decodable {
 }
 /// A table of the note. A cell keeps the place of its content between the bars.
 struct NoteTable: Decodable {
+    struct Piece: Decodable {
+        let text: String
+        let look: [String]
+    }
     struct Cell: Decodable {
         let text: String
         var start, end: Int
+        /// Only where a part of the text has a look of its own.
+        var pieces: [Piece]?
     }
     var start, end: Int
     let align: [String]
@@ -248,10 +270,37 @@ struct Markdown: Decodable {
     var missing: Set<String> = []
     /// The lines at the top with the properties of the note.
     private(set) var properties: NSRange?
-    // Delimiters that the reading view leaves out. They join the spans when offsets are converted.
+    /// The callouts that fold, in the order of the note.
+    var callouts: [FoldingCallout] = []
+    /// What stands for each picture, file and note that cannot be shown, in the order of the note.
+    var names: [EmbedName] = []
+    /// The names of characters, like `&amp;`, in the order of the note.
+    var entities: [CharacterName] = []
+    /// Lines that are too long for looks, like a picture that is written into the note. They would hold up the page.
+    var long: [NSRange] = []
+    private static let longest = 20_000
+    /// What hides so much is for the good of a long line.
+    static let shortens = 1000
+    func isLong(_ range: NSRange) -> Bool {
+        long.contains { $0.location <= range.location && NSMaxRange(range) <= NSMaxRange($0) }
+    }
+    // Delimiters and comments that the reading view leaves out. They join the spans when offsets are converted.
     private var hidden: [Piece] = []
+    private var comments: [Piece] = []
+    private var folds: [Fold] = []
+    private var embeds: [Embed] = []
     private struct Piece: Decodable { let start, end: Int }
-    private enum CodingKeys: String, CodingKey { case spans, headings, links, web, tables, math, hidden }
+    private struct Fold: Decodable {
+        let start, end: Int
+        let closed: Bool
+    }
+    private struct Embed: Decodable {
+        let start, end: Int
+        let name: Piece
+    }
+    private enum CodingKeys: String, CodingKey {
+        case spans, headings, links, web, tables, math, hidden, comments, folds, embeds, entities
+    }
     private var paintIndex: [Int: [Span]] = [:]
     private static let block = 2048
     // Keep TextKit edits close to the viewport on long notes, with a buffer
@@ -293,9 +342,12 @@ struct Markdown: Decodable {
     }
     // Decode byte offsets in one pass, even with nested spans and decomposed text.
     mutating func toUTF16(in source: String) {
-        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !web.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty else { return }
+        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !web.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty
+                || !entities.isEmpty else { return }
         spans += hidden.map { Span(kind: "hidden", start: $0.start, end: $0.end) }
+        spans += comments.map { Span(kind: "unread", start: $0.start, end: $0.end) }
         hidden = []
+        comments = []
         var mapping = [Int: Int]()
         for table in tables {
             mapping[table.start] = -1
@@ -303,29 +355,40 @@ struct Markdown: Decodable {
             for cell in table.rows.joined() { mapping[cell.start] = -1; mapping[cell.end] = -1 }
         }
         for formula in math { mapping[formula.start] = -1; mapping[formula.end] = -1 }
+        for name in entities { mapping[name.start] = -1; mapping[name.end] = -1 }
         for span in spans { mapping[span.start] = -1; mapping[span.end] = -1 }
         for heading in headings { mapping[heading.start] = -1 }
         for link in links { mapping[link.start] = -1; mapping[link.end] = -1 }
         for link in web { mapping[link.start] = -1; mapping[link.end] = -1 }
+        for fold in folds { mapping[fold.start] = -1; mapping[fold.end] = -1 }
+        for embed in embeds {
+            for place in [embed.start, embed.end, embed.name.start, embed.name.end] { mapping[place] = -1 }
+        }
         let places = mapping.keys.sorted()
-        var bytes = 0, units = 0, next = 0
+        var bytes = 0, units = 0, next = 0, line = 0
+        func endLine() {
+            if units - line > Self.longest { long.append(NSRange(location: line, length: units - line)) }
+            line = units + 1
+        }
         for scalar in source.unicodeScalars {
             if units & 4095 == 0 && Task.isCancelled { return }
             while next < places.count, places[next] <= bytes {
                 if places[next] == bytes { mapping[bytes] = units }
                 next += 1
             }
+            if scalar == "\n" || scalar == "\r" { endLine() }
             bytes += scalar.utf8.count
             units += scalar.utf16.count
         }
         mapping[bytes] = units
+        endLine()
         spans = spans.compactMap {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
             return Span(kind: $0.kind, start: a, end: b)
         }
         headings = headings.compactMap {
             guard let a = mapping[$0.start], a >= 0 else { return nil }
-            return Heading(title: $0.title, plain: $0.plain, start: a)
+            return Heading(title: $0.title, plain: Heading.label($0.shown), start: a)
         }
         links = links.compactMap {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
@@ -337,8 +400,52 @@ struct Markdown: Decodable {
         }
         tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         math = math.compactMap { formula in formula.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
+        entities = entities.compactMap {
+            guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
+            let name = CharacterName(start: a, end: b, text: $0.text)
+            return name.isShown ? name : nil
+        }
+        let lines = long, text = source as NSString
+        if !lines.isEmpty {
+            // A table with such a line, and a formula in one, stay as they are written.
+            tables.removeAll { table in lines.contains { $0.location < table.end && table.start < NSMaxRange($0) } }
+            math.removeAll { item in lines.contains { $0.location <= item.start && item.start < NSMaxRange($0) } }
+            entities.removeAll { name in lines.contains { $0.location <= name.start && name.start < NSMaxRange($0) } }
+        }
+        findCellFormulas(in: text)
+        let targets = Dictionary(links.map { ($0.start, $0.target) }, uniquingKeysWith: { first, _ in first })
+        names = embeds.compactMap { embed in
+            guard let start = mapping[embed.start], let end = mapping[embed.end], let a = mapping[embed.name.start],
+                  let b = mapping[embed.name.end], start >= 0, start <= a, a < b, b <= end else { return nil }
+            let found = NSRange(location: a, length: b - a), name = Self.kind(of: found, from: start, in: text) ?? found
+            // In a long line only an address gives way to its name, which makes the line short.
+            guard end - start > Self.shortens || !lines.contains(where: { NSLocationInRange(start, $0) }) else { return nil }
+            return EmbedName(start: start, end: end, name: name, target: targets[start])
+        }
+        embeds = []
+        let bodies = folds.compactMap { fold -> (body: NSRange, closed: Bool)? in
+            guard let a = mapping[fold.start], let b = mapping[fold.end], a >= 0, a < b else { return nil }
+            return (NSRange(location: a, length: b - a), fold.closed)
+        }
+        folds = []
         buildPaintIndex(length: units)
+        findCallouts(bodies, in: source as NSString)
         findBlocks(in: source as NSString)
+    }
+    /// The formulas in tables join the others. The core tells them in the cells alone.
+    private mutating func findCellFormulas(in text: NSString) {
+        let cells = tables.flatMap { $0.rows.joined() }.filter(\.hasFormula)
+        guard !cells.isEmpty else { return }
+        let codes = spans.filter { $0.kind == "code" }.map { NSRange(location: $0.start, length: $0.end - $0.start) }
+        for cell in cells { math += cell.formulas(in: text, codes: codes) }
+    }
+    /// The kind of a picture that is written into the note and has no other name, like `image/png`.
+    private static func kind(of name: NSRange, from start: Int, in text: NSString) -> NSRange? {
+        let sign = text.range(of: "](data:", options: .caseInsensitive, range: NSRange(location: start, length: name.location - start))
+        guard sign.location != NSNotFound else { return nil }
+        let rest = NSRange(location: NSMaxRange(sign), length: NSMaxRange(name) - NSMaxRange(sign))
+        let end = text.rangeOfCharacter(from: CharacterSet(charactersIn: ";,"), options: [], range: rest).location
+        return end == NSNotFound || end == rest.location ? nil : NSRange(location: rest.location, length: end - rest.location)
     }
     mutating func buildPaintIndex(length: Int) {
         paintIndex.removeAll()
@@ -351,10 +458,10 @@ struct Markdown: Decodable {
         }
         for span in spans { index(span, into: &paintIndex) }
         for link in links {
-            index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
+            index(Span(kind: "linked", start: link.start, end: link.end), into: &paintIndex)
         }
         for link in web {
-            index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
+            index(Span(kind: "linked", start: link.start, end: link.end), into: &paintIndex)
         }
     }
     /// The spans that a place can touch, without those of the rest of a long note.
@@ -362,11 +469,16 @@ struct Markdown: Decodable {
         guard !paintIndex.isEmpty else { return spans }
         return (max(0, place - 3) / Self.block...max(0, place) / Self.block).flatMap { paintIndex[$0] ?? [] }
     }
+    /// Whether brackets at a place are code and begin no link. The properties look like code, and have links.
+    func isCode(_ place: Int) -> Bool {
+        spans(around: place).contains { span in
+            span.kind == "code" && span.start <= place && place < span.end && span.start != properties?.location
+        }
+    }
     func styles(in window: NSRange, reading: Bool, apply: (String, NSRange) -> Void) {
         guard window.length > 0 else { return }
         func draw(_ span: Span) {
-            guard span.end > window.location, span.start < NSMaxRange(window),
-                  reading || span.kind != "underline" else { return }
+            guard span.end > window.location, span.start < NSMaxRange(window) else { return }
             let start = max(span.start, window.location)
             apply(span.kind, NSRange(location: start, length: min(span.end, NSMaxRange(window)) - start))
         }
@@ -383,16 +495,33 @@ struct Markdown: Decodable {
         let first = window.location / Self.block
         // Keep link decoration above syntax styles even when a link starts
         // in an earlier bucket, just as in the short-note path.
-        var underline: [Span] = []
+        var linked: [Span] = []
         for n in first...((NSMaxRange(window) - 1) / Self.block) {
             guard let entries = paintIndex[n] else { continue }
             for span in entries where n == first || span.start >= n * Self.block {
-                if span.kind == "underline" {
-                    if reading { underline.append(span) }
+                if span.kind == "linked" {
+                    if reading { linked.append(Span(kind: "underline", start: span.start, end: span.end)) }
                 } else { draw(span) }
             }
         }
-        for span in underline { draw(span) }
+        for span in linked { draw(span) }
+    }
+    /// Where the first line after the properties at the top begins. There the caret does not open them.
+    static func afterProperties(in text: String) -> Int {
+        let whole = text as NSString
+        func line(from place: Int) -> (range: NSRange, words: String) {
+            let range = whole.lineRange(for: NSRange(location: place, length: 0)), words = whole.substring(with: range)
+            // A line that begins with a space is none of the two that enclose them.
+            return (range, words.first?.isWhitespace == true ? "" : words.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        guard text.hasPrefix("---"), line(from: 0).words == "---" else { return 0 }
+        var at = NSMaxRange(line(from: 0).range)
+        while at < whole.length {
+            let next = line(from: at)
+            at = NSMaxRange(next.range)
+            if next.words == "---" || next.words == "..." { return at }
+        }
+        return 0
     }
     static func completionRange(in text: NSString, caret: Int) -> NSRange? {
         guard caret >= 2, caret <= text.length else { return nil }
@@ -401,6 +530,38 @@ struct Markdown: Decodable {
         guard marker.location != NSNotFound else { return nil }
         return NSRange(location: marker.location, length: caret - marker.location)
     }
+    /// What a chosen link takes the place of, and the link itself. Where the caret is in a link that was there before,
+    /// that goes up to its end, and the words that stand for it stay.
+    static func completion(_ link: String, in text: NSString, caret: Int, tables: [NoteTable] = []) -> (range: NSRange, link: String)? {
+        guard let typed = completionRange(in: text, caret: caret) else { return nil }
+        var end = caret
+        while end < text.length, end - caret < 1000, ![10, 13, 91, 93].contains(text.character(at: end)) { end += 1 }
+        guard end + 1 < text.length, text.character(at: end) == 93, text.character(at: end + 1) == 93 else { return (typed, link) }
+        let rest = text.substring(with: NSRange(location: caret, length: end - caret))
+        var target = String(link.dropFirst(2).dropLast(2))
+        // The name of a heading stays only where nothing of the link before it is left.
+        if let from = rest.hasPrefix("#") && !target.contains("#") ? rest.startIndex : rest.firstIndex(of: "|") {
+            target = String(target.prefix { $0 != "|" })
+            if target.hasSuffix("\\") { target.removeLast() }
+            let words = String(rest[from...])
+            target += isRow(caret, in: text, of: tables) ? rowSafe(words) : words
+        }
+        return (NSRange(location: typed.location, length: end + 2 - typed.location), "[[" + target + "]]")
+    }
+    /// Whether the line of a place is a row of a table: it begins with a bar, perhaps behind the marks of a quote, or
+    /// the core found a table there.
+    static func isRow(_ place: Int, in text: NSString, of tables: [NoteTable] = []) -> Bool {
+        guard place <= text.length else { return false }
+        var start = 0, end = 0
+        text.getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: place, length: 0))
+        var at = start
+        while at < end, [9, 32, 62].contains(text.character(at: at)) { at += 1 }
+        return at < end && (text.character(at: at) == 124 || tables.contains { $0.start < end && $0.end > start })
+    }
+    /// In a row, a bar without a backslash is the edge of a cell.
+    static func rowSafe(_ words: String) -> String {
+        words.replacingOccurrences(of: "(?<!\\\\)\\|", with: "\\\\|", options: .regularExpression)
+    }
     // The text typed after "[[", or nil when the core would refuse it as a query.
     static func completionQuery(in text: NSString, caret: Int) -> String? {
         guard let marker = completionRange(in: text, caret: caret) else { return nil }
@@ -408,6 +569,18 @@ struct Markdown: Decodable {
         guard typed.utf8.count <= 1024,
               typed.rangeOfCharacter(from: CharacterSet(charactersIn: "[]|\n\r\0")) == nil else { return nil }
         return typed
+    }
+    /// What stands before the caret in its line, where a tag may be typed there, and the place of its "#". Most
+    /// lines have none near the caret, and the core is not asked about them.
+    static func tagLine(in text: NSString, caret: Int) -> (line: String, mark: Int)? {
+        guard caret >= 2, caret <= text.length else { return nil }
+        let near = NSRange(location: max(0, caret - 96), length: min(caret, 96))
+        let mark = text.range(of: "#", options: [.backwards, .literal], range: near).location
+        guard mark != NSNotFound, mark + 1 < caret,
+              text.rangeOfCharacter(from: .whitespacesAndNewlines, options: [],
+                                    range: NSRange(location: mark, length: caret - mark)).location == NSNotFound else { return nil }
+        let start = text.lineRange(for: NSRange(location: mark, length: 0)).location
+        return (text.substring(with: NSRange(location: start, length: caret - start)), mark)
     }
     // Lowercase extension of a link target that names a file other than a note.
     static func attachmentType(_ target: String) -> String? {
@@ -455,6 +628,8 @@ struct Core {
     let state: URL
     let external: Bool
     let selectedFolder: Bool
+    /// The window that this works for. The others with the same vault hear what it changes.
+    var owner: ObjectIdentifier?
     static var scratch: Core { Core(root: local.appendingPathComponent(".一時メモ"), external: false) }
     var isScratch: Bool { !selectedFolder && root.lastPathComponent == ".一時メモ" }
     var name: String { isScratch ? tr("Scratchpad") : root.lastPathComponent }
@@ -481,7 +656,10 @@ struct Core {
     func followMove(_ defaults: UserDefaults) {
         guard !external, !isScratch, let earlier = try? decoded([String].self, "movedFrom", [:]) else { return }
         for old in earlier where old != root.path {
-            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments."]
+            // The list of plugins only shows them. What is allowed is in the state that the core keeps for the vault,
+            // and there it holds for the exact content of a plugin.
+            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments.", "showAttachments.",
+                        "permissions."]
             where defaults.object(forKey: key + root.path) == nil {
                 guard let value = defaults.object(forKey: key + old) else { continue }
                 defaults.set(value, forKey: key + root.path)
@@ -503,6 +681,11 @@ struct Core {
         }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
+        let result = try perform(operation, fields)
+        if let news = VaultNews(operation, fields, result, in: self) { Task { @MainActor in Desk.hear(news) } }
+        return result
+    }
+    private func perform(_ operation: String, _ fields: [String: Any]) throws -> Any {
         let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite", "edit", "compare",
                          "attachmentTypes", "agentOptions"].contains(operation)
         if !stateless { try prepare() }
@@ -537,10 +720,11 @@ struct Core {
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
-        if ["read", "readCurrent", "list", "folders", "search", "searchPage", "mentions", "linkedMentions", "noteEmbeds",
+        if ["read", "readCurrent", "moved", "list", "folders", "search", "searchPage", "mentions", "linkedMentions", "noteEmbeds",
             "tags", "graph", "status",
             "index", "history", "backlinks", "aliases", "noteOptions",
-            "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
+            "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "tagCandidates",
+            "bookmarks", "setBookmark", "templateList", "templateText",
             "image", "exportPdf", "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose", "missingNotes", "missingNote", "eraseWarning", "proposals", "appliedProposals"]
             .contains(operation) {
@@ -581,6 +765,11 @@ struct Core {
         let answer = try JSONDecoder().decode(Answer.self, from: Data(output.utf8))
         guard answer.ok, var parsed = answer.data else { throw Failure(answer.error ?? tr("Operation failed.")) }
         parsed.toUTF16(in: text)
+        let source = text as NSString, names = parsed.namesInTables(of: source)
+        if !names.isEmpty {
+            let list = Set(names.map { source.substring(with: $0) }).sorted().joined(separator: "\n")
+            if let known = try? parse(list, path: path) { parsed.addEntities(at: names, of: source, like: known, in: list as NSString) }
+        }
         return parsed
     }
     func get<T: Decodable>(_ type: T.Type, _ op: String, _ fields: [String: Any] = [:]) async throws -> T {

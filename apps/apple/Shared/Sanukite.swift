@@ -45,6 +45,7 @@ private struct DeskKey: FocusedValueKey { typealias Value = Desk }
 struct ShownView: Equatable {
     let mode: Editing
     let split: Bool
+    var back = false, forward = false
 }
 private struct ShownViewKey: FocusedValueKey { typealias Value = ShownView }
 private struct SidebarKey: FocusedValueKey { typealias Value = Binding<NavigationSplitViewVisibility> }
@@ -78,12 +79,12 @@ struct WorkspaceCommands: Commands {
         // ⌘N creates a note, as on the other desktop clients, in place of a new window.
         CommandGroup(replacing: .newItem) {
             Group {
-                item(.newNote)
+                item(.newNote).disabled(noWindow)
                 if supportsMultipleWindows { item(.newWindow) }
-                item(.newFolder)
-                item(.openNote)
+                item(.newFolder).disabled(desk == nil)
+                item(.openNote).disabled(noWindow)
                 Divider()
-            }.disabled(desk == nil)
+            }
             Group {
                 item(.save)
                 item(.rename)
@@ -162,11 +163,13 @@ struct WorkspaceCommands: Commands {
                 Divider()
             }.disabled(desk == nil)
             Group {
-                item(.back)
-                item(.forward)
+                item(.back).disabled(shown?.back != true)
+                item(.forward).disabled(shown?.forward != true)
                 item(.link)
                 item(.toggle)
                 item(.task)
+                item(.lineUp).disabled(desk?.mode == .read)
+                item(.lineDown).disabled(desk?.mode == .read)
                 item(.attach)
                 Divider()
             }.disabled(desk == nil)
@@ -191,9 +194,35 @@ struct WorkspaceCommands: Commands {
         Toggle(tr(command.menuName), isOn: Binding(get: { on }, set: { _ in run(command) }))
             .keyboardShortcut(preferences.menuKey(command))
     }
+    /// Without a window, a Mac opens one for a command that begins something.
+    private var noWindow: Bool {
+        #if os(macOS)
+        return false
+        #else
+        return desk == nil
+        #endif
+    }
     @MainActor private func run(_ command: AppCommand) {
-        if command == .newWindow { openWindow(id: "notes") }
-        desk?.run(command, preferences)
+        if command == .newWindow {
+            openWindow(id: "notes")
+            return
+        }
+        if let desk {
+            desk.run(command, preferences)
+            return
+        }
+        #if os(macOS)
+        // The settings can be in front of the window of the notes.
+        if let last = preferences.front, let window = (last.sourceEditor as? Editor.Coordinator)?.view?.window,
+           window.isVisible || window.isMiniaturized {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            last.run(command, preferences)
+            return
+        }
+        preferences.waiting = command
+        openWindow(id: "notes")
+        #endif
     }
 }
 
@@ -207,7 +236,16 @@ struct Workspace: View {
     #if os(iOS)
     @StateObject private var store = Store()
     @Environment(\.horizontalSizeClass) private var size
+    @Environment(\.verticalSizeClass) private var height
     #endif
+    /// The keyboard on the screen leaves only a few lines of a low window for the text.
+    private var low: Bool {
+        #if os(iOS)
+        desk.editorFocused && !RealKeys.ready && (height == .compact || (room.window.height > 0 && room.window.height < 480))
+        #else
+        false
+        #endif
+    }
 
     private var compact: Bool {
         #if os(iOS)
@@ -304,7 +342,8 @@ struct Workspace: View {
         .background { ChangedKeys(desk: desk) }
         #endif
         .focusedSceneValue(\.desk, desk)
-        .focusedSceneValue(\.shownView, ShownView(mode: desk.mode, split: desk.splitPreview && desk.wide && !desk.focusMode))
+        .focusedSceneValue(\.shownView, ShownView(mode: desk.mode, split: desk.splitPreview && desk.wide && !desk.focusMode,
+                                                      back: !desk.stack.isEmpty, forward: !desk.ahead.isEmpty))
         .focusedSceneValue(\.sidebarVisibility, sidebar)
         .modifier(NewLinkPrompt(desk: desk, inPanel: false))
         .modifier(DeletionPrompt(desk: desk, inPanel: false))
@@ -335,6 +374,7 @@ struct Workspace: View {
                 if desk.core.selectedFolder { desk.refreshLibrary() }
             } else {
                 desk.editor?.capture()
+                desk.keepSource()
                 // Another app in front does not end the first line of a new note.
                 desk.checkpoint(finished: mode == .background)
             }
@@ -357,23 +397,38 @@ struct Workspace: View {
             #endif
             await desk.cloud.start(core: desk.core)
         }
+        .task(id: listens ? desk.syncID : nil) { if listens { await desk.listen() } }
         .task(id: phase == .active && desk.canWatch ? desk.syncID : nil) {
             if phase == .active && desk.canWatch { await desk.watch() }
         }
+        .task(id: syncs ? desk.syncID : nil) { if syncs { await desk.keepSyncing() } }
+    }
+
+    private var syncs: Bool { phase == .active && desk.syncPhase == .active }
+
+    /// Whether other programs are listened to. A Mac shows windows that are not in front.
+    private var listens: Bool {
+        #if os(iOS)
+        phase == .active && desk.ready
+        #else
+        desk.ready
+        #endif
     }
 
     private var paper: some View {
         VStack(spacing: 0) {
-            PaperHeader(desk: desk, compact: compact)
+            PaperHeader(desk: desk, compact: compact, low: low).environment(\.barHeight, low ? 34 : Look.bar)
             Divider()
-            if !desk.focusMode && desk.visibleTabs.count > 1 {
+            if !low && !desk.focusMode && desk.visibleTabs.count > 1 {
                 NoteTabs(desk: desk)
                 Divider()
             }
             PaperStage(desk: desk, assistant: desk.assistant, compact: compact)
             if desk.panel == nil && !desk.problem.isEmpty { Notice(desk: desk) }
-            Divider()
-            PaperBar(desk: desk, compact: compact, outline: turnOutline)
+            if !low {
+                Divider()
+                PaperBar(desk: desk, compact: compact, outline: turnOutline)
+            }
         }
         #if os(iOS)
         .toolbar {
@@ -452,9 +507,9 @@ struct Outline: View {
                 if desk.incoming.notes == 0 { hint(tr("Notes that link to this one appear here.")) }
                 ForEach(desk.incoming.byNote) { note in
                     let entry = VaultEntry(path: note.path, kind: .note)
-                    Button(entry.title) { desk.go(note.path) }.help(entry.hint)
+                    Button(entry.title) { desk.visit(note.path) }.help(entry.hint)
                     ForEach(note.sentences, id: \.matchStart) { sentence in
-                        Button { desk.go(sentence.path, matching: sentence.hit) } label: {
+                        Button { desk.visit(sentence.path, matching: sentence.hit) } label: {
                             FoundWords(lead: sentence.lead, name: sentence.name, tail: sentence.tail)
                                 .font(.callout).lineLimit(4).padding(.leading, 12)
                                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -544,18 +599,18 @@ private struct DeletionPrompt: ViewModifier {
             if !shown, request?.id == desk.deletion?.id { desk.deletion = nil }
         })
         let untitled = request?.entry.kind == .note && request?.version.isEmpty == true
-        let title = untitled ? tr("Delete this note?") : tr("Delete “{0}”?", request?.entry.title ?? "")
+        let title = untitled ? tr("Delete this note?") : request?.entry.kind == .attachment ? tr("Delete attachment?")
+            : tr("Delete “{0}”?", request?.entry.title ?? "")
         content.alert(title, isPresented: presented, presenting: request) { item in
             Button(tr("Cancel"), role: .cancel) {}
             Button(tr("Delete"), role: .destructive) { desk.remove(item) }.keyboardShortcut(.defaultAction)
         } message: { item in
             if item.entry.kind == .folder {
                 Text(tr("Only empty folders can be deleted."))
-            } else if item.entry.kind == .attachment {
-                Text((desk.linked || desk.core.external ? tr("This file will also be deleted on synced devices.") + " " : "")
-                    + tr("It can be brought back only while the notice about it is there."))
             } else if !item.version.isEmpty {
-                Text(verbatim: item.consequences(synced: desk.linked || desk.core.external))
+                // The name of a note is in the title already.
+                let name = item.entry.kind == .attachment ? item.entry.path + "\n" : ""
+                Text(verbatim: name + item.consequences(synced: desk.linked || desk.core.external))
             }
         }
     }
@@ -717,6 +772,8 @@ struct Conflict: View {
     let record: Version
     @State private var merged = ""
     @State private var pending: String?
+    /// What the text for a merge by hand begins with.
+    private var beginning: String { record.local ?? record.remote ?? "" }
     private var decision: String {
         switch pending {
         case "local": return tr("Use this device’s version?")
@@ -746,7 +803,10 @@ struct Conflict: View {
         Button(tr("Use the Synced One")) { pending = "remote" }
         if record.choices?.contains("manual") == true {
             Text(tr("Merge by Hand")).font(.headline)
-            TextEditor(text: $merged).frame(minHeight: 120).onAppear { merged = record.local ?? record.remote ?? "" }
+            TextEditor(text: $merged).frame(minHeight: 120)
+                .onAppear { merged = desk.merges[desk.mergeKey(record)] ?? beginning }
+                // It comes back with the conflict, however the panel was closed.
+                .onChange(of: merged) { _, text in desk.merges[desk.mergeKey(record)] = text == beginning ? nil : text }
                 .accessibilityLabel(tr("Merged Text"))
             Button(tr("Save Merge")) { pending = "manual" }
         }
@@ -798,7 +858,7 @@ struct Connection: View {
             if desk.core.isScratch {
                 if desk.canReconnect { Button(tr("Reconnect Folder")) { desk.reconnect() } }
             } else if desk.core.external {
-                Button(tr("Reload from Folder")) { desk.sync(); desk.refreshLibrary() }
+                Button(tr("Reload from Folder")) { desk.sync(asked: true); desk.refreshLibrary() }
                 if desk.dirty {
                     Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
                 }

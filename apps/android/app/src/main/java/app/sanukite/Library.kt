@@ -2,16 +2,38 @@ package app.sanukite
 
 internal fun childPath(parent: String, name: String) = if (parent.isEmpty()) name else "$parent/$name"
 internal fun notePath(name: String) = if (name.endsWith(".md", ignoreCase = true)) name else "$name.md"
+/** Pictures, sounds, films and PDF files, which stand in the list when someone wants to see them there. */
+internal fun isAttachment(path: String) = mediaType(endingOf(path)) != null
+internal fun endingOf(path: String) = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+/** The path for a name that was typed for the file at [from]. It keeps its ending, which nobody has to type. */
+internal fun filePath(typed: String, from: String) = when {
+    !isAttachment(from) -> notePath(typed)
+    endingOf(typed) == endingOf(from) -> typed
+    else -> typed + "." + from.substringAfterLast('.')
+}
 /** Whether a typed text can be the path of a folder inside the vault. */
 internal fun folderName(path: String) = path.split('/').all { part ->
     part.isNotBlank() && !part.startsWith('.') && part.none { it in "\\:*?\"<>|#^[]" || it.isISOControl() }
 }
-/** The place of a copy: beside the note, with a number when the name is taken. [taken] are the names there in lower case. */
+/** Why the last note did not open, and what is there instead: [other], or a new one. */
+internal fun unreadable(path: String, reason: String, other: String?) =
+    tr("“{0}” couldn’t be opened: {1}", Entry(path).title, reason) + "\n" +
+        if (other == null) tr("A new note is open instead.") else tr("“{0}” is open instead.", Entry(other).title)
+/** The tabs that the keys go through from the [open] one, [step] by step. Without an open one they begin with the last. */
+internal fun List<String>.tabsFrom(open: String, step: Int): List<String> {
+    val at = indexOf(open)
+    val start = if (at < 0) lastIndex else at + step
+    return indices.map { this[(start + it * step).mod(size)] }.filter { it != open }
+}
+/** The place of a copy: beside the note or the source file, with a number when the name is taken. [taken] are the names there
+ *  in lower case. */
 internal fun copyPath(path: String, taken: Set<String>): String {
-    val note = Entry(path)
-    val name = tr("{0} copy", note.title)
-    val free = generateSequence(1) { it + 1 }.map { "$name $it.md" }
-    return childPath(note.parent, (sequenceOf("$name.md") + free).first { it.lowercase() !in taken })
+    val file = Entry(path)
+    val note = noteName(path) != path
+    val ending = if (note) ".md" else "." + file.name.substringAfterLast('.')
+    val name = tr("{0} copy", if (note) file.title else file.name.substringBeforeLast('.'))
+    val free = generateSequence(1) { it + 1 }.map { "$name $it$ending" }
+    return childPath(file.parent, (sequenceOf("$name$ending") + free).first { it.lowercase() !in taken })
 }
 internal fun movedPath(path: String, from: String, to: String, folder: Boolean) = when {
     path == from -> to
@@ -19,16 +41,46 @@ internal fun movedPath(path: String, from: String, to: String, folder: Boolean) 
     else -> path
 }
 
+/** Where notes are by now that got a name or that another program moved, by the path that a menu or a dialog can still hold.
+ *  A path that a file has again means that file and no other one. */
+internal class EarlierPaths {
+    private val now = HashMap<String, String>()
+    fun knows(path: String) = path in now
+    fun of(path: String) = now[path] ?: path
+    fun add(from: String, to: String) {
+        changed { if (it == from) to else it }
+        now[from] = to
+        now.remove(to)
+    }
+    /** The notes themselves went on to other paths. */
+    fun changed(path: (String) -> String) { for (entry in now) entry.setValue(path(entry.value)) }
+    /** There is a file at this path. */
+    fun taken(path: String) { now.remove(path) }
+    /** The note is gone or closed, so nothing leads to what may have its path later. */
+    fun forget(path: String) {
+        now.remove(path)
+        now.values.removeAll { it == path }
+    }
+    fun clear() = now.clear()
+}
+
 /** What a person calls a note: its path without the ending that every note has. */
 internal fun noteName(path: String) = if (path.endsWith(".md", ignoreCase = true)) path.dropLast(3) else path
 /** The same for the target of a link, which can also name a heading. */
 internal fun linkName(target: String) = target.substringBefore('#').let { noteName(it).removePrefix("./") + target.removePrefix(it) }
 
-/** A row of a list. A search gives it the words around what it found. */
-internal data class Entry(val path: String, val folder: Boolean = false, val hit: Hit? = null) {
+/** A row of a list. A search gives it the words around what it found. A row that stands for the attachments of the folder
+ *  [parent] that are not shown tells how many are [hidden]. */
+internal data class Entry(val path: String, val folder: Boolean = false, val hit: Hit? = null, val hidden: Int = 0) {
     val parent get() = path.substringBeforeLast('/', "")
     val name get() = path.substringAfterLast('/')
-    val title get() = if (folder) name else name.dropLast(3)
+    val attachment get() = !folder && isAttachment(path)
+    val title get() = when {
+        hidden == 1 -> tr("1 attachment")
+        hidden > 1 -> tr("{0} attachments", hidden)
+        folder || attachment -> name
+        else -> name.dropLast(3)
+    }
 }
 
 /** Whether a note or a folder can go into [folder]. It is not there yet, and no folder goes into itself. */
@@ -54,6 +106,9 @@ internal fun <T> List<T>.namedLike(typed: String, name: (T) -> String): List<T> 
     val (first, others) = partition { name(it).contains(whole, ignoreCase = true) }
     return first + others.filter { name(it).hasAll(words) }
 }
+/** The same, with what comes [last] after all others that fit. Before anything is typed the order is the usual one. */
+internal fun <T> List<T>.namedLike(typed: String, last: (T) -> Boolean, name: (T) -> String): List<T> =
+    namedLike(typed, name).let { found -> if (typed.isBlank()) found else found.sortedBy { last(it) } }
 
 /** The templates among what the core offers. Without a [folder] that was chosen and one of the usual name, it offers
  *  every note. */
@@ -100,12 +155,16 @@ internal fun newNoteName(typed: String) = typed.trim().takeIf { name -> name.isN
 internal fun newLink(typed: String): Candidate? = newNoteName(typed)?.takeUnless(::attachmentLink)
     ?.let { Candidate(it, tr("Link to a new note: {0}", it), "") }
 
-/** Folders first, each with what it holds. Notes and folders keep the order in which they come. */
-internal class Library(notes: List<Hit>, folders: List<String>) {
-    private val children = buildList<Entry> {
-        folders.forEach { add(Entry(it, folder = true)) }
-        notes.forEach { add(Entry(it.path)) }
-    }.groupBy { it.parent }
+/** Folders first, each with what it holds. Files and folders keep the order in which they come. Without [attachments], a
+ *  folder with nothing else in it tells how many it has. */
+internal class Library(files: List<Hit>, folders: List<String>, attachments: Boolean = false) {
+    private val children: Map<String, List<Entry>>
+    init {
+        val (shown, hidden) = files.map { Entry(it.path) }.partition { attachments || !it.attachment }
+        val rows = (folders.map { Entry(it, folder = true) } + shown).groupBy { it.parent }
+        val counts = hidden.groupingBy { it.parent }.eachCount().filterKeys { it.isNotEmpty() && it !in rows }
+        children = rows + counts.map { (folder, count) -> folder to listOf(Entry("$folder/", hidden = count)) }
+    }
 
     fun visible(collapsed: Set<String>): List<Entry> {
         val visible = mutableListOf<Entry>()

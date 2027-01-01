@@ -20,6 +20,10 @@ public sealed partial class Workspace
     private void ConfigureOutline()
     {
         Outline.ItemsSource = outlineRows;
+        Outline.ContainerContentChanging += (_, e) =>
+        {
+            if (!e.InRecycleQueue && e.Item is Row heading && e.ItemContainer.ContentTemplateRoot is TextBlock row) HintRow(row, heading.Title);
+        };
         // The links below have room however many headings there are.
         Inspector.SizeChanged += (_, _) => Outline.MaxHeight = Math.Max(96, Inspector.ActualHeight * 0.45);
     }
@@ -33,7 +37,7 @@ public sealed partial class Workspace
         {
             chosenHeading = null;
             Row[] rows = [.. headings.Take(MostHeadings).Select((heading, index) => new Row(index.ToString(CultureInfo.InvariantCulture),
-                heading.Plain.Length > 0 ? heading.Plain : heading.Title, "", heading.Level - 1))];
+                Short(heading.Plain.Length > 0 ? heading.Plain : heading.Title), "", heading.Level - 1))];
             if (Math.Abs(rows.Length - outlineRows.Count) > 64) outlineRows.ResetTo(rows);
             for (int i = 0; i < rows.Length; ++i)
             {
@@ -45,6 +49,8 @@ public sealed partial class Workspace
         OutlineEmpty.Visibility = Visible(headings.Length == 0);
         MarkHeading();
     }
+
+    private static string Short(string title) => title.Length <= 300 ? title : title[..(char.IsHighSurrogate(title[299]) ? 299 : 300)] + "…";
 
     // The targets that stand in the list, and all that were asked about.
     private string[]? listedTargets, askedTargets;
@@ -102,6 +108,9 @@ public sealed partial class Workspace
             if (Math.Abs(view.VerticalOffset - chosen.Offset) < 2) return chosen.Index;
             chosenHeading = null;
         }
+        // At the top of the note it is the first one that can be seen, also where a short note shows them all.
+        if (view.VerticalOffset < 1 && outlined.Length > 0 && LineOn(reading, view, outlined[0].Start) is { } first)
+            return first.Below < view.ViewportHeight ? 0 : -1;
         // A jump puts a heading a little below the top.
         double y = view.VerticalOffset + view.ViewportHeight * 0.16;
         if (!reading) return HeadingAt(outlined, Editor.TextDocument.GetRangeFromPoint(new(0, y), PointOptions.ClientCoordinates).StartPosition);

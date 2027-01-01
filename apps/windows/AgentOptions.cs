@@ -11,7 +11,7 @@ public sealed partial class Workspace
     private string[] efforts = [], apiModels = [];
     private string apiKey = "";
     private int optionsRevision;
-    private bool updatingChoices, providerAvailable;
+    private bool updatingChoices, providerChecked, providerMissing;
     private static string[] ProviderNames => ["Codex", "Claude Code", "Gemini CLI", Tr("OpenAI-compatible")];
     private string Provider => prefs.AgentProvider;
     private bool UsesApi => Provider == "openai";
@@ -30,7 +30,7 @@ public sealed partial class Workspace
             prefs.AgentProvider = agent;
             apiKey = "";
             apiModels = [];
-            providerAvailable = SendButton.IsEnabled = false;
+            providerChecked = SendButton.IsEnabled = false;
             bool here = HasFocus(AgentProvider);
             EnableChoices(false);
             Guard(async () =>
@@ -121,7 +121,7 @@ public sealed partial class Workspace
             AgentEffort.SelectedIndex = Array.IndexOf(efforts, prefs.Efforts.GetValueOrDefault(EffortKey, "")) + 1;
             AgentEffort.Visibility = Visible(efforts.Length > 0);
             AgentEffort.IsEnabled = activeTask == null && !sending;
-            if (!refreshModels && AgentEffort.IsEnabled) SendButton.IsEnabled = providerAvailable;
+            if (!refreshModels && AgentEffort.IsEnabled) SendButton.IsEnabled = providerChecked;
         }
         finally { updatingChoices = false; }
     }
@@ -145,10 +145,20 @@ public sealed partial class Workspace
             else Activity.Text = Tr("Re-enter the API key.");
         }
         if (UsesApi && prefs.ApiEndpoint.Length == 0) Activity.Text = Tr("No endpoint configured");
-        providerAvailable = SendButton.IsEnabled = available;
+        // The button works without them too, and then it says what is missing.
+        providerChecked = SendButton.IsEnabled = true;
+        providerMissing = !available || UsesApi && prefs.ApiEndpoint.Length == 0;
         bool nothing = prefs.ApiEndpoint.Length == 0 && installed is { Codex: false, Claude: false, Gemini: false };
         AgentSetup.Visibility = Visible(nothing);
         ThreadScroll.Visibility = AgentInput.Visibility = AgentChoices.Visibility = Visible(!nothing);
+    }
+
+    // What the panel needs and the way there, in place of the answers. A message that was typed stays.
+    private void ShowSetup()
+    {
+        AgentSetup.Visibility = Visibility.Visible;
+        ThreadScroll.Visibility = Visibility.Collapsed;
+        Announce(SetupWords, SetupWords.Text);
     }
 
     private static JsonObject ApiFields(string endpoint, string protocol, string key) => new()

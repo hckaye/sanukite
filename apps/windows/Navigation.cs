@@ -230,19 +230,24 @@ public sealed partial class Workspace
         void Add(string path, bool source) => Folder(ParentPath(path)).Items.Add(
             (path, source || !path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path), null, source));
         foreach (var path in folders) Folder(path);
-        foreach (var path in files) Add(path, false);
+        // What the list leaves out is counted for each folder.
+        var unlisted = new Dictionary<string, int>();
+        foreach (var path in session.ShowAttachments ? entries : files) Add(path, false);
         foreach (var path in sources) Add(path, true);
-        foreach (var path in attachments) Add(path, false);
+        if (!session.ShowAttachments)
+            foreach (var path in entries.Except(files)) unlisted[ParentPath(path)] = unlisted.GetValueOrDefault(ParentPath(path)) + 1;
         var rows = new List<Row>();
         void List(Branch branch, int depth)
         {
-            // The core sorted each kind: folders, notes, then the other files.
+            // The core sorted each kind: folders, notes with the attachments, then the files of apps.
             foreach (var (path, name, folder, source) in branch.Items.OrderByDescending(item => item.Folder != null))
             {
                 if (folder == null) { rows.Add(new(path, name, "", depth, Source: source, Bookmarked: bookmarks.Contains(path))); continue; }
                 bool hidden = session.Collapsed.Contains(path);
                 rows.Add(new(path, name, "", depth, true, hidden));
-                if (!hidden) List(folder, depth + 1);
+                if (!hidden && folder.Items.Count == 0 && unlisted.TryGetValue(path, out int count))
+                    rows.Add(new(path + Row.UnlistedName, "", "", depth + 1) { Unlisted = true, Place = count == 1 ? Tr("1 attachment") : Tr("{0} attachments", count.ToString("N0")) });
+                else if (!hidden) List(folder, depth + 1);
             }
         }
         List(root, 0);
@@ -285,8 +290,19 @@ public sealed partial class Workspace
             Announce(FileList, opens ? Tr("Expanded folder") : Tr("Collapsed folder"));
         }
         else if (row.Source) Guard(() => OpenSheet(row.Path));
-        else if (row.Attachment) Guard(() => OpenAttachment(row.Path));
+        else if (row.Unlisted) ShowAttachments(true, entries.FirstOrDefault(path => ParentPath(path) == ParentPath(row.Path)));
+        else if (row.Attachment) Guard(() => OpenAttachment("./" + row.Path));
         else Guard(() => Open(row.Path, query: Query.Text.Trim(), hit: row.SearchMatch));
+    }
+    // The menu of the list, the settings and the line in a folder change the same choice.
+    private void ShowAttachments(bool shown, string? select = null)
+    {
+        if (session.ShowAttachments == shown) return;
+        session.ShowAttachments = shown;
+        bool here = select != null && HasFocus(FileList);
+        RefreshTree(select);
+        if (here) FocusTree();
+        if (!IsSmoke) prefs.Persist();
     }
     private void OpenItem(object sender, ItemClickEventArgs e) => SelectRow((Row)e.ClickedItem);
     private void QueryKey(object sender, KeyRoutedEventArgs e)
@@ -450,11 +466,36 @@ public sealed partial class Workspace
         Query.SelectAll();
     }
 
-    private Task Open(string path, string? heading = null, string? query = null, Match? hit = null) => Navigate(async () =>
+    private async Task Open(string path, string? heading = null, string? query = null, Match? hit = null)
     {
-        if (current?.Path != path || current.Version == "")
+        if (await Show(path, heading, query, hit)) return;
+        path = Settled(path);
+        // Another program took it away, and the list or a tab still has it.
+        var (owner, shown) = (vault, current?.Path);
+        string? now = await LookForTab(path);
+        if (closed || owner != vault || now != null && shown != current?.Path) return;
+        if (now == null || !await Show(now, heading, query, hit)) DropLost(now ?? path);
+    }
+    // False when the file is not there.
+    private async Task<bool> Show(string path, string? heading, string? query, Match? hit)
+    {
+        bool there = true;
+        await Navigate(async () => there = await ShowNote(path, heading, query, hit));
+        return there;
+    }
+    private async Task<bool> ShowNote(string path, string? heading, string? query, Match? hit)
+    {
+        // A new note can have got its name on the way here. Without one it has no file to read.
+        path = Settled(path);
+        if (current?.Path != path)
         {
-            var note = await vault.Read(path);
+            Note note;
+            try { note = await WithLooks(await vault.Read(path)); }
+            catch (IOException)
+            {
+                if (!await vault.Lacks(path)) throw;
+                return false;
+            }
             RememberBack(path);
             LoadNote(note);
         }
@@ -476,10 +517,17 @@ public sealed partial class Workspace
             if (found != null) Jump(found.Start);
             else Message(Tr("Heading not found."), InfoBarSeverity.Warning);
         }
+        // The list shows all notes again. The way back brings the search with it.
+        if (panelsReady && Query.Text.Length > 0)
+        {
+            returningTo = null;
+            Query.Text = "";
+        }
         RevealNotes();
         LeavePanel();
         if (!IsSmoke) prefs.Persist();
-    });
+        return true;
+    }
     private void GoBack(object? sender = null, RoutedEventArgs? e = null) => Guard(ReturnToPrevious);
     private void GoForward(object? sender = null, RoutedEventArgs? e = null) => Guard(() => Revisit(forward, back));
     private Task ReturnToPrevious() => Revisit(back, forward);
@@ -489,14 +537,34 @@ public sealed partial class Workspace
         await Navigate(async () =>
         {
             if (from.Count == 0) return;
-            while (from.TryPeek(out var gone) && await vault.Lacks(gone.Path)) from.Pop();
-            if (!from.TryPeek(out var previous))
+            Note? note = null;
+            string? trouble = null;
+            var unread = new Stack<Visit>();
+            Visit? previous;
+            while (from.TryPeek(out previous))
             {
+                if (!await vault.Lacks(previous.Path))
+                {
+                    try { note = await vault.Read(previous.Path); break; }
+                    catch (IOException problem)
+                    {
+                        // One note that cannot be read does not end the way to the others.
+                        trouble ??= Unread(previous.Path, problem.Message);
+                        unread.Push(previous);
+                    }
+                }
+                from.Pop();
+            }
+            if (note == null || previous == null)
+            {
+                // With none that can be read, the whole folder may be away for a while.
+                foreach (var visit in unread) from.Push(visit);
                 UpdateTitle();
-                Message(Tr("The previous note was deleted."));
+                if (trouble != null) Message(trouble, InfoBarSeverity.Error);
+                else Message(Tr("The previous note was deleted."));
                 return;
             }
-            var note = await vault.Read(previous.Path);
+            note = await WithLooks(note);
             if (current is { Version.Length: >0 }) to.Push(CurrentVisit());
             from.Pop();
             returningTo = previous;
@@ -569,26 +637,30 @@ public sealed partial class Workspace
     private Task CloseTab(string path) => Navigate(async () =>
     {
         path = Settled(path);
+        // Only the tab in front gives its place to another one. A page gives it to the note behind it.
+        bool front = path == ActiveTab && (!IsSource(path) || Unwritten);
+        var next = front ? await Beside(path) : null;
+        string? page = next is { Note: null } ? next.Value.Path : null;
         if (IsSource(path))
         {
+            var note = next?.Note is { } beside && beside.Path != current?.Path ? await WithLooks(beside) : null;
             if (sheet?.Path == path && !await LeaveSheet()) return;
             RemoveTab(path);
-            UpdateTitle();
+            if (note != null) LoadNote(note);
+            else UpdateTitle();
         }
         else if (current?.Path == path)
         {
-            string? next = null;
-            foreach (string tab in session.Tabs.Where(p => p != path && !IsSource(p)).Reverse())
-                if (!await vault.Lacks(tab)) { next = tab; break; }
-            var note = next is null ? Blank() : await vault.Read(next);
+            var note = next?.Note is { } beside ? await WithLooks(beside) : await Neighbour(path);
             RemoveTab(path);
-            LoadNote(note);
+            LoadNote(note, reveal: front && page == null);
         }
         else
         {
             RemoveTab(path);
             UpdateTitle();
         }
+        if (page != null && !await OpenPage(page)) DropLost(page);
     });
 
     private static void Item(MenuFlyout menu, string title, Action action)
@@ -610,8 +682,10 @@ public sealed partial class Workspace
     }
     private async Task ExportVault()
     {
+        if (exporting) { Message(Tr("Export in progress.")); return; }
         var owner = vault;
-        if (await PickFolder() is not { } folder || closed || vault != owner) return;
+        if (await PickFolder() is not { } folder || closed || vault != owner || exporting) return;
+        bool saved = false;
         await Navigate(async () =>
         {
             if (sheetVisible && sheet is { Dirty: true } source)
@@ -619,12 +693,25 @@ public sealed partial class Workspace
                 await SaveSource();
                 if (source.Dirty || source.Saving) return;
             }
-            Message(Tr("Exporting vault…"), stays: true);
-            var result = await owner.Call<System.Text.Json.JsonElement>("exportVault", new() { ["directory"] = folder });
-            if (!closed && owner == vault)
-                Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
+            saved = true;
         });
+        if (!saved || closed || vault != owner) return;
+        // The copying needs nothing of the window, so reading and writing go on.
+        exporting = true;
+        string words = Tr("Exporting vault…");
+        Message(words, stays: true);
+        try
+        {
+            var result = await owner.Call<System.Text.Json.JsonElement>("exportVault", new() { ["directory"] = folder });
+            if (!closed) Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
+        }
+        finally
+        {
+            exporting = false;
+            if (!closed) CloseNotice(words);
+        }
     }
+    private bool exporting;
     private void NoteMenu(object sender, RoutedEventArgs e)
     {
         if (sheetVisible) { SheetMenu((FrameworkElement)sender); return; }

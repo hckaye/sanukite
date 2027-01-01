@@ -8,12 +8,25 @@ import AppKit
 /// A part of the source that live preview draws while the caret is not in it.
 struct LiveBlock: Equatable {
     /// The place in the list of the parser.
-    enum Kind: Equatable { case table(Int), formula(Int), picture(Int), note(Int), properties }
+    enum Kind: Equatable { case table(Int), formula(Int), picture(Int), note(Int), name(Int), properties }
     let kind: Kind
     let start, end: Int
     /// Nothing else stands on its lines, so the caret opens it from everywhere on them.
     let alone: Bool
     var range: NSRange { NSRange(location: start, length: end - start) }
+}
+
+/// A picture, a file or a note that stands in the text, and the part of its source that is its name.
+struct EmbedName: Equatable {
+    var start, end: Int
+    var name: NSRange
+    /// Nil for something of the web.
+    let target: String?
+    var range: NSRange { NSRange(location: start, length: end - start) }
+    func moved(_ place: (Int) -> Int) -> EmbedName {
+        EmbedName(start: place(start), end: place(end),
+                  name: NSRange(location: place(name.location), length: place(NSMaxRange(name)) - place(name.location)), target: target)
+    }
 }
 
 extension Array {
@@ -30,7 +43,8 @@ extension Array {
 
 extension Markdown {
     static let largestTable = 3000
-    private static let mostPictures = 60
+    /// The most pictures of one page, and the most notes in it.
+    static let mostPictures = 60
 
     /// Finds what live preview draws, once for each reading of the note. A page then looks up its own part.
     mutating func findBlocks(in text: NSString) {
@@ -56,6 +70,7 @@ extension Markdown {
             guard link.start >= 0, link.end <= text.length, link.end - link.start > 4,
                   text.character(at: link.start) == 33, !inTable(link.start) else { continue }
             let range = NSRange(location: link.start, length: link.end - link.start)
+            if isLong(range) { continue }
             if Self.isPicture(link.target) {
                 guard pictures < Self.mostPictures else { continue }
                 pictures += 1
@@ -66,7 +81,24 @@ extension Markdown {
                 found.append(LiveBlock(kind: .note(index), start: link.start, end: link.end, alone: true))
             }
         }
+        // The others show their name.
+        let known = Set(found.map(\.start))
+        for (index, name) in names.enumerated()
+        where !known.contains(name.start) && name.end <= text.length && !inTable(name.start) {
+            let range = NSRange(location: name.start, length: name.end - name.start)
+            found.append(LiveBlock(kind: .name(index), start: name.start, end: name.end, alone: Self.alone(range, in: text)))
+        }
         blocks = found.sorted { $0.start < $1.start }
+    }
+    /// What stands for the pictures, files and notes in a part of the text.
+    func names(in window: NSRange) -> [EmbedName] {
+        let first = names.firstPlace { $0.end > window.location }
+        return Array(names[first...].prefix { $0.start < NSMaxRange(window) })
+    }
+    /// What stands for a picture, a file or a note that begins here.
+    func name(at start: Int) -> EmbedName? {
+        let place = names.firstPlace { $0.start >= start }
+        return place < names.count && names[place].start == start ? names[place] : nil
     }
     private static func isEmbed(_ range: NSRange, in text: NSString) -> Bool {
         text.substring(with: NSRange(location: range.location, length: 3)) == "![["
@@ -120,6 +152,8 @@ extension LiveReveal {
     func opens(_ block: LiveBlock) -> Bool {
         block.alone ? shows(block.range) : block.start <= to && block.end >= from
     }
+    /// Whether the caret is in a callout. Its lines show then.
+    func touches(_ callout: FoldingCallout) -> Bool { callout.touches(from, to) }
 }
 
 extension NSAttributedString.Key {
@@ -171,6 +205,8 @@ final class LineDrawing: NSObject {
     struct Piece {
         let text: NSAttributedString
         let area: CGRect
+        /// The callouts around it, and the place of their grounds and bars.
+        var marks: (kinds: CalloutMarks, area: CGRect)?
     }
     let pieces: [Piece]
     let ground: NoteColor?
@@ -198,11 +234,31 @@ final class LineDrawing: NSObject {
         attachment.bounds = CGRect(origin: .zero, size: size)
     }
 
+    /// The text of another note. The lines of a callout are a piece of their own, so that its bar goes through all of them.
+    @MainActor static func card(_ words: NSAttributedString, width: CGFloat) -> LineDrawing {
+        let text = words.string as NSString
+        var pieces: [Piece] = [], top: CGFloat = 0
+        words.enumerateAttribute(.callout, in: NSRange(location: 0, length: words.length)) { value, place, _ in
+            var place = place
+            // The break before the next piece would be another line.
+            if NSMaxRange(place) < text.length, text.character(at: NSMaxRange(place) - 1) == 10 { place.length -= 1 }
+            let part = NSMutableAttributedString(attributedString: words.attributedSubstring(from: place))
+            if place.length == 0 {
+                part.append(NSAttributedString(string: " ", attributes: words.attributes(at: place.location, effectiveRange: nil)))
+            }
+            let area = CGRect(x: 0, y: top, width: width, height: height(of: part, width: width))
+            let marks = value as? CalloutMarks, inner = area.divided(atDistance: ReadingLayout.inset, from: .minXEdge).remainder
+            pieces.append(Piece(text: part, area: area, marks: marks.map { (kinds: $0, area: inner) }))
+            top = area.maxY
+        }
+        return LineDrawing(pieces, size: CGSize(width: width, height: top))
+    }
     /// The words that can be seen. The signs of the source are smaller than any letter.
     private static func spoken(_ text: NSAttributedString) -> String {
         var words = ""
-        text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { value, place, _ in
-            if (value as? NoteFont)?.pointSize ?? 17 >= 1 { words += (text.string as NSString).substring(with: place) }
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { looks, place, _ in
+            if let formula = looks[.formula] as? PlacedFormula { words += formula.tex }
+            else if (looks[.font] as? NoteFont)?.pointSize ?? 17 >= 1 { words += (text.string as NSString).substring(with: place) }
         }
         return words
     }
@@ -227,6 +283,7 @@ final class LineDrawing: NSObject {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
         #endif
         for piece in pieces {
+            if let marks = piece.marks { marks.kinds.draw(in: marks.area, context) }
             piece.text.draw(with: piece.area, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
         #if os(iOS)
@@ -280,12 +337,13 @@ extension ReadingLayout {
             guard let begin = row.first?.location else { continue }
             var cells: [(NSAttributedString, CGFloat)] = []
             for (column, cell) in row.enumerated() where column < widths.count {
-                let words = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: cell))
+                let words = self.words(of: cell, in: storage)
                 let style = NSMutableParagraphStyle()
                 style.lineSpacing = base.lineSpacing
                 style.alignment = table.align[column] == "right" ? .right : table.align[column] == "center" ? .center : .left
                 words.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: words.length))
                 groundMarked(words)
+                fit(words, in: widths[column] - 2 * padding)
                 cells.append((words, words.length == 0 ? 0 : LineDrawing.height(of: words, width: widths[column] - 2 * padding)))
             }
             let height = (cells.map { $0.1 }.max() ?? 0) + 2 * edge
@@ -300,6 +358,36 @@ extension ReadingLayout {
                   storage: storage, clear: clear)
         }
         return edges.map { $0 * zoom }
+    }
+
+    /// A formula that is wider than its column becomes smaller as a whole.
+    private static func fit(_ words: NSAttributedString, in room: CGFloat) {
+        words.enumerateAttribute(.attachment, in: NSRange(location: 0, length: words.length)) { value, _, _ in
+            guard let formula = value as? NSTextAttachment, formula.bounds.width > room else { return }
+            let old = formula.bounds, scale = room / old.width
+            formula.bounds = CGRect(x: 0, y: old.minY * scale, width: room, height: old.height * scale)
+        }
+    }
+
+    /// A part of the text with what is drawn in place of its characters. It is as long as its source.
+    static func letters(of range: NSRange, in storage: NSTextStorage) -> NSMutableAttributedString {
+        GlyphParagraphs.shown(storage, in: range) ?? NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+    }
+    /// The text of a cell. Where the source has the sign for a line break, a new line begins. The length stays the
+    /// same, so that a place in it still belongs to the source.
+    static func words(of cell: NSRange, in storage: NSTextStorage) -> NSMutableAttributedString {
+        let words = letters(of: cell, in: storage)
+        var from = 0
+        while words.length - from >= 4 {
+            let tag = (words.string as NSString).range(of: "<br\\s*/?>", options: [.regularExpression, .caseInsensitive],
+                                                       range: NSRange(location: from, length: words.length - from))
+            guard tag.location != NSNotFound else { break }
+            from = NSMaxRange(tag)
+            // One that is a part of some code is shown.
+            guard let font = words.attribute(.font, at: tag.location, effectiveRange: nil) as? NoteFont, font.pointSize < 1 else { continue }
+            words.replaceCharacters(in: tag, with: "\u{2028}" + String(repeating: "\u{200B}", count: tag.length - 1))
+        }
+        return words
     }
 
     /// Outside of a page, the text draws the ground of its marked words itself.
@@ -331,6 +419,8 @@ extension ReadingLayout {
         style.lineBreakMode = .byClipping
         storage.addAttribute(.paragraphStyle, value: style, range: storage.mutableString.paragraphRange(for: range))
         storage.addAttributes(clear, range: range)
+        // The drawing has the formulas of the line. Their pictures would stand in it once more.
+        storage.removeAttribute(.formula, range: range)
         storage.addAttribute(.drawing, value: drawing, range: NSRange(location: range.location, length: 1))
     }
 

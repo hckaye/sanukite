@@ -1,5 +1,8 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -52,6 +55,64 @@ public sealed partial class Workspace
                 prefs.Vaults[0].Active == "元のノート.md", "Late provider cannot replace local input");
             await Save();
             Check((await vault.Read(current!.Path)).Text == "端末に残すメモ", "Offline fallback saved");
+            Check(Notice.Message.Contains(slow), "The notice names the vault that did not answer");
+
+            // The folder of the last vault is gone at the start, and comes back.
+            string away = Path.Combine(folder, "away");
+            prefs.Select(away);
+            resume = new(prefs, away, new Vault(away).FirstNote(prefs.Vaults[0]));
+            await RestoreFirst(Vault.OfflineFolder);
+            Check(vault.IsOfflineFolder && Notice is { IsOpen: true, Severity: InfoBarSeverity.Warning, ActionButton: Button { Content: "再試行" }, Content: Button { Content: "保管庫を切り替え…" } } &&
+                Notice.Message == $"フォルダーが見つかりません：{away}\n中のノートは失われていません。開けるまでは「オフラインメモ」に書けます。",
+                "The start says which folder is missing and offers two ways on");
+            Insert("留守のメモ\n");
+            await Until(() => Task.FromResult(dirty), "The text control tells that it changed");
+            await Save();
+            Check(current!.Path == "留守のメモ.md", $"Writing goes on while the vault is away: {current.Path}");
+            Check(prefs.Vaults[0].Root == away && prefs.Vaults[^1].Root == vault.Root,
+                $"The vault that is away is the one to open next time: {string.Join(", ", prefs.Vaults.Select(known => Path.GetFileName(known.Root)))}");
+            void Retry() => ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)
+                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+            Notice.Message = "";
+            Retry();
+            await Until(() => Task.FromResult(!navigating && Notice.IsOpen && Notice.Message.Contains(away)), "A vault that is still away is offered again");
+            Directory.CreateDirectory(away);
+            Retry();
+            await Until(() => Task.FromResult(!navigating && vault.Root == away), "The vault opens once its folder is back");
+            // The last note cannot be read, and its vault is fine.
+            await File.WriteAllBytesAsync(Path.Combine(away, "読めない.md"), [0x82, 0xa0]);
+            prefs.Select(away).Active = "読めない.md";
+            var unread = new Vault(away).FirstNote(prefs.Vaults[0]);
+            await Task.WhenAny(unread);
+            resume = new(prefs, away, unread);
+            bool Told() => vault.Root == away && current is { Version: "", Text: "" } && !Editor.IsReadOnly && Notice is { IsOpen: true, Severity: InfoBarSeverity.Warning,
+                Message: "読めない: このファイルは UTF-8 の文章ではありません。", ActionButton: null };
+            await RestoreFirst(Vault.OfflineFolder);
+            Check(Told(), "A vault whose last note cannot be read opens with a new one and the reason");
+            await Switch(fallback);
+            Check(!Notice.IsOpen, "The reason belongs to its vault");
+            prefs.Vaults.Single(known => known.Root == away).Active = "読めない.md";
+            // Nothing else in the vault can be read either, so the open one stays.
+            var (shut, kept) = (new DirectoryInfo(away), current);
+            var rights = shut.GetAccessControl();
+            var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+            rights.AddAccessRule(rule);
+            shut.SetAccessControl(rights);
+            string failure = "";
+            try { await Switch(away); }
+            catch (IOException e) { failure = e.Message; }
+            finally
+            {
+                rights.RemoveAccessRule(rule);
+                shut.SetAccessControl(rights);
+            }
+            Check(failure.StartsWith($"{away}: 読めない: ") && vault.Root == fallback && ReferenceEquals(current, kept),
+                $"A vault that does not show its notes does not open: {failure}");
+            await Switch(away);
+            await Task.Yield();
+            Check(Told(), "The reason stays when the vault is chosen from the list");
+            await Switch(fallback);
+            prefs.Vaults.RemoveAll(known => known.Root == away || known.Root == Vault.OfflineFolder);
             Notice.IsOpen = false;
             folder = Directory.CreateDirectory(Path.Combine(folder, "active")).FullName;
             var linked = prefs.Select(folder);
@@ -70,7 +131,7 @@ public sealed partial class Workspace
             var original = new Note("長文.md", longText.Replace("🌸", "🌷"), "before");
             LoadNote(original);
             LoadNote(original with { Text = longText, Version = "after" }, Here);
-            Check(!dirty && !Editor.TextDocument.CanUndo() && Source() == longText,
+            Check(!dirty && Editor.TextDocument.CanUndo() && Source() == longText,
                 "Long note update keeps RTF-like markup, supplementary Unicode, tabs and trailing newlines");
             var late = await vault.Parse(longText, current!.Path);
             var link = late.Links.Single();
@@ -83,6 +144,8 @@ public sealed partial class Workspace
             Check(Snapshot() == longText.Replace("[ ]", "[x]"), "Edit after long note load");
             Editor.TextDocument.Undo();
             Check(Snapshot() == longText && Source() == longText, "Undo invalidates delayed render and save snapshot");
+            Editor.TextDocument.Undo();
+            Check(Source() == original.Text && !Editor.TextDocument.CanUndo(), "A long note from outside is one step of Undo");
             session.Tabs.Remove(original.Path);
             LoadNote(Blank());
             var place = current!.Path;
@@ -182,7 +245,8 @@ public sealed partial class Workspace
             await Search();
             foreach (string name in new[] { "朝.md", "昼.md", "夜.md" })
             {
-                await File.WriteAllTextAsync(Path.Combine(folder, name), "# 記録");
+                // The one that is deleted is no copy of the others, or it would be looked for among them.
+                await File.WriteAllTextAsync(Path.Combine(folder, name), name == "昼.md" ? "# 昼" : "# 記録");
                 await Open(name);
             }
             await Open("朝.md");
@@ -203,18 +267,22 @@ public sealed partial class Workspace
             await CloseTab("夜明け.md");
             Check(current is { Version.Length: > 0 } && File.Exists(Path.Combine(folder, current.Path)),
                 "Closing a tab opens one whose note is still there");
+            Check(!(await vault.Call<string[]>("missingNotes")).Contains("朝.md"), "A renamed note is not missing under its old name");
+            var morning = await vault.Read("夜明け.md");
+            await vault.Run("delete", new() { ["path"] = morning.Path, ["version"] = morning.Version });
             var absent = await vault.Call<string[]>("missingNotes");
-            var previousMorning = await vault.Call<Note>("missingNote", new() { ["path"] = "朝.md" });
+            var previousMorning = await vault.Call<Note>("missingNote", new() { ["path"] = "夜明け.md" });
             var restoredMorning = await vault.Call<Note>("restoreMissing",
                 new() { ["path"] = previousMorning.Path, ["version"] = previousMorning.Version });
-            Check(absent.Contains("朝.md") && restoredMorning.Text == "# 記録" &&
-                (await vault.Read("夜明け.md")).Text == restoredMorning.Text,
-                "Restore the previous path without replacing the renamed note");
+            Check(absent.Contains("夜明け.md") && restoredMorning.Text == "# 記録" &&
+                (await vault.Read("夜明け.md")).Text == restoredMorning.Text, "Restore a deleted note under its last name");
             await Open(restoredMorning.Path);
             await vault.Run("delete", new() { ["path"] = restoredMorning.Path, ["version"] = restoredMorning.Version });
             await CheckExternal();
-            Check(current is { Version.Length: 0 } && session.Active == null &&
-                !session.Tabs.Contains(restoredMorning.Path), "A confirmed deletion closes the clean note");
+            Check(current is { Version.Length: > 0 } && current.Path != restoredMorning.Path && session.Active == current.Path &&
+                !session.Tabs.Contains(restoredMorning.Path) && Notice is { IsOpen: true, Message: "「夜明け」は削除されました。" },
+                "A confirmed deletion closes the clean note and opens the one beside it");
+            Notice.IsOpen = false;
             await Open(note.Path);
             document.Selection.SetRange(sample.Length, sample.Length);
             // The note was written here, so its steps came back with it.
@@ -273,6 +341,7 @@ public sealed partial class Workspace
             var media = await vault.Parse(embeds, current!.Path);
             SelectMode("read");
             syntax.Stop();
+            previewState = default;
             await DrawPreview(embeds, media);
             var slots = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>()
                 .SelectMany(p => p.Inlines.OfType<Microsoft.UI.Xaml.Documents.InlineUIContainer>()).ToArray();
@@ -301,8 +370,9 @@ public sealed partial class Workspace
             Check(slots.Length == 3 && slots[0].Child is Microsoft.UI.Xaml.Controls.Image &&
                 slots[1].Child is Microsoft.UI.Xaml.Controls.Image { Source: SvgImageSource } &&
                 slots[2].Child is Microsoft.UI.Xaml.Controls.TextBlock &&
-                inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Count() == 1,
-                "GIF and SVG render inline, PDF becomes an attachment link, a missing image keeps its Markdown");
+                inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Single() is { Inlines: [Microsoft.UI.Xaml.Documents.Run { Text: "報告.pdf" }] } &&
+                ((Microsoft.UI.Xaml.Controls.TextBlock)slots[2].Child).Inlines is [Microsoft.UI.Xaml.Documents.Run { Text: "ない.png" }, Microsoft.UI.Xaml.Documents.Run { Text: "  画像がありません。" }],
+                "GIF and SVG render inline, a PDF is a link with its name, and a missing image says so beside its name");
             const string page = "# 表\n\n- **一**\n  - 二\n\n| 名前 | 数 |\n|:--|--:|\n| [[次回]] | 2 |\n\n---\n\n本文[^1]\n\n[^1]: 脚注";
             previewState = default;
             await DrawPreview(page, await vault.Parse(page, current!.Path));
@@ -320,6 +390,17 @@ public sealed partial class Workspace
                 .OfType<Microsoft.UI.Xaml.Documents.Run>().ToLookup(r => r.Text.Trim(), r => r.Foreground);
             Check(tones["let"].Single() == Themed("CodeKeywordBrush") && tones["'a'"].Single() == Themed("CodeStringBrush") &&
                 tones["// 注"].Single() == Themed("CodeCommentBrush"), "The reading view colours a code block");
+            Check(PreviewAreas.Children is [Microsoft.UI.Xaml.Controls.Grid { Children.Count: 0 } ground] && ground.Background == Themed("PanelBrush") &&
+                Preview.Blocks[0] is Microsoft.UI.Xaml.Documents.Paragraph { Inlines: [Microsoft.UI.Xaml.Documents.Run { Text: "let" }, ..] }, "Code has its ground, without an empty line above it");
+            const string inside = "- a\n  ```\n  b\n  c\n  ```\n\n> ```\n> d\n> ```\n\n    e\n    f\n";
+            previewState = default;
+            await DrawPreview(inside, await vault.Parse(inside, current!.Path));
+            string Code(PreviewArea area) => string.Concat(area.First.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => r.Text)).Trim();
+            Check(previewAreas.Select(area => (area.Kind, Code(area).Replace(" ", ""), area.First == area.Last)).SequenceEqual([("block", "b\nc", true), ("block", "d", true), ("block", "e\nf", true)]),
+                "Code in a list, in a quote and behind spaces has one ground for all of its lines");
+            const string fenced = "```\na\n\nb\n```\n";
+            var fence = new Span("block", 0, fenced.Length - 1);
+            Check(Enumerable.Range(0, fenced.Length).Where(at => fenced[at] == '\n' && Fences(fenced, fence, at)).SequenceEqual([3, 8]), "The lines of its fences are left out");
             const string study = "式 $x^2$ と $\\no$\n\n> [!warning] 注意\n> 本文\n\n$$\n\\frac{1}{2}\n$$\n";
             previewState = default;
             await DrawPreview(study, await vault.Parse(study, current!.Path));
@@ -340,6 +421,10 @@ public sealed partial class Workspace
             string typing = "参照 [[次";
             var suggested = await LinkCandidates(vault, typing, LinkQueryStart(typing, typing.Length), typing.Length);
             var otherNote = await LinkCandidates(vault, "[[次回#", 2, 5);
+            string row = "| a |\n| [[夜更";
+            await vault.Save(new Note("別名.md", "---\naliases: [夜更かし]\n---\n", ""));
+            await vault.Run("index");
+            Check((await LinkCandidates(vault, row, LinkQueryStart(row, row.Length), row.Length)).Any(c => c.Insert.EndsWith("\\|夜更かし")), "A name for a link in a table does not end its cell");
             string unsaved = "# 下書きの見出し\n[[#下書";
             var ownNote = await LinkCandidates(vault, unsaved, LinkQueryStart(unsaved, unsaved.Length), unsaved.Length);
             Check(LinkQueryStart(typing, typing.Length) == 5 && LinkQueryStart("[[a]] b", 7) == -1 &&
@@ -368,6 +453,14 @@ public sealed partial class Workspace
                 Check(candidates is [{ Kind: "new", Insert: "まだ書いていない話", Label: "新しいノートへのリンク：まだ書いていない話" }],
                     "A name without a note can be linked");
                 CloseCompletions();
+                while (document.CanUndo() && Source() != beforeLink) document.Undo();
+                document.Selection.SetRange(beforeLink.Length, beforeLink.Length);
+                Insert("\n\n```\nm = [[次");
+                await Render();
+                for (int n = 0; n < 50 && parsedAt != serial; ++n) await Task.Delay(40);
+                await UpdateCompletions(Snapshot(), document.Selection.StartPosition);
+                Check(parsedAt == serial && suggests && candidates.Length == 0 && CompletionBox is not { IsOpen: true } && !EditKey(Windows.System.VirtualKey.Enter),
+                    "Brackets in code offer no names, and Enter breaks the line");
                 while (document.CanUndo() && Source() != beforeLink) document.Undo();
             }
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
@@ -411,6 +504,15 @@ public sealed partial class Workspace
             await CheckAgents();
             Check((AgentSetup.Visibility == Visibility.Visible) == (availability is { Codex: false, Claude: false, Gemini: false }) &&
                 AgentInput.Visibility != AgentSetup.Visibility, "Without any AI the panel says what it needs");
+            if (providerMissing)
+            {
+                Prompt.Text = "問い";
+                await SendPrompt();
+                Check(AgentSetup.Visibility == Visibility.Visible && ThreadScroll.Visibility == Visibility.Collapsed && Prompt.Text == "問い" && !dialogOpen,
+                    "Sending to an AI that is not there says what it needs and keeps the message");
+                Prompt.Text = "";
+                await CheckAgents();
+            }
             var delayedApproval = new TaskCompletionSource<Token>(TaskCreationOptions.RunContinuationsAsynchronously);
             CancellationToken request = default;
             var login = await WaitForLogin("QR ログイン", Label("確認中"), (dialog, cancel) =>
@@ -430,6 +532,8 @@ public sealed partial class Workspace
             await CheckEditorCommands(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
                 await RenderFixture(folder);
+            // The look at the folder that a new name asks for would come in the middle of what follows.
+            monitor.Stop();
             await vault.Save(current! with { Text = "外部" });
             await CheckExternal();
             Check(Source() == "外部", "External update");

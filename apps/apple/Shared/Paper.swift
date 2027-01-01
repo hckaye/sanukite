@@ -57,6 +57,11 @@ struct WindowState: ViewModifier {
                 if state == .key && preferences.front !== desk { preferences.front = desk }
             }
             .onChange(of: desk.ready, initial: true) { _, ready in
+                if ready, let command = preferences.waiting {
+                    preferences.waiting = nil
+                    // The window has a note of its own by now, and the command goes on from it.
+                    Task { desk.run(command, preferences) }
+                }
                 guard ready, preferences.configureOnLaunch else { return }
                 preferences.configureOnLaunch = false
                 // The panel of the vault before closes first.
@@ -86,8 +91,9 @@ struct BarButton: View {
 
 struct BarIcon: View {
     let image: String
+    @Environment(\.barHeight) private var height
     var body: some View {
-        Image(systemName: image).frame(minWidth: Look.bar, minHeight: Look.bar).contentShape(Rectangle())
+        Image(systemName: image).frame(minWidth: Look.bar, minHeight: height).contentShape(Rectangle())
     }
 }
 
@@ -95,17 +101,20 @@ struct BarIcon: View {
 struct PaperHeader: View {
     @ObservedObject var desk: Desk
     let compact: Bool
+    /// The window is low and the keyboard is open, so the header has one line.
+    var low = false
     @EnvironmentObject private var preferences: EditorPreferences
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.barHeight) private var height
 
     var body: some View {
         Group {
-            if compact && textSize.isAccessibilitySize {
+            if compact && !low && textSize.isAccessibilitySize {
                 // Large letters need the whole width.
                 VStack(alignment: .leading, spacing: 2) {
                     title
                     connection
-                    HStack(spacing: 8) { vaults; Spacer(minLength: 0); changes; commands }
+                    HStack(spacing: 8) { vaults; Spacer(minLength: 0); changes; views; commands }
                 }
             } else {
                 HStack(spacing: 8) {
@@ -115,15 +124,21 @@ struct PaperHeader: View {
                     if !compact { tools }
                     connection
                     changes
+                    views
                     commands
                 }
             }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, compact ? 8 : 16)
-        .padding(.vertical, 4)
+        .padding(.vertical, low ? 0 : 4)
     }
 
+    /// Goes to the reading view, and back to the view that the note was written in.
+    private var views: some View {
+        BarButton(desk.mode == .read ? "pencil" : "book", desk.otherMode.title) { desk.toggleReading() }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
     private var vaults: some View {
         BarButton("square.stack.3d.up", tr("Vaults")) { desk.present(.vault) }
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -134,7 +149,8 @@ struct PaperHeader: View {
     }
     private var connection: some View {
         Button { desk.present(.sync) } label: {
-            Text(tr(desk.connection)).font(.footnote).frame(minHeight: Look.bar).contentShape(Rectangle())
+            Text(tr(desk.connection)).font(.footnote).lineLimit(compact && !textSize.isAccessibilitySize ? 1 : nil)
+                .frame(minHeight: height).contentShape(Rectangle())
         }
     }
     @ViewBuilder private var changes: some View {
@@ -142,7 +158,7 @@ struct PaperHeader: View {
             Button { desk.present(.changes) } label: {
                 Label(desk.waiting.formatted(), systemImage: "checklist").labelStyle(.titleAndIcon)
                     .font(.footnote.weight(.semibold)).foregroundStyle(.jade)
-                    .frame(minWidth: Look.bar, minHeight: Look.bar).contentShape(Rectangle())
+                    .frame(minWidth: Look.bar, minHeight: height).contentShape(Rectangle())
             }
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .accessibilityLabel(tr("Suggested changes: {0}", desk.waiting)).help(tr("Suggested changes: {0}", desk.waiting))
@@ -155,7 +171,7 @@ struct PaperHeader: View {
             let named = !desk.note.version.isEmpty
             let entry = VaultEntry(path: desk.note.path, kind: .note)
             let name = Text(verbatim: desk.note.path.isEmpty ? "Sanukite" : named ? entry.title : tr("New Note"))
-                .font(.headline).lineLimit(large ? 3 : 1).truncationMode(.middle)
+                .font(.headline).lineLimit(large && !low ? 3 : 1).truncationMode(.middle)
             if named {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Button { desk.fileAction = .rename(entry) } label: { name.contentShape(Rectangle().inset(by: -8)) }
@@ -165,7 +181,7 @@ struct PaperHeader: View {
                     }
                 }
             } else { name }
-            state(large)
+            if !low { state(large) }
         }
         .sheet(item: $desk.fileAction, onDismiss: { desk.returnFocus() }) { FileActionEditor(desk: desk, action: $0) }
     }
@@ -274,7 +290,7 @@ struct PaperBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            BarButton("chevron.left", tr("Back")) { desk.back() }
+            BarButton("chevron.left", tr("Back")) { desk.back() }.disabled(desk.stack.isEmpty)
             if !compact || !desk.ahead.isEmpty {
                 BarButton("chevron.right", tr("Forward")) { desk.forward() }.disabled(desk.ahead.isEmpty)
             }

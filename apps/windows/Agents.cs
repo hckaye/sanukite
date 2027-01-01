@@ -94,15 +94,13 @@ public sealed partial class Workspace
     private async Task SendPrompt()
     {
         var prompt = Prompt.Text.Trim();
-        if (prompt == "" || sending || activeTask != null || composing || !SendButton.IsEnabled) return;
-        if (UsesApi && (prefs.ApiEndpoint.Length == 0 || SelectedModel.Length == 0))
+        if (sending || activeTask != null || composing || !SendButton.IsEnabled) return;
+        if (providerMissing) { ShowSetup(); return; }
+        if (prompt == "") return;
+        if (UsesApi && SelectedModel.Length == 0)
         {
-            if (prefs.ApiEndpoint.Length == 0) await ConfigureEndpoint();
-            if (SelectedModel == "" && prefs.ApiEndpoint != "")
-            {
-                Activity.Text = Tr("Enter a model ID.");
-                AgentModel.Focus(FocusState.Programmatic);
-            }
+            Activity.Text = Tr("Enter a model ID.");
+            AgentModel.Focus(FocusState.Programmatic);
             return;
         }
         string name = AgentProvider.SelectedItem.ToString()!;
@@ -147,6 +145,7 @@ public sealed partial class Workspace
             if (model != "") name += " · " + model;
             if (effort != "") name += " · " + EffortLabel(effort);
             Messages.Children.Add(Column(new TextBlock { Text = name, Opacity = .7, TextWrapping = TextWrapping.Wrap }, answer));
+            ShowLastWords();
             SendButton.Content = Tr("Stop");
             Activity.Text = Tr("Running");
             Schedule(agentTimer, 280);
@@ -160,6 +159,11 @@ public sealed partial class Workspace
             if (activeTask == null) { EnableChoices(true); Activity.Text = Tr("Could not start"); }
         }
     }
+    private void ShowLastWords()
+    {
+        ThreadScroll.UpdateLayout();
+        ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true);
+    }
     private async Task ReadAgent()
     {
         if (activeTask is not string id || reading) return;
@@ -170,8 +174,10 @@ public sealed partial class Workspace
             if (activeTask != id) return;
             if (answer != null && answer.Text != result.Text && result.Text != "")
             {
+                // Whoever scrolled up to read stays there.
+                bool follows = ThreadScroll.VerticalOffset >= ThreadScroll.ScrollableHeight - 24;
                 answer.Text = result.Text;
-                ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true);
+                if (follows) ShowLastWords();
             }
             if (!result.Closed) return;
             if (result.Success && !string.IsNullOrWhiteSpace(result.Session)) conversation = result.Session;

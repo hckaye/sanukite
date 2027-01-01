@@ -17,6 +17,36 @@ pub struct Document {
     pub tables: Vec<Table>,
     /// Formulas outside of tables, in document order.
     pub math: Vec<Formula>,
+    /// What a reading view leaves out for `%%comments%%`, in document order.
+    pub comments: Vec<Range<usize>>,
+    /// The bodies of the callouts that can be folded, in document order.
+    pub folds: Vec<Fold>,
+    /// Pictures, files and notes that stand in the text, in document order.
+    pub embeds: Vec<Embed>,
+    /// Names of characters, such as `&amp;`, outside of code and tables, in document order.
+    pub entities: Vec<Entity>,
+}
+#[derive(Serialize)]
+pub struct Entity {
+    pub start: usize,
+    pub end: usize,
+    /// The characters that a reading view shows instead.
+    pub text: String,
+}
+#[derive(Serialize)]
+pub struct Embed {
+    pub start: usize,
+    pub end: usize,
+    /// What to show where the thing itself cannot be shown: its description or the name of its file.
+    pub name: Range<usize>,
+}
+/// Whole lines, from the one after the title on.
+#[derive(Serialize)]
+pub struct Fold {
+    pub start: usize,
+    pub end: usize,
+    /// Whether it is folded until someone opens it.
+    pub closed: bool,
 }
 #[derive(Serialize)]
 pub struct Formula {
@@ -60,7 +90,7 @@ pub struct Cell {
 #[derive(Serialize, Clone, Default)]
 pub struct Piece {
     pub text: String,
-    /// `strong`, `italic`, `code`, `strike` or `mark`.
+    /// `strong`, `italic`, `code`, `strike`, `mark` or `underline`.
     pub look: Vec<&'static str>,
     /// The note or the file that the piece leads to.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +136,8 @@ pub fn target_key(value: &str) -> String {
 }
 
 mod code;
+mod comments;
+pub(crate) mod emphasis;
 mod layout;
 pub mod metadata;
 mod references;
@@ -234,7 +266,9 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
     let mut options = options();
     // The index keeps every link and tag. Only a reading view turns a formula into a picture.
     options.set(Options::ENABLE_MATH, layout.is_some());
-    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+    let read = emphasis::readable(text);
+    for event in Parser::new_ext(&read, options).into_offset_iter() {
+        let (event, range) = emphasis::original(text, &read, event);
         if let Some(layout) = &mut layout {
             layout.event(&event, &range);
         }
@@ -261,8 +295,11 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
         let end = range.end;
         let raw = &text[range];
         let kind = match event {
-            Event::Start(Tag::MetadataBlock(_) | Tag::CodeBlock(_)) => {
+            Event::Start(ref block @ (Tag::MetadataBlock(_) | Tag::CodeBlock(_))) => {
                 literal = true;
+                if matches!(block, Tag::MetadataBlock(_)) {
+                    property_links(raw, start, &mut doc);
+                }
                 "code"
             }
             Event::End(TagEnd::CodeBlock | TagEnd::MetadataBlock(_)) => {
@@ -300,6 +337,14 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
                 // In a table the bar before the other name of a note is written as "\\|".
                 let escaped = wiki && dest_url.ends_with('\\') && raw.contains("\\|");
                 let url = &dest_url[..dest_url.len() - usize::from(escaped)];
+                if raw.starts_with('!') && layout.is_some() {
+                    let name = embed_name(raw);
+                    doc.embeds.push(Embed {
+                        start,
+                        end,
+                        name: start + name.start..start + name.end,
+                    });
+                }
                 linked = end;
                 if !wiki && let Some(address) = web_address(url) {
                     doc.web.push(Web {
@@ -379,11 +424,7 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
                 // the opening hash in prose, then read the whole tag from the source.
                 for (offset, _) in raw.match_indices('#') {
                     let at = start + offset;
-                    if text[..at]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| !c.is_whitespace() && !"(（「『【、，>*~".contains(c))
-                    {
+                    if !begins_tag(&text[..at]) {
                         continue;
                     }
                     let Some(tag) = tag_prefix(&text[at + 1..]) else {
@@ -409,6 +450,108 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
         layout.finish(&mut doc);
     }
     doc
+}
+
+/// Links to notes and addresses in the properties, as `up: "[[Plan]]"`.
+fn property_links(raw: &str, start: usize, doc: &mut Document) {
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\[\[([^\[\]\r\n|]+)(?:\|[^\[\]\r\n]*)?\]\]|https?://[^\s"',\]]+"#).unwrap()
+    });
+    for found in LINK.captures_iter(raw) {
+        let Some(whole) = found.get(0) else { continue };
+        let line = raw[..whole.start()].rfind('\n').map_or(0, |n| n + 1);
+        if raw[line..].trim_start().starts_with('#') {
+            continue;
+        }
+        let (from, to) = (start + whole.start(), start + whole.end());
+        doc.spans.push(Span {
+            kind: "link".to_owned(),
+            start: from,
+            end: to,
+        });
+        let Some(target) = found.get(1) else {
+            if let Some(address) = web_address(whole.as_str()) {
+                doc.web.push(Web {
+                    address,
+                    start: from,
+                    end: to,
+                });
+            }
+            continue;
+        };
+        let name = target.as_str().find('#').unwrap_or(target.len());
+        doc.links.push(Link {
+            target: target.as_str().trim().to_owned(),
+            start: from,
+            end: to,
+            destination: (name > 0)
+                .then_some(start + target.start()..start + target.start() + name),
+            wiki: true,
+        });
+    }
+}
+
+/// Whether a hash behind this text can begin a tag.
+pub(crate) fn begins_tag(before: &str) -> bool {
+    before
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || "(（「『【、，>*~".contains(c))
+}
+
+fn picture_size(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.bytes().all(|b| b.is_ascii_digit() || b == b'x')
+}
+
+/// What stands for a picture, a file or a note that cannot be shown.
+fn embed_name(raw: &str) -> Range<usize> {
+    // The size of a picture is no name of it.
+    let size = picture_size;
+    let file = |from: usize, to: usize| {
+        let path = &raw[from..to];
+        let path = path[..path
+            .find(['#', '?'])
+            .filter(|at| *at > 0)
+            .unwrap_or(path.len())]
+            .trim_end_matches(['/', '\\']);
+        let name = path.rfind('/').map_or(0, |at| at + 1);
+        from + name..from + path.len()
+    };
+    let text = |from: usize, to: usize| {
+        let mut to = to;
+        while let Some(bar) = raw[from..to].rfind('|') {
+            if !size(raw[from + bar + 1..to].trim()) {
+                break;
+            }
+            to = from + bar;
+        }
+        (!raw[from..to].trim().is_empty()).then_some(from..to)
+    };
+    let found = if let Some(inner) = raw.strip_prefix("![[").and_then(|s| s.strip_suffix("]]")) {
+        let end = 3 + inner.len();
+        match inner.find('|') {
+            Some(bar) => text(3 + bar + 1, end)
+                .filter(|name| !size(raw[name.clone()].trim()))
+                .unwrap_or_else(|| file(3, 3 + bar)),
+            None => file(3, end),
+        }
+    } else if let Some(at) = raw.rfind("](") {
+        text(2, at)
+            .filter(|name| !size(raw[name.clone()].trim()))
+            .unwrap_or_else(|| {
+                let rest = &raw[at + 2..];
+                let end = rest.find([' ', ')']).unwrap_or(rest.len());
+                file(at + 2, at + 2 + end)
+            })
+    } else {
+        0..raw.len()
+    };
+    if raw.get(found.clone()).is_some_and(|name| !name.is_empty()) {
+        found
+    } else {
+        0..raw.len()
+    }
 }
 
 /// What the browser or the mail program may get. No other scheme leaves the note.

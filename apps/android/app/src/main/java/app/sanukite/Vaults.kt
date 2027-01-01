@@ -58,10 +58,12 @@ internal fun EmptyVault(d: Desk, modifier: Modifier = Modifier) {
 internal fun Vault(d: Desk, store: PlayStore) {
     val openFolder = folderOpener(d)
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) d.copyIn(it) }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) d.export(it) }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        if (it != null) { d.closePanel(); d.export(it) }
+    }
     var creating by remember { mutableStateOf(false) }
     var removed by remember { mutableStateOf(false) }
-    Header(tr("Vaults"))
+    PanelTitle(tr("Vaults"), d::closePanel)
     d.vaults.forEach { VaultRow(d, it) }
     if (d.vaults.any { !d.opensFolder(it) })
         Hint(tr("Vaults in this app are deleted together with it. Export a vault to keep a copy."))
@@ -71,7 +73,7 @@ internal fun Vault(d: Desk, store: PlayStore) {
     if (creating) NewVault(d) { creating = false }
     Item(tr("Import a copy")) { choose.launch(null) }
     if (d.hasTree) Item(tr("Import last folder again")) { d.copyIn() }
-    Item(tr("Export vault…")) { export.launch(null) }
+    if (d.exported == null) Item(tr("Export vault…")) { export.launch(null) }
     if (d.hiddenVaults.isNotEmpty()) Item(tr("Vaults removed from the list ({0})", d.hiddenVaults.size)) { removed = !removed }
     if (removed) d.hiddenVaults.sorted().forEach { name ->
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {

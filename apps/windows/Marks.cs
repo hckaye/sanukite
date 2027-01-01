@@ -27,6 +27,11 @@ public sealed partial class Workspace
     // The text of a link begins one step inside it.
     private static TextElement Inner(Inline item) => item is Hyperlink { Inlines: [var words, ..] } ? words : item;
 
+    // The rows that these pieces take. A picture among them has no letters, so its own ends count.
+    private static List<Rect> RowsOf(Inline first, Inline last) => RowsOf(
+        first is InlineUIContainer ? first.ElementStart : Inner(first).ContentStart,
+        last is InlineUIContainer ? last.ElementEnd : Inner(last).ContentEnd);
+
     // The rows of the page that the text between two places takes.
     private static List<Rect> RowsOf(TextPointer from, TextPointer to)
     {
@@ -51,19 +56,20 @@ public sealed partial class Workspace
     }
 
     // An area that lies behind a text and has the grounds of its marked words, once the layout has
-    // given them their places.
-    private Canvas MarkArea(FrameworkElement words, List<(Inline First, Inline Last)> marks)
+    // given them their places. Draw puts them where the words are now.
+    private (Canvas Area, Action Draw) MarkArea(FrameworkElement words, List<(Inline First, Inline Last)> marks)
     {
         var area = new Canvas { IsHitTestVisible = false };
-        words.SizeChanged += (_, _) =>
+        void Draw()
         {
             area.Children.Clear();
             if (words.XamlRoot == null || words.ActualWidth <= 0) return;
             var way = words.TransformToVisual(area);
             foreach (var (first, last) in marks)
-                foreach (var row in RowsOf(Inner(first).ContentStart, Inner(last).ContentEnd))
+                foreach (var row in RowsOf(first, last))
                     area.Children.Add(MarkGround(way.TransformBounds(row)));
-        };
-        return area;
+        }
+        words.SizeChanged += (_, _) => Draw();
+        return (area, Draw);
     }
 }

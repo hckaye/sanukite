@@ -23,6 +23,8 @@ struct NoteEmbed: Decodable, Equatable {
     }
     /// What else the page draws in it comes later than the text.
     var waits: Bool { !looks.math.isEmpty || looks.hasPictures }
+    /// The core answers for so many at a time.
+    static let most = 8
     /// The notes for some targets, with their looks. Without them a text stays as it is written.
     static func read(_ targets: [String], path: String, core: Core) throws -> [NoteEmbed] {
         try core.decoded([NoteEmbed].self, "noteEmbeds", ["path": path, "targets": targets]).map { found in
@@ -79,8 +81,7 @@ struct NoteEmbed: Decodable, Equatable {
         await Task.yield()
         var news = false
         while !Task.isCancelled, !wishes.isEmpty {
-            // The core answers for eight at a time.
-            let part = Array(wishes.prefix(8))
+            let part = Array(wishes.prefix(NoteEmbed.most))
             wishes.removeFirst(part.count)
             let answer = await Task.detached(priority: .userInitiated) { () -> [NoteEmbed] in
                 (try? NoteEmbed.read(part, path: path, core: core)) ?? []
@@ -101,14 +102,16 @@ struct NoteEmbed: Decodable, Equatable {
 }
 
 extension Markdown {
+    /// The first notes of the page. Pictures look the same in the source, and have a count of their own.
     func embedLinks(in source: NSString) -> [NoteLink] {
         var result: [NoteLink] = []
         for link in links {
             guard link.start >= 0, link.end <= source.length, link.end - link.start > 5,
                   source.substring(with: NSRange(location: link.start, length: 3)) == "![[",
-                  source.substring(with: NSRange(location: link.end - 2, length: 2)) == "]]" else { continue }
+                  source.substring(with: NSRange(location: link.end - 2, length: 2)) == "]]",
+                  !Self.isPicture(link.target) else { continue }
             result.append(link)
-            if result.count == 8 { break }
+            if result.count == Self.mostPictures { break }
         }
         return result
     }
@@ -156,6 +159,10 @@ struct EmbeddedReading {
         display.headings = parsed.headings.map { Heading(title: $0.title, plain: $0.plain, start: shifted($0.start)) }
         display.tables = parsed.tables.compactMap { $0.moved(shifted) }
         display.math = parsed.math.compactMap { $0.moved(shifted) }
+        display.names = parsed.names.map { $0.moved(shifted) }
+        display.entities = parsed.entities.map { $0.moved(shifted) }
+        display.callouts = parsed.callouts.map { $0.moved(shifted) }
+        display.long = parsed.long.map { NSRange(location: shifted($0.location), length: $0.length) }
         // The looks of the other notes. A note inside one of them stays a link, and the outline is that of the open one.
         for (note, place) in notes {
             func moved(_ index: Int) -> Int { index + place }
@@ -164,11 +171,28 @@ struct EmbeddedReading {
             display.web += note.looks.web.map { WebLink(address: $0.address, start: moved($0.start), end: moved($0.end)) }
             display.tables += note.looks.tables.compactMap { $0.moved(moved) }
             display.math += note.looks.math.compactMap { $0.moved(moved) }
+            display.names += note.looks.names.map { $0.moved(moved) }
+            display.entities += note.looks.entities.map { $0.moved(moved) }
+            display.long += note.looks.long.map { NSRange(location: moved($0.location), length: $0.length) }
         }
         display.links.sort { $0.start < $1.start }
+        display.names.sort { $0.start < $1.start }
+        display.entities.sort { $0.start < $1.start }
         display.missing = parsed.missing
         display.buildPaintIndex(length: source.length + extra)
         markdown = display
+    }
+
+    private init(text: String, markdown: Markdown, blocks: [Block]) {
+        self.text = text
+        self.markdown = markdown
+        self.blocks = blocks
+    }
+    /// The same page where a part of the source got another text of the same length, or nil where the length differs.
+    func replacing(_ range: NSRange, with value: String) -> EmbeddedReading? {
+        let place = displayRange(range), whole = text as NSString
+        guard place.length == value.utf16.count, NSMaxRange(place) <= whole.length else { return nil }
+        return EmbeddedReading(text: whole.replacingCharacters(in: place, with: value), markdown: markdown, blocks: blocks)
     }
 
     private static func displayOffset(_ index: Int, blocks: [Block]) -> Int {
@@ -212,22 +236,32 @@ extension Desk {
                             indexing: indexing, language: AppLanguage.current)
     }
 
+    /// The first notes come to an empty page at once, and the others in one step after them, so that a page with many
+    /// opens as fast as one with few. A page that has notes waits for all of them, so none of them comes and goes.
     func loadEmbeds() async {
         guard !Task.isCancelled else { return }
         guard let request = embedRequest else {
-            if reading != nil { reading = nil }
+            if reading != nil && !keepsReading { reading = nil }
             return
         }
-        if request.indexing && reading != nil { return }
+        if request.indexing && reading != nil && pageIsCurrent { return }
         let current = core, path = note.path, parsed = structure, body = source
-        let result = await Task.detached(priority: .userInitiated) { () -> EmbeddedReading? in
-            let text = body as NSString
-            let links = parsed.embedLinks(in: text)
-            guard !links.isEmpty,
-                  let previews = try? NoteEmbed.read(links.map(\.target), path: path, core: current), !previews.isEmpty else { return nil }
-            return EmbeddedReading(source: text, parsed: parsed, links: links, previews: previews)
-        }.value
-        guard !Task.isCancelled, request == embedRequest else { return }
-        reading = result
+        let links = await Task.detached(priority: .userInitiated) { parsed.embedLinks(in: body as NSString) }.value
+        var seen: Set<String> = [], previews: [NoteEmbed] = []
+        var targets = links.map(\.target).filter { seen.insert($0).inserted }
+        repeat {
+            let part = Array(targets.prefix(NoteEmbed.most)), before = previews
+            targets.removeFirst(part.count)
+            let last = targets.isEmpty, draws = last || reading == nil
+            let (found, page) = await Task.detached(priority: .userInitiated) { () -> ([NoteEmbed], EmbeddedReading?) in
+                var all = before
+                if !part.isEmpty, let more = try? NoteEmbed.read(part, path: path, core: current) { all += more }
+                guard draws, !all.isEmpty else { return (all, nil) }
+                return (all, EmbeddedReading(source: body as NSString, parsed: parsed, links: links, previews: all))
+            }.value
+            guard !Task.isCancelled, request == embedRequest else { return }
+            previews = found
+            if let page { keepReading(page) } else if last { reading = nil }
+        } while !targets.isEmpty
     }
 }

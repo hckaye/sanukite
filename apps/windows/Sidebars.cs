@@ -78,13 +78,18 @@ public sealed partial class Workspace
     private int asked;
     private void ConfigureFocus() => Shell.GotFocus += (_, e) =>
     {
-        if (e.OriginalSource is Control control &&
-            control is not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase { FocusState: FocusState.Pointer }) lastFocus = control;
+        if (e.OriginalSource is Control control && Keeps(control)) lastFocus = control;
     };
+    private bool Keeps(Control control) => control != EarlyKeys && control != KeyRest &&
+        control is not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase { FocusState: FocusState.Pointer };
+    // The event about the keyboard comes a little after it moved, so the window is asked first.
+    private Control? HoldsKeys() =>
+        FocusManager.GetFocusedElement(XamlRoot) is Control control && Keeps(control) && HasFocus(Shell) ? control : lastFocus;
     // After a dialog or a panel, back to where the keyboard was before.
     private void ReturnFocus()
     {
         if (closed || dialogOpen) return;
+        if (resting) { KeyRest.Focus(FocusState.Programmatic); return; }
         if (lastFocus is not { IsLoaded: true } control || !control.Focus(FocusState.Programmatic)) FocusEditor();
     }
     // The keyboard is nowhere when the control that had it is gone. An open menu may have it.

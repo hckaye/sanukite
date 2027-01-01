@@ -50,6 +50,36 @@ public sealed partial class Workspace
         return (Grid)settingsWindow!.Content;
     }
 
+    // A folder that is not there holds back no other value of the settings, and its field says so.
+    private async Task CheckOptions(Action<bool, string> check)
+    {
+        var before = await vault.Call<NoteOptions>("noteOptions");
+        var edits = new OptionEdits(before) { Wanted = new("ない場所", "", "", "YYYYMMDD") };
+        check(await KeepOptions(vault, edits) && edits.Refused is { Count: 1 } && edits.Refused["Daily notes folder"] == "フォルダーが見つかりません。" &&
+            await vault.Call<NoteOptions>("noteOptions") is { DailyFolder: var kept, DateFormat: "YYYYMMDD" } && kept == before.DailyFolder,
+            "A wrong folder is refused by name, and the other values are kept");
+        check(await KeepOptions(vault, edits) && edits.Refused.Count == 1, "A refused value is sent again");
+        string folder = Directory.CreateDirectory(Path.Combine(vault.Root, "消える場所")).FullName;
+        edits.Wanted = edits.Wanted with { DailyFolder = "消える場所" };
+        check(await KeepOptions(vault, edits) && edits.Refused.Count == 0 && edits.Kept == edits.Wanted, "The right folder is taken");
+        Directory.Delete(folder);
+
+        var opening = ShowSettings("Daily notes and templates");
+        var page = await SettingsPage();
+        T Named<T>(string name) where T : DependencyObject =>
+            Inside(page).OfType<T>().First(node => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(node) == name);
+        var field = Named<AutoSuggestBox>(Tr("Daily notes folder"));
+        Named<ComboBox>(Tr("Date format")).SelectedIndex = 0;
+        await Until(() => Task.FromResult(!savingSettings && field.Description is "フォルダーが見つかりません。"), "The field of the folder that is gone says so");
+        ((IInvokeProvider)new ButtonAutomationPeer(Named<Button>(Tr("Reset {0}", Tr("Daily notes folder"))))).Invoke();
+        await Until(async () => !savingSettings && field.Description == null &&
+            await vault.Call<NoteOptions>("noteOptions") is { DailyFolder: "", DateFormat: "YYYY-MM-DD" }, "Another folder lets the values through");
+        settingsWindow!.Close();
+        await opening;
+        edits = new(await vault.Call<NoteOptions>("noteOptions")) { Wanted = before };
+        check(await KeepOptions(vault, edits) && edits.Kept == before, "The settings of the daily notes are as before");
+    }
+
     private async Task CheckAiPanel(Func<string, Task<ContentDialog>> opened, Func<DependencyObject, IEnumerable<DependencyObject>> inside, Action<bool, string> check)
     {
         static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
@@ -281,6 +311,14 @@ public sealed partial class Workspace
         ConfigureShortcuts();
         check(new KeyChord((VirtualKey)191, VirtualKeyModifiers.Control) is { } slash && slash.CanAssign() && slash.Display() == "Ctrl+/" &&
             shortcuts[slash].Id == "Keyboard shortcuts", "Ctrl+/ shows the shortcuts");
+        check(new[] { VirtualKey.B, VirtualKey.E, VirtualKey.J, VirtualKey.L, VirtualKey.R, VirtualKey.Number1, VirtualKey.Number5, (VirtualKey)187 }
+            .All(key => StylesText(new(key, VirtualKeyModifiers.Control)) && !StylesText(new(key, VirtualKeyModifiers.None))) &&
+            StylesText(new(VirtualKey.L, CtrlShift)) && !StylesText(new(VirtualKey.C, VirtualKeyModifiers.Control)) && !StylesText(new(VirtualKey.V, CtrlShift)),
+            "The keys for rich text never reach the text control");
+        check(KeyChord.Sign('@', '`') == "@" && KeyChord.Sign(':', ';') == ":" && KeyChord.Sign('-', '-') == "−" && KeyChord.Sign(0x80000060, '/') == "`" && KeyChord.Sign(0, ';') == ";",
+            "A key is called by what it writes on the keyboard");
+        check(Commands().Where(c => c.Key != VirtualKey.None).All(c => Get(c.Caption).EndsWith("  " + prefs.KeyBindings.GetValueOrDefault(c.Id, c.Default).Display())),
+            "The label of every command names the key that works");
         check(shortcuts[alternate].Id == graph.Id && !shortcuts.ContainsKey(graph.Default) &&
             Tr("Graph    Ctrl+G").EndsWith("Ctrl+Shift+G"), "Rebinding updates the shortcut and the visible menu hint");
         keyEditor.Reset(graph, shortcutButton);
@@ -379,6 +417,7 @@ public sealed partial class Workspace
         prefs.DefaultView = "live";
         await CheckPreferences(true);
         await CheckPreferences(false);
+        await CheckOptions(check);
         prefs.AutoSaveDelay = wait;
         SelectMode(mode);
         check(double.IsPositiveInfinity(Editor.MaxWidth), "Reset restores full editor width");
@@ -521,11 +560,26 @@ public sealed partial class Workspace
         await CheckLooks(check);
         await CheckOutline(check);
         await CheckSteps(check);
+        await CheckFolds(check);
+        await CheckChanges(check);
         await CheckNaming(check);
         await CheckUndo(check);
         await CheckPast(check);
         await CheckVersions(check);
         await CheckAttachments(folder, check);
+        await CheckMeanwhile(folder, check);
+        await CheckTags(check);
+        await CheckRows(check);
+        await CheckLongLines(check);
+        await CheckPictures(check);
+        await CheckLongPage(check);
+        await CheckUnnamed(check);
+        await CheckVanished(check);
+        await CheckUnreadable(check);
+        CheckSyncNotices(check);
+        CheckMerges(check);
+        await CheckSyncTimes(check);
+        await CheckListed(check);
         await CheckSorting(check);
         await Open(note.Path);
         var doc = Editor.TextDocument;
@@ -535,7 +589,7 @@ public sealed partial class Workspace
             "Bold wraps the selection as Markdown");
         Format("bold");
         check(Snapshot() == note.Text, "A second bold command removes the markers");
-        CheckFormatting(note.Text, check);
+        await CheckFormatting(note.Text, check);
         var (words, characters) = CountText("one, two\nthree 😀");
         check((words, characters) == (3, 15), $"The status bar counts words and characters: {words}, {characters}");
         ShowFind(true);
@@ -579,17 +633,24 @@ public sealed partial class Workspace
         await DailyNote();
         check(current.Path == today && Source() == "今日の予定", "Opening today's note twice keeps the first entry");
         await CheckOrganization(check);
+        await CheckPages(folder, check);
     }
 
     private async Task CheckVaults(string folder, Action<bool, string> check)
     {
         static string Name(DependencyObject item) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(item);
+        prefs.Vaults.Add(new() { Root = Path.Combine(folder, "留守") });
         var list = ShowVaults();
         await Until(() => Task.FromResult(list.IsOpen), "The list of vaults opens");
         var lines = ((StackPanel)list.Content).Children;
         var names = lines.OfType<Grid>().SelectMany(line => line.Children).Select(Name).ToArray();
         check(names[0] == "作業、開いています" && names.Contains("active") && names.Contains("active を一覧から外す"),
             "The list shows the vaults by name and marks the open one");
+        var absent = (Button)lines.OfType<Grid>().Single(line => Name(line.Children[0]).StartsWith("留守")).Children[0];
+        await Until(() => Task.FromResult(Name(absent).Contains("見つかりません：")), "The list tells which vault is not there");
+        check(absent.IsEnabled && lines.OfType<Grid>().All(line => ((Button)line.Children[0]).IsEnabled),
+            "A vault that is not there can be tried again, and the keyboard never begins at a button that removes one");
+        prefs.Vaults.RemoveAll(v => v.Root == Path.Combine(folder, "留守"));
         int count = lines.Count;
         var remove = lines.OfType<Grid>().SelectMany(line => line.Children).OfType<Button>().Single(b => Name(b) == "active を一覧から外す");
         ((IInvokeProvider)new ButtonAutomationPeer(remove)).Invoke();
@@ -645,6 +706,13 @@ public sealed partial class Workspace
         await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo brings a note back to its folder");
 
         var linking = await vault.Save(new("取り消しへ.md", "[[取り消し]]", ""));
+        async Task<int> Waiting() => (await vault.Call<Proposal[]>("proposals")).Count(item => item.Path == linking.Path);
+        var renaming = Navigate(() => RenameNote(current!, "別の名前.md"));
+        (await Opened("変更を確認")).Hide();
+        await renaming;
+        check(await Waiting() == 1 && Notice.Message == "名前を「別の名前」に変えました。", "A new name suggests new links, which can wait");
+        Undo();
+        await Until(async () => !navigating && current?.Path == note.Path && await Waiting() == 0, "Undo takes the suggested links back too");
         var deleting = FromTree(() => DeleteEntry(new Row(note.Path, "")));
         var dialog = await Opened("ノートを削除");
         check(dialog.DefaultButton == ContentDialogButton.Primary && Inside(dialog).OfType<TextBlock>().Any(line =>
@@ -771,9 +839,12 @@ public sealed partial class Workspace
         var back = Inside(dialog).OfType<Button>().Single(button => button.Content as string == "この版に戻す");
         await Until(() => Task.FromResult(back.IsEnabled), "The first version is compared");
         CheckNames("下書きと履歴", dialog, check, "下書きと履歴", "表示", "この版に戻す", "別のノートに保存");
-        var lines = Inside(dialog).OfType<TextBlock>().Select(line => line.Text).ToArray();
-        check(lines.Contains("− 書き直した文章") && lines.Any(line => line.StartsWith("+ 最初に書いた文章。")),
-            "The differences to an earlier version have marks beside their colours");
+        bool Compared()
+        {
+            var lines = Inside(dialog).OfType<TextBlock>().Select(line => line.Text).ToArray();
+            return lines.Contains("− 書き直した文章") && lines.Any(line => line.StartsWith("+ 最初に書いた文章。"));
+        }
+        await Until(() => Task.FromResult(Compared()), "The differences to an earlier version have marks beside their colours");
         ((IInvokeProvider)new ButtonAutomationPeer(back)).Invoke();
         await browsing;
         check(Source() == old && (await vault.Read(note.Path)).Text == old && Notice.Message == "以前の版に戻しました。", "Return to an earlier version in place");
@@ -791,6 +862,61 @@ public sealed partial class Workspace
         review.Hide();
         await choosing;
         await vault.Run("reject", new() { ["id"] = item.Id });
+        await CheckDeciding(check);
+    }
+
+    // Suggestions are decided one after another, and one of a note that is gone says so.
+    private async Task CheckDeciding(Action<bool, string> check)
+    {
+        async Task<Proposal> Suggest(string path)
+        {
+            var saved = await vault.Save(new(path, "・ 観察", ""));
+            return await vault.Call<Proposal>("command", new() { ["path"] = path, ["version"] = saved.Version, ["start"] = 0,
+                ["end"] = TextMap.ByteAt(saved.Text, saved.Text.Length), ["command"] = "markdownList" });
+        }
+        Proposal[] items = [await Suggest("提案 1.md"), await Suggest("提案 2.md"), await Suggest("提案 3.md")];
+        check(NextOf(items, [items[0]])?.Id == items[1].Id && NextOf(items, [items[2]])?.Id == items[1].Id && NextOf(items, items) == null &&
+            Others(items, [items[1]]).Length == 2, "After a suggestion comes the next one that is left");
+        var deciding = Navigate(() => Review(items));
+        var first = await Opened("変更を確認");
+        CheckBox Box(ContentDialog dialog, string name) =>
+            Inside(dialog).OfType<CheckBox>().Single(box => box.Content as string == name || box.Content is TextBlock { Text: var text } && text == name);
+        await Until(() => Task.FromResult(Inside(first).OfType<CheckBox>().Count() == 4), "Every suggestion has its box");
+        Box(first, "提案 2").IsChecked = true;
+        check(Box(first, "この提案元をすべて選択").IsChecked == null && first.IsPrimaryButtonEnabled, "Some of them are chosen");
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(first).OfType<Button>().Single(button => button.Content as string == first.PrimaryButtonText))).Invoke();
+        await Until(() => Task.FromResult(openDialog is { } shown && shown != first && Inside(shown).OfType<CheckBox>().Count() == 3), "The others are shown after one is approved");
+        var second = openDialog!;
+        check(Box(second, "この提案元をすべて選択").IsChecked == false && !second.IsPrimaryButtonEnabled && Inside(second).OfType<ListView>().Single().SelectedIndex == 1 &&
+            Inside(second).OfType<TextBlock>().Any(line => line.Text == "提案 2    承認済み"), "Nothing is chosen, and the next suggestion is shown with the word about the last");
+        second.Hide();
+        await deciding;
+        check((await vault.Read("提案 2.md")).Text == items[1].After && Notice.Message == "承認済み", "The approved one can be taken back at the end");
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        await Until(async () => !navigating && (await vault.Read("提案 2.md")).Text == items[1].Before, "Undo takes an approved suggestion back");
+
+        Proposal[] more = [await Suggest("続き 1.md"), await Suggest("続き 2.md"), await Suggest("続き 3.md")];
+        deciding = Navigate(() => Review(more));
+        first = await Opened("変更を確認");
+        await Until(() => Task.FromResult(Inside(first).OfType<CheckBox>().Count() == 4), "Every new suggestion has its box");
+        Box(first, "続き 1").IsChecked = true;
+        Box(first, "続き 2").IsChecked = true;
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(first).OfType<Button>().Single(button => button.Content as string == first.PrimaryButtonText))).Invoke();
+        await Until(() => Task.FromResult(openDialog is { } shown && shown != first && Inside(shown).OfType<TextBlock>().Any(line => line.Text == "完了 2件   保留 1件")),
+            "The word about several says how many still wait");
+        openDialog!.Hide();
+        await deciding;
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        await Until(async () => !navigating && (await vault.Read("続き 1.md")).Text == more[0].Before && (await vault.Read("続き 2.md")).Text == more[1].Before,
+            "Undo takes both back");
+        await vault.Run("reject", new() { ["id"] = more[2].Id });
+
+        File.Delete(Path.Combine(vault.Root, "提案 3.md"));
+        Outcome[] decided = [];
+        await Navigate(async () => { decided = await ProcessChanges([items[2]], ReviewAction.Approve); });
+        check(decided is [{ Success: false, Detail: "「提案 3」は削除されました。" }], "A suggestion for a note that is gone says so");
+        foreach (var left in new[] { items[0], items[2] }) await vault.Run("reject", new() { ["id"] = left.Id });
+        Notice.IsOpen = false;
     }
 
     private async Task CheckAttachments(string folder, Action<bool, string> check)
@@ -802,14 +928,50 @@ public sealed partial class Workspace
         File.WriteAllText(place, "%PDF-1.7\n");
         await AttachAll([new("報告.pdf", place)]);
         File.WriteAllText(place, "%PDF-1.7\n%2\n");
-        await AttachAll([new("報告.pdf", place), new("外.md", Path.Combine(outside, "外.md"))]);
+        await AttachAll([new("報告.pdf", place), new("外.md", Path.Combine(outside, "外.md")), new("絵.png", null, Problem: "読めません。")]);
         check(Snapshot() == "絵：![[添付/報告.pdf]]![[添付/報告 2.pdf]]" && File.ReadAllText(Path.Combine(vault.Root, "添付/報告.pdf")) == "%PDF-1.7\n",
             "Another file of the same name gets a number");
-        check(Notice.IsOpen && Notice.Severity == InfoBarSeverity.Error && Notice.Message.StartsWith("外.md: "), "A file that cannot be attached is named with the reason");
+        check(Notice.IsOpen && leaving.IsEnabled && Notice.Message.StartsWith("外.md: ") && Notice.Message.EndsWith("\n絵.png: 読めません。"),
+            "Each file that cannot be attached is named with the reason, and the news leaves by itself");
         while (Editor.TextDocument.CanUndo()) Editor.TextDocument.Undo();
         await AttachAll([new("報告.pdf", Path.Combine(vault.Root, "添付", "報告.pdf")), new("版.md", Path.Combine(vault.Root, "版.md"))]);
         check(Snapshot().Contains("![[添付/報告.pdf]]\n[[./版]]"), "A file of the vault is linked where it is");
         await Save();
+
+        // Tables and code that the links meet stay whole.
+        const string one = "![[添付/報告.pdf]]", two = "![[添付/報告 2.pdf]]", grid = "| a | b |\n| --- | --- |\n| 甲 | 乙 |";
+        List<Incoming> both = [.. new[] { "報告.pdf", "報告 2.pdf" }.Select(name => new Incoming(name, Path.Combine(vault.Root, "添付", name)))];
+        var doc = Editor.TextDocument;
+        async Task Write(string marked)
+        {
+            doc.GetRange(0, Source().Length).SetText(Microsoft.UI.Text.TextSetOptions.None, marked.Replace("^", ""));
+            await Task.Yield();
+            doc.Selection.SetRange(marked.IndexOf('^'), marked.IndexOf('^'));
+        }
+        bool Stands(string marked) => Source() == marked.Replace("^", "") && doc.Selection.StartPosition == marked.IndexOf('^') && doc.Selection.EndPosition == marked.IndexOf('^');
+        foreach (var (before, after) in new[]
+        {
+            (grid.Replace("甲", "甲^") + "\n", grid.Replace("甲", $"甲 {one} {two}^") + "\n"),
+            (grid + "^", $"{grid}\n\n{one}\n{two}^"),
+            (grid + "\n^", $"{grid}\n\n{one}\n{two}^"),
+            ("```\nx\n```^\n続き", $"```\nx\n```\n{one}\n{two}^\n続き")
+        })
+        {
+            await Write(before);
+            await AttachAll(both);
+            check(Stands(after), $"Several files at: {before}");
+            doc.Undo();
+            check(Source() == before.Replace("^", ""), "The links are one step of Undo");
+            await Task.Yield();
+        }
+        await Write(grid + "^\n終わり");
+        DropLink(new Row("版.md", ""), grid.Length);
+        check(Stands($"{grid}\n\n[[./版]]^\n終わり"), "A note of the list that is dropped on the end of a table stands below it");
+        await Task.Yield();
+        await Write(grid + "\n\n終わり^");
+        PutLinks(one, 0, 0);
+        check(Stands($"{grid.Replace("| a", $"| {one}a")}\n\n終わり^"), "A caret elsewhere stays at its words");
+        await Task.Yield();
 
         // The clipboard of a test belongs to whoever uses the computer, so the package is read directly.
         byte[] pixel = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
@@ -870,6 +1032,9 @@ public sealed partial class Workspace
         Editor.TextDocument.Selection.SetRange(text.IndexOf("org", StringComparison.Ordinal), text.IndexOf("org", StringComparison.Ordinal));
         check(ActivateLine() && launched == "https://example.org/b", "Ctrl+Enter opens an address without Markdown");
         launched = null;
+        int plain = text.IndexOf("\n\n", StringComparison.Ordinal) + 1;
+        Editor.TextDocument.Selection.SetRange(plain, plain);
+        check(!ActivateLine() && launched == null && Source() == text, "On a line without a link or a task it does nothing");
         await OpenWeb("file:///C:/Windows");
         check(launched == null, "No other kind of address leaves the note");
 
@@ -1083,7 +1248,7 @@ public sealed partial class Workspace
         await Search();
     }
 
-    private void CheckFormatting(string text, Action<bool, string> check)
+    private async Task CheckFormatting(string text, Action<bool, string> check)
     {
         var doc = Editor.TextDocument;
         int below = text.IndexOf('\n') + 1;
@@ -1100,11 +1265,32 @@ public sealed partial class Workspace
         Does("quote", 0, text.Length, "> - [x] 記録 🌸\n> 記録", "Both lines of a selection become a quote");
         Does("codeblock", below, text.Length, "- [x] 記録 🌸\n```\n記録\n```", "A code block");
         Does("weblink", below, text.Length, "- [x] 記録 🌸\n[記録]()", "A web link around the selection");
-        Does("indent", 6, 6, "    - [x] 記録 🌸\n記録", "Tab indents an item");
+        doc.Selection.SetRange(6, 6);
+        check(Format("indent") && Snapshot() == text, "The first item of a list has nothing to stand under");
+        doc.Selection.SetRange(below, below);
+        string listed = "- [x] 記録 🌸\n- 記録";
+        check(Format("bullets") && Snapshot() == listed && Format("indent") && Snapshot() == "- [x] 記録 🌸\n    - 記録", "Tab indents an item");
+        doc.Undo();
+        check(Snapshot() == listed, "Tab indents an item, and one Undo takes it back");
+        doc.Undo();
+        check(Snapshot() == text, "The list is a paragraph again");
         doc.Selection.SetRange(below, below);
         check(!Format("outdent") && Snapshot() == text, "Shift+Tab keeps its own meaning on a line without indentation");
         doc.Selection.SetRange(text.Length, text.Length);
         check(!ContinueList() && Snapshot() == text, "Enter on a line of prose is left to the text control");
+        string broken = text.Insert(below - 1, "\n");
+        async Task Breaks(Action act, string title)
+        {
+            doc.Selection.SetRange(below - 1, below - 1);
+            act();
+            await Until(() => Task.FromResult(Source() == broken && Snapshot() == broken), title);
+            while (doc.CanUndo() && Source() != text) doc.Undo();
+            await Until(() => Task.FromResult(Snapshot() == text), title + ", and Undo takes it back");
+        }
+        bool taken = false;
+        await Breaks(() => taken = EditKey(new KeyChord(VirtualKey.Enter, VirtualKeyModifiers.Shift)), "Shift+Enter in a list is a plain line break");
+        check(taken, "Shift+Enter never reaches the text control");
+        await Breaks(() => doc.Selection.SetText(Microsoft.UI.Text.TextSetOptions.None, "\v"), "A line break inside a paragraph is one of the note");
         check(Block("前\n\n- a\n- b\n- c\n \n後", 7, 10) == (3, 14) && Block("a\n", 2, 2) == (0, 2) && Block("\n\n", 1, 1) == (1, 1),
             "Enter and Tab know the list around the line");
         double size = prefs.FontSize;
@@ -1172,7 +1358,8 @@ public sealed partial class Workspace
         check(every.Items.Count == session.Tabs.Count && every.Items.OfType<RadioMenuFlyoutItem>().Single(item => item.IsChecked) is { } here &&
             session.Tabs[every.Items.IndexOf(here)] == ActiveTab, "The list has every open tab and marks the one in front");
         every.Hide();
-        TabStrip.Width = 4000;
+        // There are as many tabs as the checks before have opened.
+        TabStrip.Width = Tabs.ActualWidth + 10;
         await Until(() => Task.FromResult(TabList.Visibility == Visibility.Collapsed), "Tabs that fit need no list");
         TabStrip.Width = double.NaN;
         await CloseOthers(original[^1]);

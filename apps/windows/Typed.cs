@@ -26,6 +26,42 @@ internal static class Typed
         return HasAll(string.Join('\n', others.Prepend(path[..^3])), words) ? 6 : Unlike;
     }
 
+    // What was typed among the notes: the best ones, the other names that some were found by, and
+    // whether a note has this very name.
+    public sealed record Hits(string[] Paths, Dictionary<string, string> Called, bool Named);
+
+    // Goes through every note, away from the window. Null once nobody waits for the answer.
+    public static Hits? Notes(string[] paths, ILookup<string, string> others, string typed, Func<bool> stale)
+    {
+        var words = Words(typed);
+        string name = typed.EndsWith(".md", Ignore) ? typed[..^3] : typed;
+        var ranked = new List<(string Path, int Rank)>();
+        bool named = false;
+        for (int i = 0; i < paths.Length; ++i)
+        {
+            if (i % 256 == 0 && stale()) return null;
+            var path = paths[i];
+            int rank = Rank(path, others[path], typed, words);
+            if (rank < Unlike) ranked.Add((path, rank));
+            named |= rank == 0 || Path.GetFileNameWithoutExtension(path.AsSpan()).Equals(name, Ignore) ||
+                path.AsSpan(0, path.Length - 3).Equals(name, Ignore) || others[path].Any(title => title.Equals(name, Ignore));
+        }
+        var found = ranked.OrderBy(hit => hit.Rank).Take(100).ToArray();
+        var called = new Dictionary<string, string>();
+        foreach (var (path, rank) in found)
+        {
+            var other = rank switch
+            {
+                2 or 4 => others[path].FirstOrDefault(title => title.StartsWith(typed, Ignore)) ??
+                    others[path].FirstOrDefault(title => title.Contains(typed, Ignore)),
+                6 => others[path].FirstOrDefault(title => words.Any(word => title.Contains(word, Ignore) && !path.Contains(word, Ignore))),
+                _ => null
+            };
+            if (other != null) called[path] = other;
+        }
+        return new([.. found.Select(hit => hit.Path)], called, named);
+    }
+
     // The options with the whole text first, then those whose name has every word, then those that
     // have them together with what stands behind the name. Each kind keeps its order.
     public static string[] Find(string[] options, Func<string, (string Name, string Place)>? describe, string typed)

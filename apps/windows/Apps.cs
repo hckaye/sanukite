@@ -154,13 +154,31 @@ public sealed partial class Workspace
         return silent;
     }
 
-    private Task OpenSheet(string path) => Navigate(async () =>
+    private async Task OpenSheet(string path)
     {
-        if (sheet is { } open && open.Path == path && open.Owner == vault) { ShowSheet(); LeavePanel(); return; }
-        if (!await LeaveSheet()) return;
+        bool there = true;
+        await Navigate(async () => there = await OpenPage(path));
+        if (there) return;
+        var (owner, shown) = (vault, ActiveTab);
+        string? now = await LookForTab(path);
+        if (closed || owner != vault || now != null && shown != ActiveTab) return;
+        if (there = now != null) await Navigate(async () => there = await OpenPage(now!));
+        if (!there) DropLost(now ?? path);
+    }
+    // False when the file is not there.
+    private async Task<bool> OpenPage(string path)
+    {
+        if (sheet is { } open && open.Path == path && open.Owner == vault) { ShowSheet(); LeavePanel(); return true; }
         var owner = vault;
-        var file = await owner.Call<Note>("sourceRead", new() { ["path"] = path });
-        if (owner != vault || closed) return;
+        Note file;
+        // The page that is open stays when the other one cannot be read.
+        try { file = await owner.Call<Note>("sourceRead", new() { ["path"] = path }); }
+        catch (IOException)
+        {
+            if (!await owner.Lacks(path)) throw;
+            return owner != vault || closed;
+        }
+        if (owner != vault || closed || !await LeaveSheet()) return true;
         var next = sheet = new Sheet(owner, path, file);
         if (!session.Tabs.Contains(path)) session.Tabs.Add(path);
         ShowSheet();
@@ -169,8 +187,11 @@ public sealed partial class Workspace
         UpdateSheet();
         LeavePanel();
         if (!IsSmoke) prefs.Persist();
-    });
+        return true;
+    }
 
+    // A new note without a text has no tab while a page stands in front of it.
+    private bool Unwritten => current is { Version: "", Text: "" } && !dirty;
     private void ShowSheet()
     {
         if (sheet is not { } s) return;
@@ -178,6 +199,7 @@ public sealed partial class Workspace
         SourceEditor.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily(prefs.CodeFont);
         ConfigureSource();
         sheetVisible = true;
+        if (Unwritten) session.Tabs.Remove(current!.Path);
         CloseCompletions();
         NoteArea.Visibility = Visibility.Collapsed;
         pane.Visibility = Visibility.Visible;
@@ -191,13 +213,14 @@ public sealed partial class Workspace
     {
         if (!sheetVisible) return;
         sheetVisible = false;
+        if (Unwritten && !session.Tabs.Contains(current!.Path)) session.Tabs.Add(current.Path);
         AppPane.Visibility = Visibility.Collapsed;
         NoteArea.Visibility = Visibility.Visible;
         UpdateSheet();
         if (!panelsReady) return;
         ApplyMode();
         UpdateTitle();
-        if (ready) Schedule(syntax, 1);
+        if (ready) DrawNow();
     }
 
     // Unsaved source: save it, drop it, or stay.

@@ -23,13 +23,25 @@ public sealed partial class Workspace : UserControl
     private Vault vault = null!;
     private VaultSession session = null!;
     private Note? current;
-    private string[] files = [], attachments = [];
+    // The notes, and the same with the attachments among them, in the order that the core gives them.
+    private string[] files = [], entries = [];
+    private void SetEntries(IEnumerable<string> paths)
+    {
+        entries = [.. paths.Distinct()];
+        files = [.. entries.Where(path => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase))];
+    }
+    // An entry that was just made stands at the end until the vault is read again.
+    private void AddEntry(string path)
+    {
+        if (!entries.Contains(path)) SetEntries([.. entries, path]);
+    }
     private sealed record Visit(string Path, Position Pos, string Query, string? Result, double Scroll, string[] PageStarts);
     private readonly Stack<Visit> back = [], forward = [];
     private readonly SemaphoreSlim saveGate = new(1, 1);
     private FileSystemWatcher? watcher;
-    private readonly DispatcherTimer autosave = new(), naming = new(), syntax = new(), monitor = new(), lookup = new();
+    private readonly DispatcherTimer autosave = new(), naming = new(), syntax = new(), monitor = new(), lookup = new(), rewatch = new();
     private bool ready, navigating, dirty, composing, injecting, dialogOpen, closed, closing;
+    private bool windowActive = true;
     private bool focused, showNarrowRail, showNarrowDetails;
     private long serial;
     private string? editSnapshot;
@@ -37,6 +49,10 @@ public sealed partial class Workspace : UserControl
     private string syncLabel = "";
     private string? blockedReason;
     private string? waitingExternal;
+    // What the last save that failed was to write. The core keeps it as a draft.
+    private Note? refused;
+    // A draft of the same text under the path that the note had before.
+    private Note? stray;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -117,9 +133,9 @@ public sealed partial class Workspace : UserControl
         Editor.SizeChanged += (_, _) => PlaceCompletions();
         Editor.SelectionChanged += (_, _) =>
         {
-            // The candidates belong to one place of the caret in one version of the text.
-            if (candidates.Length > 0 && serial == candidatesAt.Serial &&
-                Editor.TextDocument.Selection.StartPosition != candidatesAt.Caret) CloseCompletions();
+            // The candidates belong to one place of the caret in one version of the text. Others come
+            // while someone goes on with the name.
+            if (candidates.Length > 0 && !NamesFit && (serial == candidatesAt.Serial || !InName())) CloseCompletions();
             if (!injecting && !composing && ready && !dirty)
                 Schedule(syntax, 150);
             FollowCaret();
@@ -128,14 +144,27 @@ public sealed partial class Workspace : UserControl
         // No rich text: neither by the keys nor by the buttons of the menu in the text.
         Editor.DisabledFormattingAccelerators = DisabledFormattingAccelerators.All;
         Editor.AddHandler(PointerPressedEvent, new PointerEventHandler(EditorPointer), true);
+        ConfigureTextDrag();
         ConfigureDivider(LeftDivider, true);
         ConfigureDivider(RightDivider, false);
         Shell.SizeChanged += (_, _) => Layout();
         Shell.Loaded += Start;
-        autosave.Tick += (_, _) => { autosave.Stop(); Guard(() => SaveOrTell(finished: false)); };
-        naming.Tick += (_, _) => { naming.Stop(); Guard(() => SaveOrTell(finished: true)); };
+        autosave.Tick += (_, _) => { autosave.Stop(); Guard(() => SaveOrTell(finished: false, asked: false)); };
+        naming.Tick += (_, _) => { naming.Stop(); Guard(() => SaveOrTell(finished: true, asked: false)); };
         syntax.Tick += (_, _) => { syntax.Stop(); Guard(Render); };
-        monitor.Tick += (_, _) => { monitor.Stop(); Guard(CheckExternal); Guard(CheckSheet); };
+        monitor.Tick += (_, _) =>
+        {
+            monitor.Stop();
+            // Without a watcher nothing tells of a change, so the folder is looked at from time to time.
+            if (unwatched)
+            {
+                rescan = true;
+                Schedule(monitor, 30_000);
+            }
+            Guard(() => TellOnce(CheckExternal));
+            Guard(() => TellOnce(CheckSheet));
+        };
+        rewatch.Tick += (_, _) => { rewatch.Stop(); WatchAgain(); };
         lookup.Tick += (_, _) =>
         {
             // A tick queued before Enter/Back must not cancel their newer search.
@@ -144,10 +173,13 @@ public sealed partial class Workspace : UserControl
         };
         window.Activated += (_, e) =>
         {
+            windowActive = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (windowActive) { RestAgain(); LeaveSoon(); }
             if (ready && e.WindowActivationState != WindowActivationState.Deactivated)
             {
                 ScheduleCheck();
                 ScheduleSync();
+                if (dirty && blockedReason != null) Schedule(autosave, 1);
                 Guard(CountSuggestions);
             }
         };
@@ -352,15 +384,43 @@ public sealed partial class Workspace : UserControl
             // when the provider finishes after the first local keystroke.
             if (problem is TimeoutException)
                 _ = read.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            // Only the note cannot be read. Its vault opens with a new one.
+            if (problem is UnreadableException)
+            {
+                Editor.IsReadOnly = true;
+                var place = new Vault(root);
+                bool fine = await Answers(place);
+                if (closed || closing) return;
+                if (fine) { await ActivateVault(place, null, reason: problem.Message); return; }
+            }
             await Task.Run(() => Directory.CreateDirectory(fallback));
             if (closed || closing) return;
             await ActivateVault(new Vault(fallback), null, temporary: true);
-            if (prefs.Mode == "read") { EnsurePanels(); ToggleReading(); }
-            Message(Tr("Cannot open the last note. Using offline notes."), InfoBarSeverity.Warning);
+            OfferVault(root, problem switch
+            {
+                TimeoutException => Tr("The folder does not respond: {0}", root),
+                DirectoryNotFoundException => problem.Message,
+                _ => $"{root}: {problem.Message}"
+            });
             return;
         }
         if (!closed && !closing) await ActivateVault(new Vault(root), first);
     }
+    private static async Task<bool> Answers(Vault place, int seconds = 2)
+    {
+        try { await place.Call<string[]>("list").WaitAsync(TimeSpan.FromSeconds(seconds)); return true; }
+        catch (Exception problem) when (problem is TimeoutException or IOException) { return false; }
+    }
+    // The way back to the vault that did not answer. It is offered again until it does.
+    private void OfferVault(string root, string reason) => Message(reason + "\n" +
+        Tr("The notes in it are not lost. Until it opens, you can write in “{0}”.", Tr("Offline notes")), InfoBarSeverity.Warning, Tr("Retry"), async () =>
+    {
+        var offline = vault;
+        string? problem = null;
+        try { await Navigate(() => Switch(root)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { problem = error.Message; }
+        if (!closed && vault == offline) OfferVault(root, problem ?? reason);
+    }, other: (Tr("Switch vault…"), ChooseVault));
 
     // Do not allow content switches or an approval to race with native IME or a pending write.
     private async Task Navigate(Func<Task> operation, bool focusEditor = true)
@@ -406,20 +466,24 @@ public sealed partial class Workspace : UserControl
         }
         if (!await LeaveSheet()) return;
         Note? initial = null;
-        try { initial = await next.FirstNote(prev?.Active).WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (TimeoutException) { throw new IOException(Tr("The storage location did not respond.")); }
-        catch (IOException e) when (e is not DirectoryNotFoundException && prev?.Active != null)
+        string? reason = null;
+        try { initial = await next.FirstNote(prev).WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (TimeoutException) { throw new IOException(Tr("The folder does not respond: {0}", next.Root)); }
+        catch (UnreadableException problem)
         {
-            Message(e.Message, InfoBarSeverity.Warning);
+            // Only the note cannot be read, or nothing in the vault can.
+            if (!await Answers(next, 5)) throw new IOException($"{next.Root}: {problem.Message}");
+            reason = problem.Message;
         }
-        if (!closed && !closing) await ActivateVault(next, initial, osFolder: osFolder);
+        if (!closed && !closing) await ActivateVault(next, initial, osFolder: osFolder, reason: reason);
     }
-    private async Task ActivateVault(Vault next, Note? initial, bool temporary = false, bool osFolder = false)
+    // The reason says why the last note did not open.
+    private async Task ActivateVault(Vault next, Note? initial, bool temporary = false, bool osFolder = false, string? reason = null)
     {
         settingsWindow?.Close();
         graphWindow?.Close();
         await EndAgent();
-        watcher?.Dispose();
+        StopWatching();
         ready = false;
         syncTimer.Stop();
         vault = next;
@@ -431,12 +495,16 @@ public sealed partial class Workspace : UserControl
         forward.Clear();
         recentlyClosed.Clear();
         pasts.Clear();
+        seen.Clear();
+        knownLooks.Clear();
+        toldUnread.Clear();
+        ahead = null;
+        stray = null;
         searchToken?.Cancel();
         returningTo = null;
         displayedQuery = "";
-        files = [];
+        SetEntries([]);
         folders = [];
-        attachments = [];
         askedTargets = null;
         bookmarks.Clear();
         // A page and the note references it was given never follow into another Vault.
@@ -456,7 +524,7 @@ public sealed partial class Workspace : UserControl
         }
         syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
         awaitingReview = false;
-        lastSyncError = null;
+        lastSyncError = syncNotice = toldSync = null;
         syncNeedsHelp = false;
         // Paths and even file contents can match across Vaults. Never reuse
         // the previous Vault's editor history or remove tabs from the new one.
@@ -464,20 +532,26 @@ public sealed partial class Workspace : UserControl
         if (Recovery != null) Recovery.Visibility = Visibility.Collapsed;
         ready = true;
         if (!navigating) Editor.IsReadOnly = false;
+        // Another program took the last note away, and the one beside it opens.
+        string? gone = initial != null && session.Active is { } last && last != initial.Path ? last : null;
         LoadNote(initial ?? Blank());
+        if (reason != null) Message(reason, InfoBarSeverity.Warning);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (closed || vault != next) return;
             try { EnsurePanels(); }
             catch (Exception e) { if (IsSmoke) throw; Warn(e); return; }
+            if (gone != null) Guard(() => LookForLast(next, gone));
             if (IsSmoke) return;
             Guard(async () =>
             {
-                BeginMonitor();
+                try { BeginMonitor(); }
+                catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { WatchFailed(); }
                 prefs.Persist();
                 await Refresh();
             });
-            Guard(() => CheckDrafts(tell: true));
+            // The notice about a vault or a note that did not open stays. The button for drafts is there all the same.
+            Guard(() => CheckDrafts(tell: !temporary && reason == null));
             Guard(CountSuggestions);
             ScheduleSync();
         });
@@ -502,13 +576,14 @@ public sealed partial class Workspace : UserControl
         ConfigureSearch();
         ConfigureExplorer();
         ConfigureTextSize();
+        ConfigureTextMenu();
         ConfigureScroll();
         ConfigureOutline();
         ConfigureTabs();
         ConfigureContrast();
         ConfigureFocus();
         ConfigureShortcuts();
-        if (prefs.KeyBindings.Count != 0) Bindings.Update();
+        if (UiText.Hints.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;
         ApplyMode();
         UpdateTitle();
@@ -550,12 +625,13 @@ public sealed partial class Workspace : UserControl
         RememberBack();
         RevealFolder(folder);
         LoadNote(Blank(folder));
-        if (prefs.Mode == "read") ToggleReading();
+        StartWriting();
         return Task.CompletedTask;
     });
 
     private void SetDocument(string text)
     {
+        text = LineBreaks(text);
         var doc = Editor.TextDocument;
         // RichEdit spends a long time switching scripts in mixed kana/kanji text.
         // This bounded transport accepts only a fixed header, decimal UTF-16 units
@@ -604,15 +680,23 @@ public sealed partial class Workspace : UserControl
 
     // A sync or an approved edit often changes only one paragraph. Importing
     // the entire file into RichEdit can take seconds for long Japanese notes.
-    private bool TryUpdateDocument(string before, string after)
+    // All of the change is one step of Undo, and the steps before it still fit.
+    private bool Rewrite(List<TextChange.Part> parts, string after)
     {
-        const int patchLimit = 16_384;
-        if (after.Length < patchLimit || Math.Abs(after.Length - before.Length) > patchLimit) return false;
-        var (start, end, next) = ChangedRange(before, after);
-        if (next - start > patchLimit || end - start > patchLimit) return false;
+        const int most = 65_536;
+        if (parts.Count > 400 || parts.Sum(part => (long)part.End - part.Start + part.To - part.From) > most) return false;
+        after = LineBreaks(after);
+        var doc = Editor.TextDocument;
         try
         {
-            Editor.TextDocument.GetRange(start, end).SetText(TextSetOptions.None, after[start..next]);
+            doc.BeginUndoGroup();
+            try
+            {
+                // From the end, so that the places of the others stay true.
+                for (int i = parts.Count - 1; i >= 0; --i)
+                    doc.GetRange(parts[i].Start, parts[i].End).SetText(TextSetOptions.None, after[parts[i].From..parts[i].To]);
+            }
+            finally { doc.EndUndoGroup(); }
             return Source() == after;
         }
         catch (System.Runtime.InteropServices.COMException) { return false; }
@@ -624,15 +708,23 @@ public sealed partial class Workspace : UserControl
         syntax.Stop();
         autosave.Stop();
         naming.Stop();
-        HideFind();
         CloseCompletions();
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
         var settled = !dirty && !composing && blockedReason == null && current is { Version.Length: > 0 } ? current : null;
         var previous = settled?.Path == note.Path ? settled : null;
+        if (settled != null && previous == null && parsed != null && parsedAt == serial) KeepLooks(settled.Path, settled.Text, parsed);
+        // The search goes on in a note that only got another text.
+        if (previous == null)
+        {
+            HideFind();
+            foldChoices.Clear();
+            saveProblem = toldReason = null;
+        }
         current = note;
         dirty = false;
         editSnapshot = null;
         waitingExternal = blockedReason = null;
+        refused = stray = null;
         long tick = ++serial;
         injecting = true;
         bool locked = Editor.IsReadOnly;
@@ -642,27 +734,34 @@ public sealed partial class Workspace : UserControl
             var doc = Editor.TextDocument;
             bool same = previous != null && previous.Text == note.Text;
             if (previous == null) askedTargets = null;
-            if (settled != null && previous == null) KeepPast(settled);
+            if (settled != null && previous == null) { KeepPast(settled); KeepSeen(settled); }
             // The steps of Undo come back with a tab that was open before.
             bool returned = previous == null && ReturnPast(note);
-            if (!same && !returned && !ReferenceEquals(note, preloaded))
-            {
-                if (previous == null || !TryUpdateDocument(previous.Text, note.Text)) SetDocument(note.Text);
-            }
+            var parts = previous == null || same ? [] : TextChange.Parts(previous.Text, note.Text);
+            var (from, to) = (doc.Selection.StartPosition, doc.Selection.EndPosition);
+            bool rewritten = previous != null && !same && Rewrite(parts, note.Text);
+            if (!same && !returned && !rewritten && !ReferenceEquals(note, preloaded)) SetDocument(note.Text);
             preloaded = null;
-            if (!same && !returned)
+            if (!same && !returned && !rewritten)
             {
                 SpaceLines();
                 doc.ClearUndoRedoHistory();
             }
-            pos ??= session.Positions.GetValueOrDefault(note.Path, new(0, 0));
-            int cursor = Math.Clamp(pos.Caret, 0, note.Text.Length);
-            doc.Selection.SetRange(cursor, cursor);
+            if (pos == null)
+            {
+                pos = session.Positions.GetValueOrDefault(note.Path, new(0, 0));
+                // The properties at the top are drawn while the caret is below them.
+                if (pos.Caret == 0) pos = pos with { Caret = TextChange.BodyStart(note.Text) };
+            }
+            int Place(int at) => Math.Clamp(at, 0, note.Text.Length);
+            // Where another program or the sync changed the text, the caret stays at its words.
+            if (previous != null && !same) doc.Selection.SetRange(Place(TextChange.Moved(parts, from)), Place(TextChange.Moved(parts, to)));
+            else doc.Selection.SetRange(Place(pos.Caret), Place(pos.Caret));
             ReleaseHolds();
             LeaveRoom(UsualRoom);
             // The place on the page, whatever the width of the window and the size of the text are now.
             var place = pos.Place ?? (pos.Scroll > 0 ? null : new Spot(0, 0));
-            if (place != null) ShowPlace(previous == null ? place.At : Moved(previous.Text, note.Text, place.At), Aim.Below, place.Below);
+            if (place != null) ShowPlace(Place(TextChange.Moved(parts, place.At)), Aim.Below, place.Below);
             else DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
             {
                 if (tick == serial) Scroller(Editor)?.ChangeView(null, pos.Scroll, null, true);
@@ -670,18 +769,21 @@ public sealed partial class Workspace : UserControl
         }
         finally { Editor.IsReadOnly = locked; injecting = false; }
         session.Active = note.Version == "" ? null : note.Path;
-        if (!session.Tabs.Contains(note.Path)) session.Tabs.Add(note.Path);
+        if (!session.Tabs.Contains(note.Path) && !(sheetVisible && !reveal && Unwritten)) session.Tabs.Add(note.Path);
         // The note that was chosen in a panel over the text can be seen.
         if (reveal)
         {
             if (PanelOver) showNarrowRail = showNarrowDetails = false;
             RevealNotes();
         }
+        if (note is { Version: "", Text: "" }) StartWriting();
         Layout();
-        FocusEditor();
+        // A note that changes behind someone does not take the keyboard from where they are.
+        if (reveal) FocusEditor();
         if (!panelsReady) return;
+        if (landings.Count > 0) Guard(LandLinks);
         UpdateTitle();
-        Schedule(syntax, 5);
+        DrawNow();
         Guard(UpdateBacklinks);
     }
 
@@ -715,15 +817,19 @@ public sealed partial class Workspace : UserControl
     }
     private void FocusEditor()
     {
-        if (prefs.Mode != "read" && !dialogOpen && !composing && !sheetVisible)
-            Editor.Focus(FocusState.Programmatic);
+        if (prefs.Mode == "read" || dialogOpen || composing || sheetVisible) return;
+        Editor.Focus(FocusState.Programmatic);
+        if (resting) EndRest();
     }
 
     private string Source()
     {
         Editor.TextDocument.GetText(TextGetOptions.UseLf, out string text);
-        return text.Replace("\r\n","\n").Replace('\r','\n');
+        return LineBreaks(text.Replace("\r\n","\n").Replace('\r','\n'));
     }
+    // Word and RichEdit write a vertical tab where a line goes on in the same paragraph. In a note it
+    // is a line break like any other.
+    private static string LineBreaks(string text) => text.Replace('\v', '\n');
     // TextChanging invalidates this on each native change including Undo.
     // Save and delayed Markdown rendering can share a single immutable read.
     private string Snapshot() => dirty ? editSnapshot ??= Source() : current!.Text;
@@ -732,6 +838,8 @@ public sealed partial class Workspace : UserControl
         dirty = true;
         editSnapshot = null;
         ++serial;
+        suggests = !undoing;
+        if (landings.Count > 0) FollowLandings();
         if (!composing) AfterEditing();
     }
     private void AfterEditing()
@@ -758,19 +866,37 @@ public sealed partial class Workspace : UserControl
             var (open, note) = (current, current with { Text = Snapshot() });
             long tick = serial;
             var isNew = note.Version.Length == 0;
+            var left = stray;
             if (isNew || note.Text != current.Text)
             {
                 try
                 {
-                    var saved = isNew ? await vault.SaveNew(note, finished) : await vault.Save(note);
+                    var (saved, joined) = isNew ? (await vault.SaveNew(note, finished), false) : await SaveOrJoin(vault, open, note);
                     // A slow disk can answer after the note was left. That says nothing about the open one.
                     if (!ReferenceEquals(current, open)) return;
+                    if (joined && (serial != tick || composing))
+                    {
+                        // What was written meanwhile is joined with the next save. Until then the file
+                        // has what was sent, and the changes of the others with it.
+                        current = open with { Text = note.Text };
+                        SaveWorked();
+                        ScheduleCheck();
+                        return;
+                    }
+                    if (joined)
+                    {
+                        current = note;
+                        dirty = false;
+                        SaveWorked();
+                        LoadNote(saved, Here, reveal: false);
+                        tick = serial;
+                    }
                     if (saved.Version.Length == 0)
                     {
                         bool blank = string.IsNullOrWhiteSpace(note.Text), settled = serial == tick;
                         if (blank) current = saved;
                         dirty = !blank || !settled;
-                        blockedReason = null;
+                        SaveWorked();
                         if (!settled) return;
                         State.Text = blank ? "" : Tr("Draft saved");
                         if (!blank) Schedule(naming, 30_000);
@@ -780,11 +906,12 @@ public sealed partial class Workspace : UserControl
                     current = saved;
                     session.Active = current.Path;
                     if (isNew) named = (note.Path, current.Path);
+                    foreach (var place in landings.Where(place => OfVault(place) && place.Note == note.Path)) (place.Note, place.Unnamed) = (current.Path, false);
+                    if (isNew && previewNote == note.Path) previewNote = current.Path;
                     if (isNew && tab >= 0) session.Tabs[tab] = current.Path;
                     if (isNew)
                     {
-                        if (vault.IsOfflineFolder) prefs.Select(vault.Root);
-                        if (!files.Contains(current.Path)) files = [..files, current.Path];
+                        AddEntry(current.Path);
                         UpdateTitle();
                         RefreshTree();
                         if (!IsSmoke) prefs.Persist();
@@ -793,6 +920,7 @@ public sealed partial class Workspace : UserControl
                 catch (Exception error)
                 {
                     if (!ReferenceEquals(current, open)) return;
+                    refused = note;
                     blockedReason = error.Message;
                     State.Text = Tr("Cannot save");
                     Recovery.Visibility = Visibility.Visible;
@@ -800,15 +928,23 @@ public sealed partial class Workspace : UserControl
                 }
             }
             dirty = serial != tick;
-            blockedReason = null;
+            SaveWorked();
             if (session.Peer != null) { syncNeedsHelp = false; syncLabel = awaitingReview ? ReviewLabel : Tr("Waiting to send"); ScheduleSync(); }
             State.Text = dirty ? Tr("Editing") : syncLabel;
+            if (left != null)
+            {
+                stray = null;
+                try { await ForgetDraft(vault, left); }
+                catch (IOException) { }
+                Guard(CheckDrafts);
+            }
         }
         finally { saveGate.Release(); }
     }
 
     private void BeginMonitor()
     {
+        watchedSince = Environment.TickCount64;
         watcher = new FileSystemWatcher(vault.Root)
         {
             IncludeSubdirectories = true,
@@ -818,50 +954,116 @@ public sealed partial class Workspace : UserControl
         void Change(object sender, FileSystemEventArgs args) => DispatcherQueue.TryEnqueue(() =>
         {
             if (sender != watcher || closed) return;
-            if (args.ChangeType != WatcherChangeTypes.Changed) rescan = true;
+            if (args.ChangeType == WatcherChangeTypes.Changed) touched = true;
+            else rescan = true;
             ScheduleCheck();
         });
         watcher.Changed += Change;
         watcher.Created += Change;
         watcher.Deleted += Change;
         watcher.Renamed += Change;
-        watcher.Error += (_, _) => DispatcherQueue.TryEnqueue(() => { rescan = true; ScheduleCheck(); });
+        // After an error it can stay silent, and what it missed is not told again.
+        watcher.Error += (sender, _) => DispatcherQueue.TryEnqueue(() => { if (sender == watcher && !closed) WatchFailed(); });
         watcher.EnableRaisingEvents = true;
     }
-    private bool rescan;
+    // The folder can be away for a while, as on a drive that was pulled out, and some cannot report
+    // their changes at all.
+    private bool unwatched;
+    private long watchedSince;
+    private int watchPause;
+    private const int FirstPause = 5000, LongestPause = 60_000;
+    private void WatchAgain()
+    {
+        watcher?.Dispose();
+        rescan = true;
+        try
+        {
+            BeginMonitor();
+            unwatched = false;
+            toldLooks.Clear();
+            ScheduleCheck();
+        }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { WatchFailed(); }
+    }
+    // One error after a long time is followed by a new watcher at once. Where the last one did not last,
+    // the next waits, longer each time. The folder is looked at meanwhile.
+    private void WatchFailed()
+    {
+        watchPause = NextPause(watchPause, Environment.TickCount64 - watchedSince);
+        if (watchPause == 0) { WatchAgain(); return; }
+        watcher?.Dispose();
+        watcher = null;
+        unwatched = rescan = true;
+        Schedule(rewatch, watchPause);
+        ScheduleCheck();
+    }
+    private static int NextPause(int last, long lasted) => lasted > LongestPause ? 0 : Math.Clamp(last * 2, FirstPause, LongestPause);
+    private void StopWatching()
+    {
+        watcher?.Dispose();
+        watcher = null;
+        rewatch.Stop();
+        unwatched = false;
+        watchPause = 0;
+        toldLooks.Clear();
+    }
+    // A folder that is away says so once, and not each time that it is looked at.
+    private readonly HashSet<string> toldLooks = [];
+    private async Task TellOnce(Func<Task> look)
+    {
+        try { await look(); }
+        catch (Exception e) when (unwatched && !toldLooks.Add(e.Message)) { }
+    }
+    // The list of files is another one. Otherwise only what stands in a file is.
+    private bool rescan, touched;
     private void ScheduleCheck() => Schedule(monitor, 600);
 
     private async Task CheckExternal()
     {
         if (!ready || current == null) return;
         if (navigating || composing || dialogOpen || closing) { ScheduleCheck(); return; }
-        if (rescan) { rescan = false; Guard(Refresh); }
+        if (rescan)
+        {
+            rescan = false;
+            Guard(() => TellOnce(Refresh));
+            Guard(() => TellOnce(CheckTabs));
+        }
+        else if (touched) LookAgain();
+        touched = false;
         if (current.Version == "") return;
         var note = current;
         var owner = vault;
-        var latest = await owner.Call<Note?>("readCurrent", new() { ["path"] = note.Path });
-        if (owner != vault || current != note || closing || closed || latest?.Version == current.Version) return;
-        if (dirty || composing || navigating || dialogOpen)
+        Note? latest = null;
+        try { latest = await owner.Call<Note?>("readCurrent", new() { ["path"] = note.Path }); }
+        catch (IOException)
         {
-            waitingExternal = latest?.Version ?? "";
-            State.Text = Tr("Needs attention");
-            Message(Tr("Another program changed this note while you were writing. Both texts are kept."), InfoBarSeverity.Warning,
-                Tr("Save as another note…"), SaveAsAnother);
-            return;
+            // The core never sent a deletion of it. The folder still tells that the file is gone.
+            if (!await owner.Lacks(note.Path)) throw;
         }
-        var returnFocus = Editor.FocusState != FocusState.Unfocused;
-        var before = FocusManager.GetFocusedElement(Shell.XamlRoot) as Control;
+        if (owner != vault || current != note || closing || closed || latest?.Version == current.Version) return;
         if (latest == null)
         {
-            session.Tabs.Remove(note.Path);
-            LoadNote(Blank(), reveal: false);
-            Message(Tr("“{0}” was deleted.", NoteTitle(note.Path)));
+            // Once is enough to say that what is written here has no file any more.
+            if (!dirty || waitingExternal != "") await LookForNote(owner, current);
+            return;
         }
-        else
+        if (composing || navigating || dialogOpen) { ScheduleCheck(); return; }
+        if (dirty)
         {
-            LoadNote(latest, Here, reveal: false);
+            string found = latest.Version;
+            // Once is enough for each change. The state goes on saying it.
+            if (waitingExternal == found) return;
+            // Changes to other lines are joined without a question.
+            try { await Save(finished: false); }
+            catch (Exception) when (dirty) { }
+            if (current != note || !dirty || composing || navigating || dialogOpen) return;
+            waitingExternal = found;
+            State.Text = Tr("Needs attention");
+            Tell(Tr("Another program changed this note while you were writing. Both texts are kept."), "", InfoBarSeverity.Warning);
+            SaveAgainSoon();
+            return;
         }
-        if (!returnFocus) before?.Focus(FocusState.Programmatic);
+        LoadNote(latest, Here, reveal: false);
     }
 
     private async Task Refresh()
@@ -876,23 +1078,23 @@ public sealed partial class Workspace : UserControl
         var directories = await owner.Call<string[]>("folders", new() { ["sort"] = sort });
         var marked = await owner.Call<string[]>("bookmarks");
         if (ticket != scanTicket || owner != vault) return;
-        files = list.Where(p => p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
-        attachments = list.Where(p => !p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
+        SetEntries(list);
         sources = pages;
         folders = directories;
         bookmarks = marked.ToHashSet();
         listed = true;
         if (current is { Version.Length: 0 } && !dirty && files.Contains(current.Path, StringComparer.OrdinalIgnoreCase))
         {
-            session.Tabs.Remove(current.Path);
+            bool shown = session.Tabs.Remove(current.Path);
             current = Blank(ParentPath(current.Path));
-            session.Tabs.Add(current.Path);
+            if (shown) session.Tabs.Add(current.Path);
             UpdateTitle();
         }
         if (Query.Text.Trim().Length == 0) RefreshTree();
         await owner.Run("index");
         if (ticket != scanTicket || owner != vault) return;
         Guard(CheckLinks);
+        LookAgain();
         if (Query.Text.Trim().Length > 0) await Search();
         await UpdateBacklinks();
     }

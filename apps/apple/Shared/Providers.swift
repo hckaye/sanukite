@@ -8,6 +8,21 @@ private struct Login: Decodable {
     let interval: Int?
 }
 
+extension WebAuthenticationSession {
+    /// The page that a service answers with. Who closes the browser before that has decided so, and hears no error.
+    @MainActor func answer(from page: URL) async throws -> URL {
+        do { return try await authenticate(using: page, callbackURLScheme: "app.sanukite.oauth") }
+        catch {
+            if error.closesSignIn { throw CancellationError() }
+            throw error
+        }
+    }
+}
+
+extension Error {
+    var closesSignIn: Bool { (self as? ASWebAuthenticationSessionError)?.code == .canceledLogin }
+}
+
 struct Providers: View {
     @ObservedObject var desk: Desk
     @Environment(\.webAuthenticationSession) private var browser
@@ -78,7 +93,7 @@ struct Providers: View {
                 enabledAt = Date().addingTimeInterval(Double(login.interval ?? 5))
                 self.login = login
             } else {
-                let url = try await browser.authenticate(using: login.url, callbackURLScheme: "app.sanukite.oauth")
+                let url = try await browser.answer(from: login.url)
                 if desk.syncID == id { complete(login, callback: url.absoluteString) }
             }
         }

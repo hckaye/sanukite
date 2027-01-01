@@ -18,7 +18,8 @@ public sealed partial class Workspace
         : error.Message, InfoBarSeverity.Error);
 
     private void Message(string text, InfoBarSeverity severity = InfoBarSeverity.Informational,
-        string? label = null, Func<Task>? action = null, bool stays = false)
+        string? label = null, Func<Task>? action = null, bool stays = false, bool awaits = false,
+        (string Label, Action Run)? other = null)
     {
         if (closed) return;
         var notice = Notice ?? MakeNotice();
@@ -33,6 +34,14 @@ public sealed partial class Workspace
             button.Click += (_, _) => { notice.IsOpen = false; Guard(action); };
         }
         notice.ActionButton = button;
+        // The bar has room for one button beside the words. Another way out stands below them.
+        Button? second = null;
+        if (other is var (name, run))
+        {
+            second = new Button { Content = name, Margin = new(0, 0, 0, 12) };
+            second.Click += (_, _) => run();
+        }
+        notice.Content = second;
         Grid.SetRow(NoticeBox, problem ? 1 : 2);
         NoticeBox.HorizontalAlignment = problem ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
         NoticeBox.VerticalAlignment = problem ? VerticalAlignment.Stretch : VerticalAlignment.Bottom;
@@ -43,14 +52,30 @@ public sealed partial class Workspace
         notice.IsOpen = true;
         // A bar that opens tells the screen reader by itself. One that gets other words does not.
         if (shown) Announce(notice, text, problem);
-        if (!problem && !stays) Schedule(leaving, action == null ? 6000 : 12_000);
+        awaitedTime = !problem && !stays ? action == null ? 6000 : 12_000 : 0;
+        if (!awaits || windowActive) LeaveSoon();
+    }
+    // How long the news stays, as long as that time did not begin. What happened to the open note while
+    // another window was in front waits for the person to come back.
+    private int awaitedTime;
+    private void LeaveSoon()
+    {
+        if (awaitedTime == 0) return;
+        Schedule(leaving, awaitedTime);
+        awaitedTime = 0;
+    }
+
+    // Only the notice that says this. Another one stays for whoever has to read it.
+    private void CloseNotice(string text)
+    {
+        if (Notice is { IsOpen: true } notice && notice.Message == text) notice.IsOpen = false;
     }
 
     /// Something that can be taken back.
-    private void OfferUndo(string text, Func<Task> back, InfoBarSeverity severity = InfoBarSeverity.Informational)
+    private void OfferUndo(string text, Func<Task> back, InfoBarSeverity severity = InfoBarSeverity.Informational, bool awaits = false)
     {
         var owner = vault;
-        Message(text, severity, Tr("Undo"), () => owner == vault ? Navigate(back) : Task.CompletedTask);
+        Message(text, severity, Tr("Undo"), () => owner == vault ? Navigate(back) : Task.CompletedTask, awaits: awaits);
     }
 
     private InfoBar MakeNotice()
@@ -63,6 +88,7 @@ public sealed partial class Workspace
         {
             if (notice.IsOpen) return;
             leaving.Stop();
+            awaitedTime = 0;
             overNotice = false;
             NoticeBox.Visibility = Visibility.Collapsed;
             KeepFocus();

@@ -1115,8 +1115,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         for (note in notes) {
             val link = note.link
             if (link.start < 0 || link.end > length() || link.start >= link.end || folded(link.start)) continue
-            val ready = cellFormulas(note.excerpt?.formulas.orEmpty(), available) { waiting.add(it) }
-            val card = NoteEmbedSpan(note, available, ink(), accent, muted, codeFace, lineSpacingMultiplier, ready)
+            val look = cardLook(note.excerpt, available) { waiting.add(it) }
+            val card = NoteEmbedSpan(note, look, ink(), accent, muted, codeFace, lineSpacingMultiplier)
             text.setSpan(card, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             cards.add(card)
         }
@@ -1174,18 +1174,29 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         }
         tablesWait = waiting
     }
-    /** The pictures of the formulas in cells that are there, by their source. It [asks] for the others. One that was made
-     *  for another width stays until the right one is there. */
+    /** The picture of a formula, if it is there. It [asks] for one that is missing. One that was made for another width stays
+     *  until the right one is there. */
+    private inline fun pictureOf(look: FormulaLook, room: Int, asks: (Pair<FormulaLook, Int>) -> Unit): FormulaPicture? {
+        val picture = desk.formulas[look]
+        if (if (picture == null) look !in desk.formulas else !picture.fits(room)) asks(look to room)
+        return picture
+    }
+    /** The pictures of the formulas in cells that are there, by their source. */
     private inline fun cellFormulas(sources: List<String>, room: Int, asks: (Pair<FormulaLook, Int>) -> Unit): Map<String, FormulaPicture> {
         if (sources.isEmpty()) return emptyMap()
         val found = HashMap<String, FormulaPicture>()
         for (tex in sources) {
-            val look = lookOf(tex)
-            val picture = desk.formulas[look]
+            val picture = pictureOf(lookOf(tex), room, asks)
             if (picture != null) found[tex] = picture
-            if (if (picture == null) look !in desk.formulas else !picture.fits(room)) asks(look to room)
         }
         return found
+    }
+    private inline fun cardLook(shown: Excerpt?, width: Int, asks: (Pair<FormulaLook, Int>) -> Unit): CardLook {
+        val cells = cellFormulas(shown?.formulas.orEmpty(), width, asks)
+        val math = ArrayList<FormulaPicture?>()
+        if (shown != null) for (formula in shown.math)
+            math.add(pictureOf(lookOf(formula), shown.roomAt(formula.start, cardRoom(width, paint.density), paint.density), asks))
+        return CardLook(width, cells, math)
     }
     /** Comes last, as it asks for what the tables and the cards wait for as well. */
     private fun applyFormulas() {
@@ -1295,13 +1306,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 if (known?.age != desk.vaultAge) (if (block.note) wanted.notes else wanted.pictures).add(target)
                 val shown = known?.item
                 if (known == null) WAITING
-                else if (shown is NoteText) shown to CardLook(available, cellFormulas(shown.excerpt?.formulas.orEmpty(), available) { wanted.ask(it) })
+                else if (shown is NoteText) shown to cardLook(shown.excerpt, available) { wanted.ask(it) }
                 else shown?.let { it to available }
             }
             else -> null
         }
     }
-    private data class CardLook(val room: Int, val formulas: Map<String, FormulaPicture>)
     /** The same formula on places of different widths has one picture. Each width asks for its own only once. */
     private fun Wanted.ask(what: Pair<FormulaLook, Int>) {
         if (desk.formulas[what.first] == null || loads && widths.add(what)) formulas.add(what)
@@ -1330,9 +1340,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             is FormulaPicture -> FormulaSpan(what, (item as Formula).tex, about as Int, item.alone, lineSpacingMultiplier)
             is Bitmap -> PictureSpan(NotePicture(item as NoteLink, what, block.width), about as Int,
                 resources.displayMetrics.density, lineSpacingMultiplier)
-            is NoteText -> (about as CardLook).let {
-                NoteEmbedSpan(NoteEmbed(item as NoteLink, what), it.room, ink(), accent, muted, codeFace, lineSpacingMultiplier, it.formulas)
-            }
+            is NoteText -> NoteEmbedSpan(NoteEmbed(item as NoteLink, what), about as CardLook, ink(), accent, muted, codeFace, lineSpacingMultiplier)
             else -> return emptyList()
         }
         return List(lines) { if (it == 0) first else SpentLineSpan() }

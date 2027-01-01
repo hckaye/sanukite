@@ -686,6 +686,9 @@ impl Ui {
             && let Some(selection) = self.selection()
         {
             selection.set_selected(0);
+            // A list that was scrolled holds on to its place when it is laid out again.
+            let ui = self.clone();
+            glib::idle_add_local_once(move || ui.show_selected());
         }
         self.tell_result();
         self.pager.next.replace(

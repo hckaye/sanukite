@@ -17,6 +17,8 @@ enum AttachmentSource {
     case refused(name: String, reason: String)
 
     static let largest = 50 * 1024 * 1024
+    /// The core draws no larger picture in a note.
+    static let shown = 24 * 1024 * 1024
     var title: String {
         switch self {
         case .file(let file, _): return file.lastPathComponent
@@ -61,7 +63,7 @@ enum AttachmentSource {
     /// same size. HEIC stays as it is.
     private static func readable(_ raw: Data) throws -> (data: Data, kind: String) {
         if let kind = Self.kind(of: raw) { return (raw, kind) }
-        guard let png = PdfFile.png(raw, within: largest) else { throw Failure(tr("Could not read the picture.")) }
+        guard let png = PdfFile.png(raw, within: shown) else { throw Failure(tr("Could not read the picture.")) }
         return (png, "png")
     }
     /// The same for a picture that another app shared. It keeps its name, and gets the ending of its content.

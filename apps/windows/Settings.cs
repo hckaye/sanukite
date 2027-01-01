@@ -140,8 +140,8 @@ public sealed partial class Workspace
         ];
     }
 
-    // The core takes the four values together or none of them. So each one that changed goes by itself
-    // with those that are kept already, and a wrong one holds back no other. False while it runs already.
+    // The core takes the changed values together or none of them. So each one goes by itself with those
+    // that are kept already, and a wrong one holds back no other. False while it runs already.
     private async Task<bool> KeepOptions(Vault owner, OptionEdits edits)
     {
         if (savingSettings) return false;
@@ -167,16 +167,14 @@ public sealed partial class Workspace
                         });
                         (edits.Kept, took) = (next, true);
                     }
-                    catch (IOException error)
-                    {
-                        // A folder that was kept can be gone meanwhile. Then that one is wrong.
-                        bool Gone(string part, string path) => part != "Date format" && path.Length > 0 && !Path.Exists(Path.Combine(owner.Root, path));
-                        var gone = Gone(name, value(next)) ? name : OptionEdits.Parts.FirstOrDefault(part => Gone(part.Name, part.Value(next))).Name;
-                        edits.Refused[gone ?? name] = error.Message;
-                    }
+                    catch (IOException error) { edits.Refused[name] = error.Message; }
                 }
             }
             while (edits.Wanted != tried || took && edits.Refused.Count > 0);
+            // A folder or a template that was kept can be gone meanwhile. The core lets the others through.
+            foreach (var (name, value, _) in OptionEdits.Parts)
+                if (name != "Date format" && value(edits.Kept) is { Length: > 0 } path && !Path.Exists(Path.Combine(owner.Root, path)))
+                    edits.Refused.TryAdd(name, Tr(name == "Daily note template" ? "Note not found." : "Folder not found."));
             return true;
         }
         finally { savingSettings = false; }

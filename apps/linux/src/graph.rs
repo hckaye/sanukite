@@ -30,7 +30,122 @@ struct Graph {
     truncated: bool,
 }
 
+/// How far apart the rings of unlinked notes are, and how many notes one has.
+const RING: (f64, usize) = (0.075, 40);
+
 impl Graph {
+    /// Spreads the linked notes over the middle and puts the others around them.
+    fn arrange(&mut self) {
+        let (linked, alone): (Vec<usize>, Vec<usize>) =
+            (0..self.nodes.len()).partition(|index| self.nodes[*index].degree > 0);
+        let rings = if linked.is_empty() {
+            0
+        } else {
+            alone.len().div_ceil(RING.1)
+        };
+        // The window is wider than high.
+        const WIDE: f64 = 1.5;
+        let count = linked.len();
+        let mut places: Vec<(f64, f64)> = linked
+            .iter()
+            .enumerate()
+            .map(|(order, index)| {
+                let node = &self.nodes[*index];
+                // Two notes at one place could not leave it.
+                let turn = order as f64 * 2.4;
+                (
+                    node.x * WIDE + turn.cos() * 1e-3,
+                    node.y + turn.sin() * 1e-3,
+                )
+            })
+            .collect();
+        let mut order = vec![usize::MAX; self.nodes.len()];
+        for (place, index) in linked.iter().enumerate() {
+            order[*index] = place;
+        }
+        let edges: Vec<_> = (self.edges.iter())
+            .filter_map(|edge| Some((*order.get(edge.source)?, *order.get(edge.target)?)))
+            .filter(|(a, b)| *a < count && *b < count && a != b)
+            .collect();
+        let near = (WIDE / count.max(1) as f64).sqrt() * 0.6;
+        const STEPS: usize = 220;
+        for step in 0..STEPS {
+            let mut push = vec![(0., 0.); count];
+            for a in 0..count {
+                for b in 0..a {
+                    let (x, y) = (places[a].0 - places[b].0, places[a].1 - places[b].1);
+                    let far = (x * x + y * y).max(1e-6);
+                    let force = near * near / far;
+                    push[a] = (push[a].0 + x * force, push[a].1 + y * force);
+                    push[b] = (push[b].0 - x * force, push[b].1 - y * force);
+                }
+                // Groups without a link between them do not drift away from each other.
+                let (x, y) = (places[a].0 - WIDE / 2., places[a].1 - 0.5);
+                push[a] = (push[a].0 - x * 1.2, push[a].1 - y * 1.2);
+            }
+            for (a, b) in &edges {
+                let (x, y) = (places[*a].0 - places[*b].0, places[*a].1 - places[*b].1);
+                let force = x.hypot(y) / near;
+                push[*a] = (push[*a].0 - x * force, push[*a].1 - y * force);
+                push[*b] = (push[*b].0 + x * force, push[*b].1 + y * force);
+            }
+            let most = 0.08 * (1. - step as f64 / STEPS as f64) + 0.002;
+            for (place, (x, y)) in places.iter_mut().zip(push) {
+                let length = x.hypot(y).max(1e-9);
+                let step = (length * 0.2).min(most) / length;
+                *place = (place.0 + x * step, place.1 + y * step);
+            }
+        }
+        let bounds = |values: &mut dyn Iterator<Item = f64>| {
+            values.fold((f64::MAX, f64::MIN), |(low, high), v| {
+                (low.min(v), high.max(v))
+            })
+        };
+        let (left, right) = bounds(&mut places.iter().map(|p| p.0));
+        let (top, bottom) = bounds(&mut places.iter().map(|p| p.1));
+        let edge = 0.04 + RING.0 * rings as f64 + if rings > 0 { 0.06 } else { 0. };
+        let fit = |value: f64, low: f64, high: f64| {
+            // One or two notes stay in the middle.
+            let room = (1. - 2. * edge) * ((high - low) / 0.3).min(1.);
+            0.5 + ((value - low) / (high - low).max(1e-9) - 0.5) * room
+        };
+        for (index, (x, y)) in linked.iter().zip(places) {
+            let node = &mut self.nodes[*index];
+            (node.x, node.y) = (fit(x, left, right), fit(y, top, bottom));
+        }
+        if linked.is_empty() {
+            // Nothing but unlinked notes stands in rows.
+            let across = (alone.len() as f64 * WIDE).sqrt().ceil().max(1.);
+            let down = (alone.len() as f64 / across).ceil().max(1.);
+            for (order, index) in alone.iter().enumerate() {
+                let order = order as f64;
+                let node = &mut self.nodes[*index];
+                node.x = ((order % across) + 0.5) / across;
+                node.y = ((order / across).floor() + 0.5) / down;
+            }
+            return;
+        }
+        for (ring, part) in alone.chunks(RING.1).enumerate() {
+            let inset = RING.0 * ring as f64;
+            let (wide, high) = ((1. - 2. * inset) * WIDE, 1. - 2. * inset);
+            let whole = 2. * (wide + high);
+            for (order, index) in part.iter().enumerate() {
+                let way = (order as f64 + 0.5) / part.len() as f64 * whole;
+                let (x, y) = if way < wide {
+                    (way, 0.)
+                } else if way < wide + high {
+                    (wide, way - wide)
+                } else if way < 2. * wide + high {
+                    (2. * wide + high - way, high)
+                } else {
+                    (0., whole - way)
+                };
+                let node = &mut self.nodes[*index];
+                (node.x, node.y) = (inset + x / WIDE, inset + y);
+            }
+        }
+    }
+
     fn hit(&self, x: f64, y: f64, width: i32, height: i32) -> Option<usize> {
         self.nodes
             .iter()
@@ -55,7 +170,7 @@ impl Graph {
         let color = area.style_context().color();
         let accent = area
             .style_context()
-            .lookup_color("accent_color")
+            .lookup_color("jade")
             .unwrap_or_else(|| gdk::RGBA::new(0.08, 0.58, 0.49, 1.0));
         let ink = |color: &gdk::RGBA, alpha| {
             cr.set_source_rgba(
@@ -79,17 +194,23 @@ impl Graph {
                 ink(&accent, 0.85);
             } else {
                 cr.set_line_width(1.0);
-                ink(&color, if selected.is_some() { 0.10 } else { 0.24 });
+                ink(&color, if selected.is_some() { 0.10 } else { 0.5 });
             }
             cr.move_to(x, y);
             cr.line_to(u, v);
             let _ = cr.stroke();
         }
         let mut labels = vec![];
+        // A name covers no other note.
+        let mut occupied: Vec<(f64, f64, f64, f64)> = vec![];
         for (index, node) in self.nodes.iter().enumerate() {
             let (x, y) = node.point(width, height);
             let highlight = selected == Some(index) || node.path == current;
-            let radius = 4.0 + (node.degree as f64).sqrt().min(7.0);
+            let radius = match node.degree {
+                0 => 3.0,
+                degree => 4.0 + (degree as f64).sqrt().min(7.0),
+            };
+            occupied.push((x - radius, y - radius, x + radius, y + radius));
             if highlight {
                 ink(&accent, 0.23);
                 cr.arc(x, y, radius + 6.0, 0.0, std::f64::consts::TAU);
@@ -99,7 +220,8 @@ impl Graph {
             if active {
                 ink(&accent, 1.0);
             } else {
-                ink(&color, if selected.is_some() { 0.32 } else { 0.76 });
+                let plain = if node.degree == 0 { 0.5 } else { 0.76 };
+                ink(&color, if selected.is_some() { 0.32 } else { plain });
             }
             cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
@@ -109,30 +231,56 @@ impl Graph {
                     highlight,
                     node.degree,
                     index,
-                    x,
-                    y + radius + 3.0,
+                    (x, y),
+                    radius,
                 ));
             }
         }
         // Prefer the focused note, then the most connected notes when labels overlap.
         labels
             .sort_by_key(|&(hover, active, degree, ..)| std::cmp::Reverse((hover, active, degree)));
-        let mut occupied = Vec::new();
-        for (_, _, _, index, x, y) in labels {
-            let text = area.create_pango_layout(Some(&self.nodes[index].label));
+        for (_, _, _, index, (x, y), radius) in labels {
+            let node = &self.nodes[index];
+            // The one under the pointer also says where it is.
+            let name = if selected == Some(index) {
+                node.path.strip_suffix(".md").unwrap_or(&node.path)
+            } else {
+                &node.label
+            };
+            let text = area.create_pango_layout(Some(name));
             text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            text.set_width(150 * gtk::pango::SCALE);
+            let widest = if selected == Some(index) { 320 } else { 150 };
+            text.set_width(widest * gtk::pango::SCALE);
             let (w, h) = text.pixel_size();
             let (w, h) = (f64::from(w), f64::from(h));
-            let x = (x - w / 2.0).clamp(0.0, (f64::from(width) - w).max(0.0));
-            if occupied
-                .iter()
-                .any(|&(l, t, r, b)| x < r && x + w > l && y < b && y + h > t)
-            {
+            let middle = (x - w / 2.0).clamp(0.0, (f64::from(width) - w).max(0.0));
+            let free = |x: f64, y: f64| {
+                x >= 0.0
+                    && x + w <= f64::from(width)
+                    && y >= 0.0
+                    && y + h <= f64::from(height)
+                    && !occupied
+                        .iter()
+                        .any(|&(l, t, r, b)| x < r && x + w > l && y < b && y + h > t)
+            };
+            // Below the note, or else above it or beside it.
+            let below = (middle, y + radius + 3.0);
+            let places = [
+                below,
+                (middle, y - radius - 3.0 - h),
+                (x + radius + 5.0, y - h / 2.0),
+                (x - radius - 5.0 - w, y - h / 2.0),
+            ];
+            let place = places.into_iter().find(|(x, y)| free(*x, *y));
+            // The one under the pointer always has its name.
+            let place = place.or((selected == Some(index)).then_some(below));
+            let Some((x, y)) = place else {
                 continue;
-            }
+            };
             occupied.push((x - 3.0, y, x + w + 3.0, y + h + 1.0));
             let snapshot = gtk::Snapshot::new();
+            let quiet = node.degree == 0 && selected != Some(index) && node.path != current;
+            let color = color.with_alpha(if quiet { 0.75 } else { 1.0 });
             snapshot.append_layout(&text, &color);
             if let Some(node) = snapshot.to_node() {
                 let _ = cr.save();
@@ -164,12 +312,6 @@ impl GraphWindow {
     fn highlight(&self, index: Option<usize>) {
         if self.selected.replace(index) != index {
             self.canvas.set_cursor_from_name(index.map(|_| "pointer"));
-            let graph = self.graph.borrow();
-            self.canvas.set_tooltip_text(
-                index
-                    .and_then(|i| graph.nodes.get(i))
-                    .map(|n| n.path.as_str()),
-            );
             self.canvas.queue_draw();
         }
     }
@@ -195,6 +337,15 @@ impl GraphWindow {
                 .call("graph", args)
                 .await
                 .and_then(|r| Ok(serde_json::from_value::<Graph>(r)?));
+            let result = match result {
+                Ok(mut graph) => gio::spawn_blocking(move || {
+                    graph.arrange();
+                    graph
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!(t("Core process stopped."))),
+                Err(error) => Err(error),
+            };
             let Some(view) = view.upgrade().filter(|v| v.revision.get() == revision) else {
                 return Ok(());
             };
@@ -210,7 +361,7 @@ impl GraphWindow {
                 view.list.remove(&row);
             }
             for node in &graph.nodes {
-                let label = caption(&node.path);
+                let label = caption(explorer::note_title(&node.path));
                 label.set_tooltip_text(Some(&node.path));
                 label.set_margin_start(8);
                 label.set_margin_end(8);
@@ -218,16 +369,16 @@ impl GraphWindow {
                 label.set_margin_bottom(6);
                 view.list.append(&label);
                 if let Some(row) = label.parent() {
-                    speak_as(&row, &node.path);
+                    speak_as(&row, explorer::note_title(&node.path));
                 }
             }
             let message = if graph.nodes.is_empty() {
-                t("No matches").to_owned()
+                t("No results").to_owned()
             } else if graph.truncated {
                 tr!("Showing the first {0} notes", graph.nodes.len())
             } else {
                 tr!(
-                    "{0} notes · {1} links",
+                    "Notes: {0} · Links: {1}",
                     graph.nodes.len(),
                     graph.edges.len()
                 )
@@ -236,6 +387,16 @@ impl GraphWindow {
             view.graph.replace(graph);
             view.canvas.set_sensitive(true);
             view.list.set_sensitive(true);
+            if !view.query.text().trim().is_empty() {
+                // Enter opens the note that stands first among those with the words.
+                let words = open::words(&view.query.text());
+                let fits = |index: i32| {
+                    let graph = view.graph.borrow();
+                    let node = graph.nodes.get(index as usize);
+                    node.is_some_and(|node| open::has_all(&open::key(&node.path), &words)) as u8
+                };
+                open::choose_best(&view.list, fits);
+            }
             view.canvas.queue_draw();
             Ok(())
         });
@@ -277,7 +438,7 @@ impl Ui {
         }
         body.append(&controls);
         let area = gtk::Box::new(Horizontal, 8);
-        let canvas = named(gtk::DrawingArea::new(), t("Graph view"));
+        let canvas = named(gtk::DrawingArea::new(), t("Graph"));
         let viewport = gtk::ScrolledWindow::builder()
             .hexpand(true)
             .vexpand(true)
@@ -293,8 +454,9 @@ impl Ui {
         body.append(&area);
         let status = caption("");
         body.append(&status);
-        let dialog = self.dialog(t("Graph view"), &body);
+        let dialog = self.dialog(t("Graph"), &body);
         commands::dismiss_filter(&dialog, &query);
+        open::steer(&query, &list);
         dialog.set_default_size(960, 650);
         dialog.add_button(t("Close"), gtk::ResponseType::Close);
         let view = Rc::new(GraphWindow {
@@ -442,6 +604,30 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlinked_notes_stand_around_the_linked_ones() {
+        let nodes: Vec<_> = (0..60)
+            .map(|n| {
+                let degree = if n < 12 { 2 } else { 0 };
+                json!({"path":format!("{n}.md"),"label":"","x":0.5,"y":0.5,"degree":degree})
+            })
+            .collect();
+        let edges: Vec<_> = (0..12)
+            .map(|n| json!({"source":n,"target":(n + 1) % 12}))
+            .collect();
+        let graph = json!({"nodes":nodes,"edges":edges,"truncated":false});
+        let mut graph: Graph = serde_json::from_value(graph).unwrap();
+        graph.arrange();
+        let edge = |node: &Node| node.x.min(node.y).min(1. - node.x).min(1. - node.y);
+        assert!(graph.nodes[..12].iter().all(|node| edge(node) > 0.2));
+        assert!(graph.nodes[12..].iter().all(|node| edge(node) < 0.1));
+        for (index, a) in graph.nodes[..12].iter().enumerate() {
+            for b in &graph.nodes[..index] {
+                assert!((a.x - b.x).hypot(a.y - b.y) > 0.04);
+            }
+        }
+    }
 
     #[test]
     fn hit_test_tracks_zoom_and_chooses_the_nearest_node() {

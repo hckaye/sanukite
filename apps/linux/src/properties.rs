@@ -169,7 +169,7 @@ impl Ui {
                 }
                 // GtkSourceView updates its Undo action as the buffer changes.
                 ui.set_editable(true);
-                apply_change(ui.text.upcast_ref(), source.as_str(), &next);
+                apply_change(ui.text().upcast_ref(), source.as_str(), &next);
             }
             Ok(())
         });

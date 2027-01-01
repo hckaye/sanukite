@@ -36,15 +36,19 @@ impl Ui {
             .connect_preedit_changed(move |_, text| active.set(!text.is_empty()));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let send = self.send.clone();
+        let ui = self.clone();
         keys.connect_key_pressed(move |_, key, _, modifiers| {
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
                 && modifiers & gtk::accelerator_get_default_mod_mask()
                     == gdk::ModifierType::CONTROL_MASK
                 && !composing.get()
-                && send.is_sensitive()
             {
-                send.emit_clicked();
+                if ui.send.is_sensitive() {
+                    ui.send.emit_clicked();
+                } else {
+                    // The panel says above what is missing. The key goes on to its button.
+                    ui.assistant.show_way();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -65,7 +69,7 @@ impl Ui {
         });
     }
     pub async fn toggle_agent(&self) -> Result<()> {
-        self.chat.set_visible(!self.chat.is_visible());
+        self.show_panel(&self.chat, !self.chat.is_visible());
         if self.chat.is_visible() {
             self.prompt.grab_focus();
             self.check_agents().await?

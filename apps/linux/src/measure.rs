@@ -135,10 +135,10 @@ impl Measurement {
                 blank || opened.path == NOTE,
                 "The note is not the one that was open before"
             );
-            let before = ui.text.char_count();
+            let before = ui.text().char_count();
             ui.insert("あ");
             ensure!(
-                ui.text.char_count() == before + 1 && ui.dirty.get(),
+                ui.text().char_count() == before + 1 && ui.dirty.get(),
                 "The character was not accepted"
             );
             let ready = since_start();

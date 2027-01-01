@@ -23,6 +23,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,6 +33,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 @RunWith(AndroidJUnit4::class)
@@ -176,6 +178,41 @@ class DeskTest {
             try { until("the top of the next panel", 10) { shown(tr("HTML apps and source")) && shown("$name/page-10.html") } }
             finally { pages.deleteRecursively() }
             onMain { desk.closePanel() }
+        }
+    }
+
+    @Test fun theButtonsOfAConflictAreBelowItsFoldedComparison() {
+        fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =
+            listOf(node) + (0 until node.childCount).mapNotNull(node::getChild).flatMap(::nodes)
+        fun window() = instrumentation.uiAutomation.rootInActiveWindow?.let(::nodes).orEmpty()
+        fun shown(text: String) = window().any { it.text?.toString() == text }
+        fun field() = window().any { node -> node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } }
+        /** A small screen has to scroll a little. */
+        fun reach(what: String, test: () -> Boolean) = until(what, 20) {
+            test() || run {
+                val down = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN
+                window().firstOrNull { down in it.actionList }?.performAction(down.id)
+                Thread.sleep(400)
+                test()
+            }
+        }
+        val rows = (1..400).joinToString(",") { """{"kind":"local","text":"行 $it"}""" }
+        fun conflict(name: String) = JSONObject("""{"id":"$name","path":"$name.md","local":"一","remote":"二",
+            "choices":["both","local","remote","manual"],"compare":{"summary":"違い $name","legend":"","rows":[$rows]}}""")
+        started { desk ->
+            onMain {
+                desk.records = List(200) { conflict("競合 $it") }
+                desk.panel = Panel.CONFLICT
+            }
+            try {
+                until("the first conflict") { shown("違い 競合 0") && shown(tr("Show all lines ({0})", 400)) }
+                for (button in listOf("Keep both", "Use this device’s", "Use the synced one", "Merge by hand"))
+                    reach(button) { shown(tr(button)) }
+                assertFalse("The field waits until it is chosen", field())
+                val click = AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK
+                window().first { it.text?.toString() == tr("Merge by hand") && click in it.actionList }.performAction(click.id)
+                reach("the field") { field() }
+            } finally { onMain { desk.closePanel(); desk.records = emptyList() } }
         }
     }
 
@@ -677,6 +714,22 @@ class DeskTest {
         }
     }
 
+    @Test fun aSyncThatNobodyAskedForWaitsForTheWriting() {
+        withNote("朝\n") { desk, editor, _ ->
+            until("nothing to wait for") { onMain { desk.canSyncAlone } }
+            onMain {
+                editor.append("昼")
+                assertFalse("The text is not read or not saved yet", desk.canSyncAlone)
+                editor.snapshot()
+            }
+            until("the save") { onMain { !desk.dirty && desk.canSyncAlone } }
+            // Without a service there is nothing to keep up.
+            val done = onMain { MainScope().launch { desk.keepSyncing() } }
+            until("the end of it", 5) { done.isCompleted }
+            assertFalse(onMain { desk.syncRunning })
+        }
+    }
+
     @Test fun turningTheDeviceKeepsTheUndoHistory() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var desk: Desk
@@ -774,7 +827,7 @@ class DeskTest {
             // A phone has no room for both. The view itself works without it.
             scenario.onActivity { reader = NativeEditor(it, desk, editor) }
             fun mirrored() = onMain {
-                reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE, Drawn(-1, emptyList()), Drawn(-1, emptyList()))
+                reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE)
                 desk.annotationsReady && reader.text.toString() == editor.text.toString()
             }
             until("the reading view") { mirrored() }
@@ -897,7 +950,7 @@ class DeskTest {
                     View.MeasureSpec.makeMeasureSpec(editor.height, View.MeasureSpec.EXACTLY))
                 reader.layout(0, 0, editor.width, editor.height)
             }
-            fun update() = reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE, Drawn(-1, emptyList()), Drawn(-1, emptyList()))
+            fun update() = reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE)
             try {
                 until("the reading view") { onMain { update(); reader.text.toString() == text && reader.layout != null } }
                 onMain {
@@ -1067,6 +1120,42 @@ class DeskTest {
                 assertFalse(onMain { desk.dirty })
             } finally {
                 image.delete()
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
+    @Test fun theReadingViewLoadsPicturesAndNotesAsTheyComeNear() {
+        val id = UUID.randomUUID().toString()
+        val text = (1..30).joinToString("\n\n") { "$it\n\n![[図-$id-$it.png|200]]\n\n![[旅-$id-$it]]" } + "\n"
+        withNote(text) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val files = (1..30).flatMap { listOf(File(file.parentFile, "図-$id-$it.png"), File(file.parentFile, "旅-$id-$it.md")) }
+            fun pictures() = editor.text.getSpans(0, editor.length(), PictureSpan::class.java).toList()
+            fun notes() = editor.text.getSpans(0, editor.length(), NoteEmbedSpan::class.java).toList()
+            try {
+                for (next in files) if (next.name.endsWith(".md")) next.writeText("# 題\n一\n二\n")
+                    else next.outputStream().use { Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+                onMain { desk.refreshLibrary(); editor.setSelection(0); desk.mode = Mode.READ }
+                until("the first ones") { onMain { pictures().isNotEmpty() && notes().isNotEmpty() } }
+                Thread.sleep(1000)
+                assertTrue("The others wait", onMain { pictures().size < 30 && notes().size < 30 })
+                until("the last ones") {
+                    onMain { editor.scrollTo(0, (editor.layout.height - editor.height / 2).coerceAtLeast(0)) }
+                    Thread.sleep(300)
+                    onMain { pictures().any { it.link.target.contains("$id-30") && it.bitmap != null } && notes().any { it.note.link.target.endsWith("$id-30") } }
+                }
+                // On the way there, each one came near.
+                until("all of them", 60) {
+                    onMain { editor.scrollTo(0, (editor.scrollY - editor.height / 2).coerceAtLeast(0)) }
+                    Thread.sleep(300)
+                    onMain { pictures().size == 30 && notes().size == 30 }
+                }
+                until("the memory of those far away", 10) { onMain { pictures().count { it.bitmap != null } < 30 } }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally {
+                files.forEach { it.delete() }
                 onMain { desk.mode = mode; desk.refreshLibrary() }
             }
         }
@@ -1677,6 +1766,55 @@ class DeskTest {
             onMain { desk.trash() }
             until("the deletion") { onMain { !desk.busy && "$folder/夜.md" !in desk.tabs } }
             File(files, folder).deleteRecursively()
+        }
+    }
+
+    @Test fun aNoteThatCannotBeReadIsPassedOverAndNamedOnce() {
+        val folder = "飛ばす-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + folder)
+            fun path(name: String) = "$folder/$name.md"
+            fun step(what: String, run: () -> Unit) {
+                onMain(run)
+                until(what) { onMain { !desk.busy } }
+            }
+            fun spoil(name: String) = File(files, "$name.md").writeBytes(byteArrayOf(0x82.toByte(), 0xA0.toByte()))
+            fun named(name: String) = onMain { desk.problem.contains("$name”") || desk.problem.contains("$name」") }
+            files.mkdirs()
+            for (name in listOf("一", "二", "三", "四")) {
+                File(files, "$name.md").writeText("# 記録\n")
+                step(name) { desk.go(path(name)) }
+            }
+            spoil("三")
+            step("the way back") { desk.back() }
+            assertEquals(path("二"), onMain { desk.note.path })
+            assertTrue("The note is named", named("三"))
+            onMain { desk.problem = "" }
+            step("the way forward") { desk.forward() }
+            assertEquals(path("四"), onMain { desk.note.path })
+            step("the tab before") { desk.nextTab(-1) }
+            assertEquals(path("二"), onMain { desk.note.path })
+            step("the tab after") { desk.nextTab(1) }
+            assertEquals(path("四"), onMain { desk.note.path })
+            spoil("二")
+            step("the closed tab") { desk.closeTab() }
+            assertEquals(path("一"), onMain { desk.note.path })
+            assertFalse("Each one is named once", named("三"))
+            assertTrue(named("二"))
+            assertTrue(onMain { path("二") in desk.tabs && path("三") in desk.tabs })
+            onMain { desk.problem = "" }
+            // Whoever chooses it is told again.
+            step("its tab") { desk.go(path("三")) }
+            assertTrue(onMain { desk.problem.isNotEmpty() && desk.note.path == path("一") })
+            onMain { desk.problem = "" }
+            File(files, "一.md").delete()
+            until("another page", 20) { onMain { desk.sync(); !desk.busy && desk.note.path != path("一") } }
+            assertEquals("", onMain { desk.problem })
+            for (name in listOf("二", "三")) {
+                File(files, "$name.md").delete()
+                step("the tab of a note that is gone") { desk.closeTab(path(name)) }
+            }
+            files.deleteRecursively()
         }
     }
 

@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) { Workspace(desk, editor, store) }
                 FadeNews(desk, foreground)
                 LaunchedEffect(foreground, desk.canTransfer, desk.provider, desk.vaultName) {
-                    if (foreground) desk.watch()
+                    if (foreground) { if (desk.provider.isEmpty()) desk.watch() else desk.keepSyncing() }
                 }
                 LaunchedEffect(desk.ready, desk.busy, Inbox.waiting) {
                     if (desk.ready && !desk.busy) Inbox.take()?.let {
@@ -409,8 +409,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val list = rememberLazyListState()
     val sidebarList = rememberLazyListState()
     val prefs = d.preferences
-    val embeds = readingEmbeds(d)
-    val pictures = readingPictures(d)
     PdfReady(d)
     Writing(editor)
     fun checked(run: () -> Unit) {
@@ -504,7 +502,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     if (d.findOpen) FindBar(d, editor)
                     val column = if (prefs.limitWidth) Modifier.widthIn(max = 720.dp).fillMaxSize() else Modifier.fillMaxSize()
                     val show: (NativeEditor) -> Unit = {
-                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures,
+                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code,
                             color.onSurfaceVariant.toArgb())
                     }
                     Box(Modifier.weight(1f)) {
@@ -613,6 +611,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     else if (d.panel == Panel.COMMAND_LIST) CommandListPanel(d)
                     else if (d.panel == Panel.REVIEW) ProposalReview(d)
                     else if (d.panel == Panel.RECOVERY) History(d)
+                    else if (d.panel == Panel.CONFLICT) Conflicts(d)
                     else if (d.panel == Panel.SHORTCUTS) Shortcuts(d)
                     else if (d.panel == Panel.LICENCES) Licences(d)
                     else if (d.panel == Panel.OUTLINE) Outline(d, ::checked, d::closePanel)
@@ -635,7 +634,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                                     TextButton({ d.review(false) }) { Text(tr("Reject")) }
                                 }
                             }
-                            Panel.CONFLICT -> Conflicts(d)
                             Panel.ATTACHMENT -> AttachmentPreview(d)
                             Panel.SOURCES -> Sources(d) { path, open -> Item(path, run = open) }
                             else -> Unit
@@ -1076,7 +1074,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         OutlinedTextField(pin, { if (it.length <= 12) pin = it }, enabled = valid, label = { Text(tr("PIN (if required)")) },
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
             singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-        Button({ d.pair(invite, pin); invite = ""; pin = "" }, enabled = valid && !d.busy) { Text(tr("Connect and review")) }
+        Button({
+            d.pair(invite, pin)
+            // The invitation stays for another try. A few wrong PINs end it, so this one is typed anew.
+            pin = ""
+        }, enabled = valid && !d.busy) { Text(tr("Connect and review")) }
     }
 }
 @Composable private fun ColumnScope.ProposalReview(d: Desk) {
@@ -1149,69 +1151,4 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }.isSuccess
         if (!opened) d.problem = tr("No app can open this file type.")
     }) { Text(tr("Open in another app")) }
-}
-
-@Composable private fun Compare(title: String, text: String) {
-    Text(title, fontWeight = FontWeight.Bold)
-    SelectionContainer { Text(remember(text) { withoutFiles(text) }, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
-        .padding(10.dp)) }
-}
-@Composable private fun Conflicts(d: Desk) {
-    PanelTitle(tr("Sync conflicts"), d::closePanel)
-    if (d.records.isEmpty()) Hint(tr("No conflicts. A file that changed on two devices at once waits here."))
-    if (d.records.size > 1) {
-        var asking by remember { mutableStateOf(false) }
-        val title = tr("Keep both for all ({0})", d.records.size)
-        TextButton({ asking = true }, enabled = !d.busy) { Text(title) }
-        if (asking) AlertDialog(onDismissRequest = { asking = false }, title = { Text(title) },
-            text = { Text(tr("This keeps both versions of every file in the list. This device’s version gets a new name next to the other one.")) },
-            dismissButton = { TextButton({ asking = false }) { Text(tr("Cancel")) } },
-            confirmButton = { TextButton({ asking = false; d.keepAllConflicts() }) { Text(tr("Keep both")) } })
-    }
-    for (record in d.records) {
-        val id = record.getString("id")
-        Text(noteName(record.getString("path")), fontWeight = FontWeight.Medium)
-        fun version(key: String) = if (record.isNull(key)) tr("(deleted)") else record.getString(key)
-        val compare = remember(record) { record.optJSONObject("compare")?.let { Comparison(it) } }
-        var full by remember(id) { mutableStateOf(compare == null) }
-        if (compare != null) {
-            Differences(compare)
-            TextButton({ full = !full }) { Text(tr("Full text")) }
-        }
-        if (full) {
-            Compare(tr("This device"), version("local"))
-            Compare(tr("Sync destination"), version("remote"))
-        }
-        val choices = record.getJSONArray("choices").let { items ->
-            List(items.length()) { items.getString(it) }
-        }
-        val merged = d.merges[id] ?: if (record.isNull("local")) version("remote") else version("local")
-        var saving by remember(id) { mutableStateOf<String?>(null) }
-        if ("manual" in choices) OutlinedTextField(merged, { d.merges.put(id, record.getString("path"), it) }, label = { Text(tr("Merge by hand")) })
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            for (choice in choices) {
-                val title = when (choice) {
-                    "both" -> tr("Keep both")
-                    "local" -> tr("Use this device’s")
-                    "remote" -> tr("Use the synced one")
-                    else -> tr("Merge by hand")
-                }
-                TextButton({
-                    if (choice == "both") d.resolveConflict(id, choice, merged) else saving = choice
-                }) { Text(title) }
-            }
-        }
-        saving?.let { choice ->
-            val title = when (choice) {
-                "local" -> tr("Use this device’s version?")
-                "remote" -> tr("Use the synced version?")
-                else -> tr("Save the merged version?")
-            }
-            AlertDialog(onDismissRequest = { saving = null }, title = { Text(title) },
-                text = { Text(if (choice != "manual" && record.isNull(choice))
-                    tr("This file will be deleted.") else tr("This will replace both versions.")) },
-                dismissButton = { TextButton({ saving = null }) { Text(tr("Cancel")) } },
-                confirmButton = { TextButton({ saving = null; d.resolveConflict(id, choice, merged) }) { Text(tr("Apply")) } })
-        }
-    }
 }

@@ -105,7 +105,9 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
                      val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
                      val web: List<NoteLink> = emptyList(), val drawn: List<Span> = emptyList(),
-                     val drawable: List<LiveBlock> = emptyList(), val folds: List<Fold> = emptyList()) {
+                     val drawable: List<LiveBlock> = emptyList(), val folds: List<Fold> = emptyList(),
+                     /** The pictures and the notes of the reading view. */
+                     val shown: List<LiveBlock> = emptyList()) {
     val styles = MarkIndex(spans)
     val live = MarkIndex(drawn)
     val blocks = MarkIndex(drawable)
@@ -241,13 +243,6 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         response.getJSONArray("items").objects().map(::hit),
         if (response.isNull("next")) null else response.getString("next"))
 
-    internal fun noteEmbeds(path: String, text: String, parsed: Structure): List<NoteEmbed> {
-        // Use parsed ranges so an example inside code or escaped markup never becomes an embed.
-        val links = parsed.targets.asSequence().filter { embedsNote(text, it) }.take(8).toList()
-        if (links.isEmpty()) return emptyList()
-        val found = noteTexts(path, links.map { it.target }.distinct())
-        return links.mapNotNull { link -> found[link.target]?.let { NoteEmbed(link, it) } }
-    }
     /** The texts of at most eight embedded notes, by their target. */
     internal fun noteTexts(path: String, targets: List<String>): Map<String, NoteText> =
         list("noteEmbeds", "path" to path, "targets" to JSONArray(targets)).objects().associate {
@@ -405,7 +400,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
             (readingMarks(text, spans, hidden, links + web, drawnTables, embeds, comments) + letters).outside(long), drawnTables, drawnMath, web,
             (liveMarks(text, spans, hidden, links + web, embeds) + letters).outside(long),
-            liveBlocks(text, drawnTables, drawnMath, links).outside(long), folds)
+            liveBlocks(text, drawnTables, drawnMath, links).outside(long), folds, readingBlocks(text, links, drawnTables))
     }
 }
 

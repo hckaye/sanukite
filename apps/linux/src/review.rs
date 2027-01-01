@@ -35,6 +35,7 @@ impl Preview {
         pane.body.append(&message(t("Checking current version…")));
         ui.spawn(move |ui| async move {
             let current = ui.target(&item.path).await;
+            let deleted = current.is_err() && ui.lacks(&item.path).await;
             let texts = json!({"before":item.before,"after":item.after});
             let changed = ui.call("compare", texts).await?;
             if pane.request.get() != request {
@@ -43,8 +44,10 @@ impl Preview {
             clear(&pane.body);
             pane.body.append(&message(&item.path));
             let dirty = ui.unfinished(&item.path);
+            let gone = tr!("“{0}” was deleted.", explorer::note_title(&item.path));
             let status = match &current {
                 _ if dirty => t("Unsaved changes. Save and reopen."),
+                Err(_) if deleted => &gone,
                 Err(_) => t("Could not read the file. Check access permissions."),
                 Ok(page) if history && page.text != item.after => {
                     t("Changed since approval. Save the earlier version as a copy.")
@@ -215,6 +218,7 @@ impl Ui {
         let list = gtk::Box::new(Vertical, 5);
         panels.set_start_child(Some(&scroll(&list)));
         panels.set_position(350);
+        panels.set_wide_handle(true);
         let preview = Preview {
             body: gtk::Box::new(Vertical, 8),
             request: Default::default(),
@@ -253,6 +257,11 @@ impl Ui {
             .add_css_class("suggested-action");
         dialog.set_response_sensitive(gtk::ResponseType::Accept, false);
         dialog.set_response_sensitive(gtk::ResponseType::No, false);
+        let nothing = if history {
+            t("Nothing to undo. Changes that you approve appear here.")
+        } else {
+            t("No suggested changes. They wait here for your approval.")
+        };
         let mut groups = BTreeMap::<String, Vec<usize>>::new();
         let mut rows = Vec::new();
         let selected = Rc::new(Cell::new(0usize));
@@ -335,8 +344,11 @@ impl Ui {
             for check in &checks {
                 let (all, label) = (checks.clone(), group.downgrade());
                 check.connect_toggled(move |_| {
-                    let left = all.iter().any(|c| c.is_sensitive() && !c.is_active());
+                    // The whole window cannot be used while the chosen ones are carried out.
+                    let mut open = all.iter().filter(|c| c.get_sensitive()).peekable();
                     if let Some(group) = label.upgrade() {
+                        group.set_sensitive(open.peek().is_some());
+                        let left = open.any(|c| !c.is_active());
                         group.set_label(if left {
                             t("Select all")
                         } else {
@@ -376,11 +388,7 @@ impl Ui {
                 }
             }
             dialog.set_default_size(520, 230);
-            area.append(&crate::commands::nothing(if history {
-                t("Nothing to undo. Changes that you approve appear here.")
-            } else {
-                t("No suggested changes. They wait here for your approval.")
-            }));
+            area.append(&crate::commands::nothing(nothing));
         }
         // GTK 4.14 starts a dialog on its first text and GTK 4.8 on its first button. The
         // keyboard starts on the first choice of the list under both.
@@ -402,7 +410,12 @@ impl Ui {
             let mut done = 0;
             let mut pending = 0;
             // Preserve newest-first core order even though the UI groups sources.
-            for row in rows.iter().filter(|r| r.check.is_active()) {
+            let mut last = 0;
+            for (index, row) in rows.iter().enumerate() {
+                if !row.check.is_active() {
+                    continue;
+                }
+                last = index;
                 if root != self.root() {
                     break;
                 }
@@ -412,8 +425,8 @@ impl Ui {
                         changed |= action != "reject";
                         done += 1;
                         row.status.set_text(&status);
-                        row.check.set_active(false);
                         row.check.set_sensitive(action == "copy");
+                        row.check.set_active(false);
                         row.inspect.set_sensitive(action == "copy");
                     }
                     Err(error) => {
@@ -431,8 +444,24 @@ impl Ui {
                 preview.show(self, row.item.clone(), history);
             } else {
                 summary.set_text(&tr!("Completed: {0}", done));
-                preview.request.set(preview.request.get() + 1);
-                clear(&preview.body);
+                // The next one that waits, from the place of the last.
+                let next = (rows.iter().cycle().skip(last).take(rows.len()))
+                    .find(|row| row.check.get_sensitive());
+                // The keyboard goes on with it.
+                let focus = match next {
+                    Some(row) => Some(row.check.clone().upcast()),
+                    None => dialog.widget_for_response(gtk::ResponseType::Cancel),
+                };
+                gtk::prelude::GtkWindowExt::set_focus(&dialog, focus.as_ref());
+                if let Some(row) = next {
+                    mark(&open, &row.inspect);
+                    preview.show(self, row.item.clone(), history);
+                } else {
+                    preview.request.set(preview.request.get() + 1);
+                    clear(&preview.body);
+                    let words = crate::commands::nothing(nothing);
+                    preview.body.append(&words);
+                }
             }
         };
         preview.request.set(preview.request.get() + 1);

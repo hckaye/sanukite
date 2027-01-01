@@ -118,7 +118,7 @@ expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-o
 .preferences { padding:0 14px 16px 0; }
 stacksidebar, stacksidebar scrolledwindow, stacksidebar list { background:transparent; border:none; }
 stacksidebar row { border-radius:6px; padding:8px 12px; min-height:0; }
-.problem { color:@danger; }
+.problem, label.error { color:@danger; }
 .preferences .group { background:@canvas; border:1px solid @rule; border-radius:8px; padding:8px 16px; }
 .preferences .fact, .preferences .explains { color:@muted; }
 .preferences .explains { font-size:9.75pt; padding:4px 0 6px; }

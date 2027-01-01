@@ -32,7 +32,11 @@ impl Entry {
         start.set_ellipsize(gtk::pango::EllipsizeMode::End);
         start.set_max_width_chars(30);
         start.add_css_class("detail");
-        lines.append(&caption(&title));
+        // The time is what tells one version from the next, so it is never cut off.
+        let title = caption(&title);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        title.set_wrap(true);
+        lines.append(&title);
         lines.append(&start);
         lines
     }
@@ -56,7 +60,8 @@ impl Ui {
             && !page.path.is_empty();
 
         let layout = gtk::Paned::new(Horizontal);
-        layout.set_position(270);
+        layout.set_position((270. * settings::side_scale()) as i32);
+        layout.set_wide_handle(true);
         layout.set_vexpand(true);
         let list = named(gtk::ListBox::new(), t("Drafts and history"));
         list.add_css_class("versions");

@@ -32,6 +32,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 @RunWith(AndroidJUnit4::class)
@@ -674,6 +675,22 @@ class DeskTest {
             assertEquals("- [x] 牛乳32\n- [ ] 卵\n", text())
             onMain { editor.snapshot() }
             until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun aSyncThatNobodyAskedForWaitsForTheWriting() {
+        withNote("朝\n") { desk, editor, _ ->
+            until("nothing to wait for") { onMain { desk.canSyncAlone } }
+            onMain {
+                editor.append("昼")
+                assertFalse("The text is not read or not saved yet", desk.canSyncAlone)
+                editor.snapshot()
+            }
+            until("the save") { onMain { !desk.dirty && desk.canSyncAlone } }
+            // Without a service there is nothing to keep up.
+            val done = onMain { MainScope().launch { desk.keepSyncing() } }
+            until("the end of it", 5) { done.isCompleted }
+            assertFalse(onMain { desk.syncRunning })
         }
     }
 

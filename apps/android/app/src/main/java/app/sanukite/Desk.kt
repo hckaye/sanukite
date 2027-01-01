@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Parcelable
+import android.os.SystemClock
 import android.widget.EditText
 import androidx.compose.runtime.*
 import androidx.core.content.FileProvider
@@ -353,6 +354,20 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** Why the last sync did not finish. */
     var syncFailure by mutableStateOf("")
         private set
+    private val syncTrouble = SyncTrouble()
+    private fun tellSync(text: String) {
+        // It does not take the place of something that waits for the person. The sync panel has it as well.
+        if (failure.action == null) syncTrouble.say(text)?.let { failure = it }
+    }
+    private fun forgetSync() {
+        if (syncTrouble.over(failure)) problem = ""
+        syncFailure = ""
+    }
+    /** When the last sync ended, whether it worked or not. */
+    private var syncedAt = SystemClock.elapsedRealtime()
+    /** Whether a sync that nobody asked for disturbs nothing. What is being written begins one itself once it is saved. */
+    internal val canSyncAlone get() = ready && !busy && !syncRunning && !exporting && !edit.composing && !edit.pending &&
+        (!dirty || unsaved != null)
     var connection by mutableStateOf(if (external) "Device folder" else if (linked) "Checking connection" else "On this device")
     /** Something failed or waits for a decision. */
     var failure by mutableStateOf(Notice(""))
@@ -2711,7 +2726,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         linked = key.has()
         external = folders.linked(next.name)
         connection = if (external) "Device folder" else if (linked) "Checking connection" else "On this device"
-        syncFailure = ""
+        forgetSync()
         prefs.edit().putString("vault", vaultName).apply()
         stack.clear()
         ahead.clear()
@@ -3079,7 +3094,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         linkGeneration++
         syncGate = SyncGate.CHECKING
         linked = false
-        syncFailure = ""
+        forgetSync()
         connection = "On this device"
     }
     private fun rememberProvider(name: String, target: String) {
@@ -3170,7 +3185,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         val auth = waiting ?: return
         if (linked || busy || callback.isBlank() != auth.userCode.isNotEmpty()) return
-        if (auth.earliestMillis > android.os.SystemClock.elapsedRealtime()) {
+        if (auth.earliestMillis > SystemClock.elapsedRealtime()) {
             problem = tr("Try again a few seconds after signing in.")
             return
         }
@@ -3217,6 +3232,19 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 delay(backoff)
                 backoff = minOf(60000, backoff * 2)
             }
+        }
+    }
+    /** Most services do not tell when another device wrote something, and what could not be sent waits for the next attempt.
+     *  So the vault syncs again from time to time while the app is in front. */
+    suspend fun keepSyncing() {
+        if (!canTransfer || provider.isEmpty()) return
+        val selected = vault
+        while (selected === vault && canTransfer && provider.isNotEmpty()) {
+            val left = syncTrouble.pause - (SystemClock.elapsedRealtime() - syncedAt)
+            val spares = app.sparesPower()
+            if (left <= 0 && canSyncAlone && !spares) sync()
+            // Another sync can end meanwhile, and fail.
+            delay(if (spares) 30_000 else left.coerceIn(3_000, 30_000))
         }
     }
     private fun applySyncGate(gate: SyncGate): Boolean {
@@ -3268,8 +3296,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 val state = authenticated { db, secret -> db.obj("sync", "credentials" to secret) }
                 if (!applySyncGate(SyncGate.from(state))) return@task
                 BackgroundSync.authenticated(app, selected.name)
-                if (problem == syncFailure) problem = ""
-                syncFailure = ""
+                forgetSync()
                 connection = when {
                     state.getInt("conflicts") > 0 || state.getInt("drafts") > 0 -> "Needs attention"
                     state.getInt("pending") > 0 -> "Waiting to send"
@@ -3285,15 +3312,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     e is TemporaryFailure -> "Waiting to send"
                     else -> "Needs attention"
                 }
-                val known = syncFailure
                 syncFailure = e.forDisplay()
+                syncTrouble.failed(passes = e is TemporaryFailure)
                 // Every save tries again. The state beside the title says so, and the reason is in the
                 // sync panel. Only what needs the person interrupts, and only once.
-                if (e !is TemporaryFailure && syncFailure != known) throw e
+                if (e !is TemporaryFailure) tellSync(syncFailure)
             } finally {
                 if (selected === vault && currentCoroutineContext().isActive) {
                     syncing = null
                     syncRunning = false
+                    syncedAt = SystemClock.elapsedRealtime()
                     syncRevision++
                     if (syncAgain) { syncAgain = false; sync() }
                 }

@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) { Workspace(desk, editor, store) }
                 FadeNews(desk, foreground)
                 LaunchedEffect(foreground, desk.canTransfer, desk.provider, desk.vaultName) {
-                    if (foreground) desk.watch()
+                    if (foreground) { if (desk.provider.isEmpty()) desk.watch() else desk.keepSyncing() }
                 }
                 LaunchedEffect(desk.ready, desk.busy, Inbox.waiting) {
                     if (desk.ready && !desk.busy) Inbox.take()?.let {

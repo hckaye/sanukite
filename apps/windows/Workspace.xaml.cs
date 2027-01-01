@@ -406,9 +406,9 @@ public sealed partial class Workspace : UserControl
         }
         if (!closed && !closing) await ActivateVault(new Vault(root), first);
     }
-    private static async Task<bool> Answers(Vault place)
+    private static async Task<bool> Answers(Vault place, int seconds = 2)
     {
-        try { await place.Call<string[]>("list").WaitAsync(TimeSpan.FromSeconds(2)); return true; }
+        try { await place.Call<string[]>("list").WaitAsync(TimeSpan.FromSeconds(seconds)); return true; }
         catch (Exception problem) when (problem is TimeoutException or IOException) { return false; }
     }
     // The way back to the vault that did not answer. It is offered again until it does.
@@ -469,9 +469,11 @@ public sealed partial class Workspace : UserControl
         string? reason = null;
         try { initial = await next.FirstNote(prev).WaitAsync(TimeSpan.FromSeconds(5)); }
         catch (TimeoutException) { throw new IOException(Tr("The folder does not respond: {0}", next.Root)); }
-        catch (IOException e) when (e is not DirectoryNotFoundException && prev?.Active != null)
+        catch (UnreadableException problem)
         {
-            reason = e.Message;
+            // Only the note cannot be read, or nothing in the vault can.
+            if (!await Answers(next, 5)) throw new IOException($"{next.Root}: {problem.Message}");
+            reason = problem.Message;
         }
         if (!closed && !closing) await ActivateVault(next, initial, osFolder: osFolder, reason: reason);
     }

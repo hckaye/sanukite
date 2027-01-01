@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -90,6 +92,22 @@ public sealed partial class Workspace
             await Switch(fallback);
             Check(!Notice.IsOpen, "The reason belongs to its vault");
             prefs.Vaults.Single(known => known.Root == away).Active = "読めない.md";
+            // Nothing else in the vault can be read either, so the open one stays.
+            var (shut, kept) = (new DirectoryInfo(away), current);
+            var rights = shut.GetAccessControl();
+            var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+            rights.AddAccessRule(rule);
+            shut.SetAccessControl(rights);
+            string failure = "";
+            try { await Switch(away); }
+            catch (IOException e) { failure = e.Message; }
+            finally
+            {
+                rights.RemoveAccessRule(rule);
+                shut.SetAccessControl(rights);
+            }
+            Check(failure.StartsWith($"{away}: 読めない: ") && vault.Root == fallback && ReferenceEquals(current, kept),
+                $"A vault that does not show its notes does not open: {failure}");
             await Switch(away);
             await Task.Yield();
             Check(Told(), "The reason stays when the vault is chosen from the list");

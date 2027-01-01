@@ -391,6 +391,10 @@ public sealed partial class Workspace
             if (result == null || tick != serial || parsedAt == tick || composing || closed) return;
             parsed = result;
             parsedAt = tick;
+            // The looks know better than the text alone whether a name is written in code.
+            caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
+            if (LinkQueryStart(text, caret) is >= 0 and var name && CodeAt(text, name - 2) != InCode(text, name - 2, tick))
+                Guard(() => UpdateCompletions(text, caret));
             folds = FoldsOf(text, parsed);
             if (unfolding is { } hidden)
             {
@@ -1822,6 +1826,46 @@ public sealed partial class Workspace
         if (bracket < 0) return -1;
         return text.AsSpan(bracket + 2, caret - bracket - 2).IndexOfAny(['\n', ']', '[', '|']) >= 0 ? -1 : bracket + 2;
     }
+    // Brackets in code begin no link. Right after a letter was typed its looks are not known yet, and
+    // the text tells it.
+    private bool InCode(string text, int at, long tick) => parsedAt == tick && parsed != null
+        ? parsed.Spans.Any(span => span.Kind == "code" && span.Start <= at && at < span.End) : CodeAt(text, at);
+    // Whether this place is behind an open fence or between backticks in its line.
+    private static bool CodeAt(string text, int at)
+    {
+        int first = LineStart(text, at), open = 0;
+        char fence = ' ';
+        for (int start = TextChange.BodyStart(text); start < first; start = LineEnd(text, start) + 1)
+        {
+            var line = text.AsSpan(start, LineEnd(text, start) - start).TrimStart(" \t>");
+            // A fence can also begin in the first line of an item.
+            if (open == 0) line = line.TrimStart(" \t>-+*0123456789.)");
+            if (line.IsEmpty || line[0] is not ('`' or '~') || open > 0 && line[0] != fence) continue;
+            var rest = line.TrimStart(line[0]);
+            int run = line.Length - rest.Length;
+            if (open > 0) { if (run >= open && rest.IsWhiteSpace()) open = 0; }
+            else if (run >= 3 && (line[0] == '~' || !rest.Contains('`'))) (fence, open) = (line[0], run);
+        }
+        if (open > 0) return true;
+        int end = LineEnd(text, at);
+        int Ticks(int from)
+        {
+            int to = from;
+            while (to < end && text[to] == '`') ++to;
+            return to - from;
+        }
+        for (int i = first; i < at; ++i)
+        {
+            int run = Ticks(i);
+            if (run == 0) continue;
+            int close = i + run;
+            while (close < end && Ticks(close) is var other && other != run) close += Math.Max(1, other);
+            if (close < end && at < close) return true;
+            // Without another end these are only signs.
+            i = (close < end ? close + run : i + run) - 1;
+        }
+        return false;
+    }
     // Whether the line of this place begins as a row of a table, also in a quote.
     private static bool InRow(string text, int at) => text.AsSpan(LineStart(text, at)).TrimStart(" \t>") is ['|', ..];
     // A row can also begin without a bar. Then the table around it tells.
@@ -1874,6 +1918,7 @@ public sealed partial class Workspace
         var mine = finishing = new(serial, caret, [key]);
         var (owner, note, text) = (vault, current!, Snapshot());
         int start = LinkQueryStart(text, caret);
+        if (start >= 0 && InCode(text, start - 2, serial)) start = -1;
         Candidate[] found;
         try { found = start < 0 ? [] : await NamesFor(owner, text, start, caret); }
         finally { if (finishing == mine) finishing = null; }
@@ -1934,13 +1979,13 @@ public sealed partial class Workspace
     {
         int start = !suggests || composing || Editor.FocusState == FocusState.Unfocused ||
             Editor.TextDocument.Selection.EndPosition != Editor.TextDocument.Selection.StartPosition ? -1 : LinkQueryStart(text, caret);
-        if (start < 0) { CloseCompletions(); return; }
-        int ticket = ++completionTicket;
         long tick = serial;
+        if (start < 0 || InCode(text, start - 2, tick)) { CloseCompletions(); return; }
+        int ticket = ++completionTicket;
         var owner = vault;
         var found = await NamesFor(owner, text, start, caret);
         if (ticket != completionTicket || owner != vault || composing || closed) return;
-        if (found.Length == 0) { CloseCompletions(); return; }
+        if (found.Length == 0 || InCode(text, start - 2, tick)) { CloseCompletions(); return; }
         linkStart = start;
         candidatesAt = (caret, tick);
         candidates = found;

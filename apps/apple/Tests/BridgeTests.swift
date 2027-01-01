@@ -4007,7 +4007,7 @@ final class BridgeTests: XCTestCase {
         lands("[[海|うみ]]¦と", "み]]", 1)
         for inside in 1...3 { lands("と¦![[図.png]]と", "![[図", inside) }
         for inside in 1...2 { lands("と¦[外](", "[外]", inside) }
-        for inside in [0, 2, 8] { lands("---\n¦## 題", "---\ntags", inside) }
+        for inside in [0, 2, 8] { lands("---¦\n## 題", "---\ntags", inside) }
     }
 
     func testADropKeepsToBlankLinesAndGoesBesideLinksInTheSourceToo() async throws {
@@ -4378,7 +4378,7 @@ final class BridgeTests: XCTestCase {
         desk.attach([.file(report), .file(report)])
         try await waitForDesk(desk, inventory: true)
         // Another file of the same name gets a number, and the same one is not copied twice.
-        XCTAssertEqual(editor.snippets, ["![[\(folder)報告.pdf]]", "![[\(folder)報告 2.pdf]]\n![[\(folder)報告 2.pdf]]"])
+        XCTAssertEqual(editor.edits.map(\.replacement), ["![[\(folder)報告.pdf]]", "![[\(folder)報告 2.pdf]]\n![[\(folder)報告 2.pdf]]"])
         XCTAssertNil(desk.progress)
         XCTAssertEqual(desk.problem, "")
 
@@ -4394,8 +4394,8 @@ final class BridgeTests: XCTestCase {
         try Data("本文".utf8).write(to: note)
         desk.attach([.file(note), .picture { pixel }], at: 0)
         try await waitForDesk(desk, inventory: true)
-        XCTAssertEqual(editor.edits.count, 1)
-        XCTAssertTrue(editor.edits.first?.replacement.hasPrefix("![[" + folder) == true)
+        XCTAssertEqual(editor.edits.count, 3)
+        XCTAssertTrue(editor.edits.last?.replacement.hasPrefix("![[" + folder) == true)
         // The word about the one that stays outside names it, and goes by itself.
         XCTAssertEqual(desk.news?.text, tr("“{0}” could not be attached. {1}", "旅.md", tr("Copy a note into the folder of the vault to open it here.")))
         XCTAssertEqual(desk.problem, "")
@@ -4409,7 +4409,45 @@ final class BridgeTests: XCTestCase {
         XCTAssertTrue(words[0].contains("海.xyz"), words[0])
         XCTAssertTrue(["This file type can’t be attached.", "この種類のファイルは添付できません。"].contains { words[0].hasSuffix($0) }, words[0])
         XCTAssertEqual(words.last, tr("“{0}” could not be attached. {1}", "資料", tr("Folders cannot be attached.")))
-        XCTAssertEqual(editor.snippets.count, 2)
+        XCTAssertEqual(editor.edits.count, 3)
+    }
+
+    @MainActor
+    func testLinksToFilesKeepTheBlockThatTheyMeetWhole() async throws {
+        let desk = Desk(), editor = InsertRecorder()
+        desk.ready = true
+        desk.editor = editor
+        /// The text after the links came to the sign, which then stands for the caret.
+        func put(_ links: String, into marked: String) throws -> String {
+            let sign = (marked as NSString).range(of: "¦")
+            desk.source = (marked as NSString).replacingCharacters(in: sign, with: "")
+            desk.selection = NSRange(location: sign.location, length: 0)
+            let before = editor.edits.count
+            XCTAssertTrue(desk.insertLinks(links))
+            XCTAssertEqual(editor.edits.count, before + 1)
+            let edit = try XCTUnwrap(editor.edits.last)
+            // Nothing that was there is written again.
+            XCTAssertEqual(edit.range.length, 0, marked)
+            XCTAssertEqual(edit.selection.length, 0)
+            let done = NSMutableString(string: desk.source)
+            done.replaceCharacters(in: edit.range, with: edit.replacement)
+            done.insert("¦", at: edit.selection.location)
+            return done as String
+        }
+        let table = "🌊\n\n| 名 | 図 |\n|---|---|\n", two = "![[海.png|60]]\n![[山.png]]"
+        XCTAssertEqual(try put(two, into: "海¦と山"), "海![[海.png|60]]\n![[山.png]]¦と山")
+        XCTAssertEqual(try put(two, into: table + "| 海¦ | |\n\n終"), table + "| 海![[海.png\\|60]] ![[山.png]]¦ | |\n\n終")
+        XCTAssertEqual(try put(two, into: table + "| 海 | |\n¦"), table + "| 海 | |\n\n![[海.png|60]]\n![[山.png]]¦")
+        XCTAssertEqual(try put(two, into: "```\nx\n```¦\n終"), "```\nx\n```\n![[海.png|60]]\n![[山.png]]¦\n終")
+        // Something that is let go over the properties goes below them.
+        let noted = "---\ntags: 海\n---\n# 題", place = try await parsed(noted).opening(at: 5, in: noted as NSString)
+        let marked = (noted as NSString).replacingCharacters(in: NSRange(location: place, length: 0), with: "¦")
+        XCTAssertEqual(try put("[[./旅]]", into: marked), "---\ntags: 海\n---\n[[./旅]]¦\n# 題")
+        // What is selected gives way to them.
+        desk.source = "海と山"
+        XCTAssertTrue(desk.insertLinks("![[a.png]]", at: NSRange(location: 1, length: 1)))
+        XCTAssertEqual(editor.edits.last?.range, NSRange(location: 1, length: 1))
+        XCTAssertEqual(editor.edits.last?.replacement, "![[a.png]]")
     }
 
     func testWordsAndCharactersAreCountedAsPeopleSeeThem() throws {
@@ -4481,6 +4519,19 @@ final class BridgeTests: XCTestCase {
         try await edit(text + "]] の件", caret: caret.location + 5)
         XCTAssertTrue(desk.matching.isEmpty)
         XCTAssertFalse(desk.completeChosen(at: NSRange(location: caret.location + 5, length: 0)))
+        // Brackets in code begin no link, so that a key there keeps its own meaning.
+        for (code, typed) in [("```\nm = [[", "```\nm = [["), ("~~~sh\n[[ -f x ]]\n~~~\n", "~~~sh\n[[ -f x"), ("    [[会", "    [[会"),
+                              ("海 `[[会` 山", "海 `[[会")] {
+            try await edit(code, caret: (typed as NSString).length)
+            XCTAssertTrue(desk.matching.isEmpty, code)
+            XCTAssertFalse(desk.completeChosen(at: NSRange(location: (typed as NSString).length, length: 0)))
+        }
+        // Behind code, and in the properties, they do.
+        for (words, typed) in [("```\nx\n```\n[[会", "```\nx\n```\n[[会"), ("`x` [[会", "`x` [[会"),
+                               ("---\nup: \"[[会\"\n---\n", "---\nup: \"[[会")] {
+            try await edit(words, caret: (typed as NSString).length)
+            XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"], words)
+        }
     }
 
     func testSuggestionsStayInsideTheEditorNextToTheLine() {

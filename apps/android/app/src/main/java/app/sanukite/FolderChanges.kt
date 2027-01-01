@@ -26,6 +26,22 @@ const val MAX_FOLDER_FILE = 50L * 1024 * 1024
 const val MAX_PICKED_ATTACHMENT = 20L * 1024 * 1024
 class FolderSizeException(limit: Long) : Exception(tr("File size limit: {0} MiB", limit / (1024 * 1024)))
 
+/** The mark that the opened folder of a vault could not be reached. What is written meanwhile stays in this app and no later
+ *  look finds it, so the mark stays as well until all of the folder was compared, also after a restart. */
+internal class FolderAway(private val read: () -> Boolean, private val write: (Boolean) -> Unit) {
+    val noted get() = read()
+    fun note() = write(true)
+    fun forget() = write(false)
+    /** Compares all of the folder. Only a comparison that comes to its end takes the mark away. Each file that could not be
+     *  read is one of its results, so the folder must be there at the end too: the [fault] says why it is not. */
+    suspend fun <T> compared(comparison: suspend () -> T, fault: suspend () -> Exception?): Pair<T, Exception?> {
+        val found = comparison()
+        val gone = fault()
+        if (gone == null) forget()
+        return found to gone
+    }
+}
+
 fun managedPath(path: String, attachmentTypes: Set<String>): Boolean {
     val ext = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
     return ext == "md" || ext in attachmentTypes

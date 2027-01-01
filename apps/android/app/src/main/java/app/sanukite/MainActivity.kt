@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
         foreground = false
         editor.snapshot()
         desk.checkpoint(editor.composing)
+        desk.keepSource()
         super.onPause()
     }
     override fun onDestroy() {
@@ -418,7 +419,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     }
     val pickers = rememberPickers(d)
     LaunchedEffect(d.ready, d.busy, d.attaching, d.picked) {
-        if (d.ready && !d.busy) d.attachPicked { editor.replace(it) }
+        if (d.ready && !d.busy) d.attachPicked { editor.insertLinks(it) }
     }
     val rescue = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) {
         if (it != null) d.rescue(it)

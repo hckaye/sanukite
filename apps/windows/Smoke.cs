@@ -64,10 +64,11 @@ public sealed partial class Workspace
                 Notice.Message == $"フォルダーが見つかりません：{away}\n中のノートは失われていません。開けるまでは「オフラインメモ」に書けます。",
                 "The start says which folder is missing and offers two ways on");
             Insert("留守のメモ\n");
-            await Task.Yield();
+            await Until(() => Task.FromResult(dirty), "The text control tells that it changed");
             await Save();
-            Check(current!.Path == "留守のメモ.md" && prefs.Vaults[0].Root == away && prefs.Vaults[^1].Root == vault.Root,
-                "The vault that is away is the one to open next time");
+            Check(current!.Path == "留守のメモ.md", $"Writing goes on while the vault is away: {current.Path}");
+            Check(prefs.Vaults[0].Root == away && prefs.Vaults[^1].Root == vault.Root,
+                $"The vault that is away is the one to open next time: {string.Join(", ", prefs.Vaults.Select(known => Path.GetFileName(known.Root)))}");
             void Retry() => ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)
                 new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
             Notice.Message = "";
@@ -76,6 +77,22 @@ public sealed partial class Workspace
             Directory.CreateDirectory(away);
             Retry();
             await Until(() => Task.FromResult(!navigating && vault.Root == away), "The vault opens once its folder is back");
+            // The last note cannot be read, and its vault is fine.
+            await File.WriteAllBytesAsync(Path.Combine(away, "読めない.md"), [0x82, 0xa0]);
+            prefs.Select(away).Active = "読めない.md";
+            var unread = new Vault(away).FirstNote(prefs.Vaults[0]);
+            await Task.WhenAny(unread);
+            resume = new(prefs, away, unread);
+            bool Told() => vault.Root == away && current is { Version: "", Text: "" } && !Editor.IsReadOnly && Notice is { IsOpen: true, Severity: InfoBarSeverity.Warning,
+                Message: "読めない: このファイルは UTF-8 の文章ではありません。", ActionButton: null };
+            await RestoreFirst(Vault.OfflineFolder);
+            Check(Told(), "A vault whose last note cannot be read opens with a new one and the reason");
+            await Switch(fallback);
+            Check(!Notice.IsOpen, "The reason belongs to its vault");
+            prefs.Vaults.Single(known => known.Root == away).Active = "読めない.md";
+            await Switch(away);
+            await Task.Yield();
+            Check(Told(), "The reason stays when the vault is chosen from the list");
             await Switch(fallback);
             prefs.Vaults.RemoveAll(known => known.Root == away || known.Root == Vault.OfflineFolder);
             Notice.IsOpen = false;
@@ -418,6 +435,14 @@ public sealed partial class Workspace
                 Check(candidates is [{ Kind: "new", Insert: "まだ書いていない話", Label: "新しいノートへのリンク：まだ書いていない話" }],
                     "A name without a note can be linked");
                 CloseCompletions();
+                while (document.CanUndo() && Source() != beforeLink) document.Undo();
+                document.Selection.SetRange(beforeLink.Length, beforeLink.Length);
+                Insert("\n\n```\nm = [[次");
+                await Render();
+                for (int n = 0; n < 50 && parsedAt != serial; ++n) await Task.Delay(40);
+                await UpdateCompletions(Snapshot(), document.Selection.StartPosition);
+                Check(parsedAt == serial && suggests && candidates.Length == 0 && CompletionBox is not { IsOpen: true } && !EditKey(Windows.System.VirtualKey.Enter),
+                    "Brackets in code offer no names, and Enter breaks the line");
                 while (document.CanUndo() && Source() != beforeLink) document.Undo();
             }
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });

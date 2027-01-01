@@ -36,6 +36,24 @@ class LocalTest {
         assertEquals(EditLines("- [ ] ", "朝\n- [ ] 昼", ""), editLines("tasks", EditLines("", "朝\n昼", "")))
     }
 
+    @Test fun linksToFilesKeepTheBlockThatTheyMeet() {
+        val table = "| 絵 | 名 |\n|--|--|\n"
+        val links = "![[浜|60.png]]\n![[空.png]]"
+        fun put(before: String, after: String) = editLines("insert", EditLines(before, "", after), links = links)
+        assertEquals(EditLines("$table| ![[浜\\|60.png]] ![[空.png]]", "", " | 海 |\n"), put("$table| ", " | 海 |\n"))
+        assertEquals(EditLines("$table| 一 | 海 |\n\n$links", "", ""), put("$table| 一 | 海 |\n", ""))
+        assertEquals(EditLines("```\nx\n```\n$links", "", "\n終わり"), put("```\nx\n```", "\n終わり"))
+    }
+
+    @Test fun codeIsToldFromPropertiesAndText() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "code-" + UUID.randomUUID())
+        fun inCode(text: String) = db.parse(text, "旅.md").inCode(text, text.lastIndexOf("[["))
+        for (code in listOf("# 朝\n\n```\nm = [[", "```sh\n[[ -f x ]]\n```\n", "朝 `m = [[`", "- 一\n\n      [[", "> ~~~\n> [[\n> ~~~"))
+            assertTrue(code, inCode(code))
+        for (text in listOf("朝 [[", "```\nx\n```\n[[", "`x` [[", "---\ncover: [[浜\n---\n", "> ```\n> x\n[["))
+            assertEquals(text, false, inCode(text))
+    }
+
     @Test fun theAddressesOfANoteAreFoundInTextAndTables() {
         val text = "🌸 [朝](https://example.com/a) と https://example.com/b\n\n| 名 |\n|--|\n| [夜](https://example.com/c) |\n"
         val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "web-" + UUID.randomUUID()).parse(text, "旅.md")

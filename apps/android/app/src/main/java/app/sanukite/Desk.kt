@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Parcelable
+import android.widget.EditText
 import androidx.compose.runtime.*
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -431,7 +432,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     /** Text, selection and undo history of the source editor while its view is rebuilt. Memory only. */
     var sourceState: Parcelable? = null
+    /** Unsaved text from before the app ended, which the editor begins with in place of that of [sourceFile]. */
+    var sourceDraft: String? = null
+    /** The view that the source is edited in. */
+    var sourceField: EditText? = null
     private var sourceEdits = 0
+    internal val keptSources = KeptSources(File(app.noBackupFilesDir, "unsaved-source.json"))
+    /** The unsaved source is in [keptSources] too. */
+    private var sourceKept = false
     var matching by mutableStateOf<List<Candidate>>(emptyList())
     /** The typed link text [matching] was computed for. */
     var matchingQuery = ""
@@ -1262,7 +1270,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** Candidates for the name after "[[". They keep their place until the next ones arrive. */
     private suspend fun suggest(text: String, offset: Int, path: String, rev: Long) {
         val typed = if (mode == Mode.READ) null else linkQuery(text, offset)
-        if (typed == null) { dismissMatching(); return }
+        // Two brackets in code are no link, and Enter breaks the line there.
+        if (typed == null || structure.inCode(text, offset - typed.length - 2)) { dismissMatching(); return }
         // The core ranks notes, aliases and headings of any note identically on every OS.
         // A very long note uses its saved copy for its own headings.
         val row = inRow(text, offset) || structure.inTable(offset)
@@ -1628,31 +1637,52 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private suspend fun showSource(path: String) {
         val previous = page
         val entry = path.takeIf(::pageFile)
-        val (file, opened) = io { db ->
+        val (file, kept, opened) = io { db ->
             previous?.let { runCatching { db.closePage(it) } }
             // A page that cannot be displayed still opens as source, where it can be repaired.
-            db.source(path) to entry?.let { runCatching { db.openPage(it) } }
+            Triple(db.source(path), keptSources.find(db.name, path), entry?.let { runCatching { db.openPage(it) } })
         }
         sourceEntry = entry
         page = opened?.getOrNull()
         pageError = opened?.exceptionOrNull()?.forDisplay("Couldn’t display this page.").orEmpty()
-        sourceFile = file
-        sourceState = null
-        sourceDirty = false
         sourceLeaving = null
-        sourceNotice = ""
         sourceShown = entry == null
-        sourceLoad++
+        beginSource(file, kept)
         panel = Panel.APP
+    }
+    /** Shows a file that was just read, with the changes that were not saved before the app ended. */
+    private fun beginSource(file: Note, kept: KeptSource?) {
+        sourceKept = kept != null
+        val draft = kept?.takeIf { it.text != file.text }
+        // With the version that they were made in, a save never writes over what came into the file since.
+        sourceFile = if (draft == null) file else Note(file.path, draft.base, draft.version)
+        if (draft == null) forgetSource() else sourceShown = true
+        sourceState = null
+        sourceDraft = draft?.text
+        sourceDirty = draft != null
+        sourceNotice = if (draft == null) "" else tr("Your unsaved changes from last time are here.") +
+            if (draft.version == file.version) "" else "\n" + tr("This file changed outside the app. Review both versions when you save.")
+        sourceLoad++
+    }
+    /** Keeps unsaved source until it is saved or discarded. Not on a worker: Android may end the app right after this. */
+    fun keepSource() {
+        val file = sourceFile ?: return
+        val text = sourceField?.text?.toString() ?: return
+        if (sourceDirty) runCatching {
+            keptSources.keep(KeptSource(vault.name, file.path, file.version, file.text, text))
+            sourceKept = true
+        }
+    }
+    private fun forgetSource() {
+        val file = sourceFile ?: return
+        if (!sourceKept) return
+        sourceKept = false
+        runCatching { keptSources.forget(vault.name, file.path) }
     }
     fun editSource(path: String) = leaveSource {
         task {
-            val file = io { it.source(path) }
-            sourceFile = file
-            sourceState = null
-            sourceDirty = false
-            sourceNotice = ""
-            sourceLoad++
+            val (file, kept) = io { it.source(path) to keptSources.find(it.name, path) }
+            beginSource(file, kept)
         }
     }
     fun sourceEdited() {
@@ -1672,6 +1702,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         when (save) {
             true -> saveSource(text, next)
             false -> {
+                forgetSource()
                 sourceState = null
                 sourceDirty = false
                 sourceLoad++
@@ -1704,6 +1735,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         sourceFile = saved
         sourceDirty = edits != sourceEdits
+        if (!sourceDirty) forgetSource() else if (sourceKept) keepSource()
         sourceNotice = ""
         if (opened != null) {
             page = opened.getOrNull()
@@ -1755,6 +1787,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         sourceEntry = null
         sourceFile = null
         sourceState = null
+        sourceDraft = null
+        sourceKept = false
         sourceDirty = false
         sourceLeaving = null
         sourceNotice = ""
@@ -1865,25 +1899,27 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         Inbox.Daily -> openDailyNote()
         is Inbox.Shared -> transition(leaving = true) {
-            val target = untitled()
             val attached = mutableListOf<String>()
+            val saved = mutableListOf<Note>()
             val folder = attachmentFolder
-            val saved = io { db ->
-                for (file in request.files) {
-                    val path = childPath(folder, file.name)
-                    file.inputStream().use {
-                        db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
+            try {
+                io { db ->
+                    for (file in request.files) {
+                        val path = childPath(folder, file.name)
+                        file.inputStream().use {
+                            db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
+                        }
+                        attached += path
                     }
-                    attached += path
+                    val first = (request.texts.take(1) + attached.map { "![[$it]]" }).joinToString("\n\n")
+                    for (text in listOf(first) + request.texts.drop(1)) saved += db.saveNew(untitled().path, text + "\n")
                 }
-                val parts = listOf(request.text) + attached.map { "![[$it]]" }
-                db.saveNew(target.path, parts.filter { it.isNotEmpty() }.joinToString("\n\n", postfix = "\n"))
-            }
-            withContext(Dispatchers.IO) { request.files.forEach { it.parentFile?.deleteRecursively() } }
-            openCreated(saved, editBlank = true)
-            if (external) {
-                attached.forEach(::reconcile)
-                reconcile(saved.path)
+                withContext(Dispatchers.IO) { request.files.forEach { it.parentFile?.deleteRecursively() } }
+                openCreated(saved.last(), editBlank = true)
+            } finally {
+                // One that cannot be kept does not hold back those before it.
+                if (external) (attached + saved.map { it.path }).forEach(::reconcile)
+                if (saved.size < request.texts.size) refreshLibrary(index = false)
             }
         }
     }
@@ -2549,7 +2585,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         leaveFolder()
         io { folders.detach(it.name) }
         external = false
-        folderAway = false
+        folderAway.forget()
         forgetAway()
         folderIssues = emptyList()
         connection = "On this device"
@@ -2585,13 +2621,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     if (selected !== vault || !external) return@withLock
                     if (!again) problem = ""
                     connection = "Comparing files"
-                    folderIssues = withContext(Dispatchers.IO) {
-                        if (uri != null) folders.reconnect(selected.name, uri)
-                        folders.scan(selected, ::editing)
-                    }
-                    connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs attention"
-                    folderAway = false
-                    forgetAway()
+                    val (issues, fault) = folderAway.compared({
+                        withContext(Dispatchers.IO) {
+                            if (uri != null) folders.reconnect(selected.name, uri)
+                            folders.scan(selected, ::editing)
+                        }
+                    }, ::folderFault)
+                    folderIssues = issues
+                    connection = if (issues.isEmpty()) "Folder up to date" else "Needs attention"
+                    if (fault == null) forgetAway() else missFolder(fault)
                 }
             } catch (cancel: CancellationException) { connection = "Comparison stopped"; throw cancel }
             catch (e: Exception) {
@@ -2609,9 +2647,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     /** The opened folder could not be reached. What is written meanwhile stays here, and all of it is compared once the
      *  folder is back, also after a restart. */
-    private var folderAway: Boolean
-        get() = prefs.getBoolean("$vaultName.folderAway", false)
-        set(value) { prefs.edit().apply { if (value) putBoolean("$vaultName.folderAway", true) else remove("$vaultName.folderAway") }.apply() }
+    private val folderAway = FolderAway({ prefs.getBoolean("$vaultName.folderAway", false) }) { away ->
+        prefs.edit().apply { if (away) putBoolean("$vaultName.folderAway", true) else remove("$vaultName.folderAway") }.apply()
+    }
     /** What was said about that since the vault was opened. */
     private var awayNotice: Notice? = null
     private suspend fun folderFault(): Exception? =
@@ -2619,7 +2657,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** Says once which folder is missing, and every time when the person [asked]. */
     private fun missFolder(fault: Exception, asked: Boolean = false) {
         connection = "Reconnect folder"
-        folderAway = true
+        folderAway.note()
         if (awayNotice != null && !asked) return
         // Trying again does not bring a permission back.
         val refused = fault is SecurityException
@@ -2641,8 +2679,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         looking = task {
             try {
                 val found = io { folders.outside(it) }
-                if (folderAway) {
-                    folderAway = false
+                if (folderAway.noted) {
                     forgetAway()
                     scanFolder()
                     return@task

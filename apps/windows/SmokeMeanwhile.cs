@@ -96,6 +96,18 @@ public sealed partial class Workspace
         check(!Copying && !Source().Contains("待った") && (await vault.Read("待つ.md")).Text.StartsWith($"頭![[{session.AttachmentFolder}/待った.pdf]]前"), "A note that was left gets its link in the file");
         await Open("待つ.md");
         check(Source().StartsWith("頭![[") && !dirty, "It is there when the note comes back");
+        const string grid = "| a | b |\n| --- | --- |\n| 1 | 2 |";
+        await Open((await vault.Save(new("表だけ.md", grid, ""))).Path);
+        doc.Selection.SetRange(grid.Length, grid.Length);
+        found = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        attaching = AttachAll(() => found.Task);
+        await Open("待つ.md");
+        string below = Path.Combine(folder, "別の場所", "表の下.pdf");
+        await File.WriteAllTextAsync(below, "%PDF-1.7\n%5\n");
+        found.SetResult([new("表の下.pdf", below), new("表の下.pdf", below)]);
+        await attaching;
+        string link = $"![[{session.AttachmentFolder}/表の下.pdf]]";
+        check((await vault.Read("表だけ.md")).Text == $"{grid}\n\n{link}\n{link}", "Links come below the table of a note that was left");
         string provisional = Blank().Path;
         LoadNote(new(provisional, "", ""));
         found = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -172,6 +184,13 @@ public sealed partial class Workspace
         check(Source() == "[[合わせる]]\nと書く" + rest && doc.Selection.StartPosition == 12, "What is written before the names come stays behind the name, and no key is lost");
         check(Finish("[[合", "[[合う", 2, 3, 4, "合わせる") == (2, 4, "合わせる]]う", 8, 9) && Finish("[[合|別]] 後", "[[合う|別]] 後", 2, 3, 4, "合わせる") == (2, 8, "合わせる|別]]う", 10, 11) &&
             Finish("[[合", "[[", 2, 3, 2, "合わせる") == null, "A late name takes its own letters and no others");
+        while (doc.CanUndo()) doc.Undo();
+        await Task.Yield();
+        doc.Selection.SetRange(0, 0);
+        Insert("```\n[[合");
+        await Task.Yield();
+        await CompleteNewest(VirtualKey.Enter);
+        check(Source().StartsWith("```\n[[合\n"), "In code the key breaks the line");
         while (doc.CanUndo()) doc.Undo();
         await Task.Yield();
         await Save();

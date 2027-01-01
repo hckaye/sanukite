@@ -1713,6 +1713,44 @@ class DeskTest {
         }
     }
 
+    @Test fun linksToFilesKeepATableAndCodeInOneStepToUndo() {
+        val text = "| 絵 | 名 |\n|--|--|\n| 一 | 海 |\n\n```\nx\n```\n終わり"
+        withNote(text) { desk, editor, _ ->
+            fun put(at: Int) = onMain {
+                editor.setSelection(at)
+                editor.insertLinks("![[浜.png]]\n![[空.png]]")
+                val now = editor.text.toString()
+                assertEquals("The caret is behind the links", "![[空.png]]", now.substring(0, editor.selectionStart).takeLast(10))
+                editor.onTextContextMenuItem(android.R.id.undo)
+                assertEquals(text, editor.text.toString())
+                now
+            }
+            assertEquals(text.replace("一", "一![[浜.png]] ![[空.png]]"), put(text.indexOf("一") + 1))
+            assertEquals(text.replace("海 |\n", "海 |\n\n![[浜.png]]\n![[空.png]]\n"), put(text.indexOf("海 |") + 3))
+            assertEquals(text.replace("x\n```", "x\n```\n![[浜.png]]\n![[空.png]]"), put(text.indexOf("\n終わり")))
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun twoBracketsInCodeOfferNoNotes() {
+        withNote("```sh\nm = \n```\n\n終わり ") { desk, editor, _ ->
+            fun type(at: Int, words: String) {
+                onMain { editor.requestFocus(); editor.setSelection(at); editor.text.insert(at, words) }
+                until("the looks") { onMain { desk.annotationsReady && editor.text.toString() == desk.source } }
+            }
+            val name = "[[新しい-" + UUID.randomUUID()
+            type(onMain { editor.length() }, name)
+            until("the list") { onMain { desk.canComplete } }
+            type(onMain { editor.text.indexOf("m = ") } + 4, name)
+            until("the end of the list") { onMain { !desk.canComplete } }
+            Thread.sleep(500)
+            assertFalse(onMain { desk.canComplete })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
     @Test fun aSuggestionForANoteThatIsGoneSaysSo() {
         val name = "提案-" + UUID.randomUUID()
         started { desk ->
@@ -1772,6 +1810,77 @@ class DeskTest {
             until("the deletion") { onMain { !desk.busy } && !File(vault, path).exists() }
             File(vault, link).delete()
         }
+    }
+
+    @Test fun filesWithWordsThatAreSharedTogetherBecomeOneNoteEach() {
+        val name = "共有-" + UUID.randomUUID()
+        val context = instrumentation.targetContext
+        started { desk ->
+            val vault = File(context.filesDir, "vaults/" + onMain { desk.vaultName })
+            val photo = File(context.cacheDir, "shared/${UUID.randomUUID()}/$name.jpg").apply { parentFile!!.mkdirs(); writeText(name) }
+            onMain { desk.receive(Inbox.Shared(listOf("# $name 朝\n\n本文", "# $name 昼"), listOf(photo))) }
+            until("the last note") { onMain { !desk.busy && desk.note.path == "$name 昼.md" } }
+            val link = onMain { desk.attachmentFolder }.let { if (it.isEmpty()) "$name.jpg" else "$it/$name.jpg" }
+            assertEquals("# $name 朝\n\n本文\n\n![[$link]]\n", File(vault, "$name 朝.md").readText())
+            assertEquals("# $name 昼\n", File(vault, "$name 昼.md").readText())
+            until("the list") { onMain { desk.entries.any { it.path == "$name 朝.md" } } }
+            for (path in listOf("$name 朝.md", "$name 昼.md")) {
+                onMain { desk.trash(path) }
+                until("the deletion of $path") { onMain { !desk.busy } && !File(vault, path).exists() }
+            }
+            File(vault, link).delete()
+        }
+    }
+
+    @Test fun unsavedSourceIsOfferedAgainAfterTheAppEnded() {
+        val path = "色-" + UUID.randomUUID() + ".css"
+        val saved = "p { color: teal }\n"
+        val edited = "p { color: navy }\n"
+        val newer = "p { color: red }\n"
+        val again = tr("Your unsaved changes from last time are here.")
+        lateinit var file: File
+        started { desk -> file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path) }
+        file.writeText(saved)
+        /** Starts the app, opens the source and ends the app again. */
+        fun opened(work: (Desk, () -> String) -> Unit) = started { desk ->
+            onMain { desk.openSource(path) }
+            until("the source") { onMain { desk.panel == Panel.APP && desk.sourceField != null } }
+            work(desk) { onMain { desk.sourceField!!.text.toString() } }
+        }
+        fun kept(desk: Desk) = onMain { desk.keptSources.find(desk.vaultName, path)?.text }
+        try {
+            opened { desk, text ->
+                onMain { desk.keepSource() }
+                assertEquals(null, kept(desk))
+                onMain { desk.sourceField!!.setText(edited) }
+                assertEquals(edited, text())
+            }
+            opened { desk, text ->
+                assertEquals(edited to again, text() to onMain { desk.sourceNotice })
+                assertTrue(onMain { desk.sourceDirty && desk.sourceShown })
+                assertEquals(saved, file.readText())
+                onMain { desk.saveSource(edited) }
+                until("the save") { onMain { !desk.sourceDirty } }
+                assertEquals(edited to null, file.readText() to kept(desk))
+                onMain { desk.sourceField!!.setText(saved) }
+            }
+            // What came into the file since is not written over, and who discards the changes is not asked again.
+            file.writeText(newer)
+            opened { desk, text ->
+                assertEquals(saved, text())
+                assertTrue(onMain { desk.sourceNotice.startsWith(again + "\n") })
+                onMain { desk.saveSource(saved) }
+                until("the refusal") { onMain { desk.problem.isNotEmpty() } }
+                assertEquals(newer to saved, file.readText() to kept(desk))
+                onMain { desk.problem = ""; desk.closePanel(); desk.settleSource(false, "") }
+                assertEquals(Panel.CLOSED to null, onMain { desk.panel } to kept(desk))
+            }
+            opened { desk, text ->
+                assertEquals(newer to "", text() to onMain { desk.sourceNotice })
+                assertFalse(onMain { desk.sourceDirty })
+                onMain { desk.closePanel() }
+            }
+        } finally { file.delete() }
     }
 
     @Test fun aNameIsCheckedBeforeItIsUsedAndANoteWithoutOneCanBeClosed() {

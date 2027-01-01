@@ -47,7 +47,7 @@ impl Bar {
             .hexpand(true)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .lines(3)
+            .lines(6)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         if !problem {
@@ -172,10 +172,22 @@ impl Ui {
         let waits = self.notice.lost.get();
         self.notice.show(message, true, None);
         if message == t(LOST) {
-            self.notice.lost.set(true);
-            if !waits {
-                self.await_vault();
-            }
+            self.keep_waiting(waits);
+        }
+    }
+    /// A note that cannot be saved because the folder is away is saved once it is back.
+    pub fn report_unsaved(&self, message: &str, error: &str, run: impl Fn(&Ui) + 'static) {
+        let waits = self.notice.lost.get();
+        self.report_with(message, t("Save as another note…"), run);
+        if error == t(LOST) {
+            self.keep_waiting(waits);
+        }
+        self.notice.unsaved.set(true);
+    }
+    fn keep_waiting(&self, waits: bool) {
+        self.notice.lost.set(true);
+        if !waits {
+            self.await_vault();
         }
     }
     /// Takes the word away once the folder is back, as after a disk was connected again.
@@ -188,7 +200,13 @@ impl Ui {
                 let back = gio::spawn_blocking(move || folder.is_dir()).await;
                 if back.is_ok_and(|back| back) && ui.notice.lost.take() {
                     ui.show_panel(&ui.notice.area, false);
-                    ui.spawn(|ui| async move { ui.refresh().await });
+                    ui.spawn(|ui| async move {
+                        // What was written meanwhile goes into the file now.
+                        if ui.dirty.get() && !ui.composing.get() {
+                            ui.save_or_tell(false).await;
+                        }
+                        ui.refresh().await
+                    });
                 }
             }
         });

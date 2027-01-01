@@ -1247,14 +1247,14 @@ impl Ui {
         }
         if error.to_string() == t(CHANGED) {
             self.report_with(&error.to_string(), t("Review"), Self::compare_versions);
+            self.notice.unsaved.set(true);
         } else {
-            self.report_with(
+            self.report_unsaved(
                 &tr!("Could not save: {0}", error),
-                t("Save as another note…"),
+                &error.to_string(),
                 Self::save_as_another,
             );
         }
-        self.notice.unsaved.set(true);
     }
     /// Shows the text that could not be saved beside the one in the file.
     fn compare_versions(&self) {

@@ -793,6 +793,14 @@ xdotool key ctrl+End
 xdotool type --delay 60 fish
 await grep -Fxq fish links/journey/market.md
 test ! -e links/trip
+echo 'Saving by itself what was written while the folder of the vault was away'
+mv links drive
+xdotool type --delay 60 er
+sleep 2
+xdotool type --delay 60 man
+sleep 2
+mv drive links
+await grep -Fxq fisherman links/journey/market.md
 xdotool key ctrl+w
 sleep 1
 xdotool key ctrl+w

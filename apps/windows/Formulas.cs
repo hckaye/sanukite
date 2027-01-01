@@ -34,6 +34,8 @@ public sealed partial class Workspace
     private readonly List<PreviewArea> previewAreas = [];
     // Marked words, by the first and the last piece of their paragraph.
     private readonly List<(Paragraph Line, int First, int Last)> previewMarked = [];
+    // Draws the grounds again in the cells of tables that have marked words and a formula.
+    private readonly List<Action> markedCells = [];
     private double formulaRoom;
 
     private double FormulaSize(Formula formula) =>
@@ -151,6 +153,10 @@ public sealed partial class Workspace
         foreach (var (_, grid, wanted, least, _) in previewTables)
             if (least != null) MeasureCells(grid, wanted, least);
         FitPreview();
+        if (markedCells.Count == 0) return;
+        // A cell keeps its size where another one sets the width of the column.
+        Preview.UpdateLayout();
+        foreach (var draw in markedCells) draw();
     }
 
     // A narrower or wider page breaks long formulas at other places.
@@ -209,7 +215,7 @@ public sealed partial class Workspace
         foreach (var (line, first, last) in previewMarked.Take(500))
         {
             if (last >= line.Inlines.Count) continue;
-            foreach (var row in RowsOf(Inner(line.Inlines[first]).ContentStart, Inner(line.Inlines[last]).ContentEnd))
+            foreach (var row in RowsOf(line.Inlines[first], line.Inlines[last]))
                 PreviewAreas.Children.Add(MarkGround(new(row.X + left, row.Y, row.Width, row.Height)));
         }
     }

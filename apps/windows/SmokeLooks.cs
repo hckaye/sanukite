@@ -145,6 +145,14 @@ public sealed partial class Workspace
         await Open("表の式の外.md");
         await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of formulas in a table of another note");
         check(previewTables is [var inner] && AllDrawn(inner.Grid), "A note inside another one draws them too");
+        // The heading sets the width of this column, so the cell keeps its size when the picture comes.
+        string marked = $"| {new string('長', 30)} |\n|--|\n| ==$\\displaystyle\\displaystyle\\displaystyle x$== |";
+        await Open((await vault.Save(new("印の式.md", marked, ""))).Path);
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of a marked formula in a table");
+        var pair = (Grid)previewTables[0].Grid.Children.OfType<Border>().Last().Child;
+        double[] grounds = [.. ((Canvas)pair.Children[0]).Children.OfType<Border>().Select(ground => ground.Width)];
+        check(Line(pair)?.Inlines is [var sign] && Drawn(sign) && grounds.All(width => width < 60),
+            $"The ground behind a marked formula in a cell is as wide as its picture ({string.Join(", ", grounds)})");
 
         SelectMode("live");
         await Open("表の式.md");

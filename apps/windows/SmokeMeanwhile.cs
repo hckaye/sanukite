@@ -96,6 +96,18 @@ public sealed partial class Workspace
         check(!Copying && !Source().Contains("待った") && (await vault.Read("待つ.md")).Text.StartsWith($"頭![[{session.AttachmentFolder}/待った.pdf]]前"), "A note that was left gets its link in the file");
         await Open("待つ.md");
         check(Source().StartsWith("頭![[") && !dirty, "It is there when the note comes back");
+        const string grid = "| a | b |\n| --- | --- |\n| 1 | 2 |";
+        await Open((await vault.Save(new("表だけ.md", grid, ""))).Path);
+        doc.Selection.SetRange(grid.Length, grid.Length);
+        found = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        attaching = AttachAll(() => found.Task);
+        await Open("待つ.md");
+        string below = Path.Combine(folder, "別の場所", "表の下.pdf");
+        await File.WriteAllTextAsync(below, "%PDF-1.7\n%5\n");
+        found.SetResult([new("表の下.pdf", below), new("表の下.pdf", below)]);
+        await attaching;
+        string link = $"![[{session.AttachmentFolder}/表の下.pdf]]";
+        check((await vault.Read("表だけ.md")).Text == $"{grid}\n\n{link}\n{link}", "Links come below the table of a note that was left");
         string provisional = Blank().Path;
         LoadNote(new(provisional, "", ""));
         found = new(TaskCreationOptions.RunContinuationsAsynchronously);

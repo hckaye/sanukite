@@ -102,7 +102,11 @@ public sealed partial class Workspace
         public string? Links;
         // They could not be written. They wait until their note is opened.
         public bool Stuck;
-        public string Filled => string.Concat(text.AsSpan(0, Start), Links, text.AsSpan(End));
+        public string Filled()
+        {
+            var placed = WithLinks(text, Start, End, Links!);
+            return placed.Before + placed.After;
+        }
 
         public void Follow(string now)
         {
@@ -137,16 +141,8 @@ public sealed partial class Workspace
             if (!ready || navigating || !open && writingLinks > 0 || open && (composing || dialogOpen || Editor.IsReadOnly)) { await Task.Delay(50); continue; }
             landings.Remove(place);
             if (!open) { await WriteLinks(place); continue; }
-            if (prefs.Mode == "read" && !sheetVisible) ToggleReading();
             place.Follow(Snapshot());
-            var (doc, links, tick) = (Editor.TextDocument, place.Links!, serial);
-            var (from, to) = (doc.Selection.StartPosition, doc.Selection.EndPosition);
-            int Shift(int at) => at < place.Start ? at : at < place.End ? place.Start + links.Length : at + links.Length - (place.End - place.Start);
-            doc.GetRange(place.Start, place.End).SetText(TextSetOptions.None, links);
-            doc.Selection.SetRange(Shift(from), Shift(to));
-            // The reading view hides the text control, which may then not tell that it changed.
-            if (tick == serial) Edited();
-            if (from <= place.End && to >= place.Start) Keep(false, new(0, Aim.Caret));
+            PutLinks(place.Links!, place.Start, place.End);
         }
     }
     private async Task WriteLinks(Landing place)
@@ -157,7 +153,7 @@ public sealed partial class Workspace
             // A new note that was left without words begins with its files.
             if (place.Unnamed)
             {
-                var (provisional, filled) = (place.Note, place.Filled);
+                var (provisional, filled) = (place.Note, place.Filled());
                 var saved = await place.Owner.SaveNew(new(provisional, filled, ""));
                 // Other files that were on their way to it follow it to its name.
                 foreach (var other in landings.Where(other => other.Unnamed && other.Note == provisional && other.Owner.Root == place.Owner.Root))
@@ -170,7 +166,7 @@ public sealed partial class Workspace
             {
                 var note = await place.Owner.Read(place.Note);
                 place.Follow(note.Text);
-                await SaveOrJoin(place.Owner, note, note with { Text = place.Filled });
+                await SaveOrJoin(place.Owner, note, note with { Text = place.Filled() });
             }
             if (closed || !OfVault(place)) return;
             // It can have been opened meanwhile.

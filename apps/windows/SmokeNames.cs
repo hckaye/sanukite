@@ -876,6 +876,41 @@ public sealed partial class Workspace
         check(Snapshot().Contains("![[添付/報告.pdf]]\n[[./版]]"), "A file of the vault is linked where it is");
         await Save();
 
+        // Tables and code that the links meet stay whole.
+        const string one = "![[添付/報告.pdf]]", two = "![[添付/報告 2.pdf]]", grid = "| a | b |\n| --- | --- |\n| 甲 | 乙 |";
+        List<Incoming> both = [.. new[] { "報告.pdf", "報告 2.pdf" }.Select(name => new Incoming(name, Path.Combine(vault.Root, "添付", name)))];
+        var doc = Editor.TextDocument;
+        async Task Write(string marked)
+        {
+            doc.GetRange(0, Source().Length).SetText(Microsoft.UI.Text.TextSetOptions.None, marked.Replace("^", ""));
+            await Task.Yield();
+            doc.Selection.SetRange(marked.IndexOf('^'), marked.IndexOf('^'));
+        }
+        bool Stands(string marked) => Source() == marked.Replace("^", "") && doc.Selection.StartPosition == marked.IndexOf('^') && doc.Selection.EndPosition == marked.IndexOf('^');
+        foreach (var (before, after) in new[]
+        {
+            (grid.Replace("甲", "甲^") + "\n", grid.Replace("甲", $"甲{one} {two}^") + "\n"),
+            (grid + "^", $"{grid}\n\n{one}\n{two}^"),
+            (grid + "\n^", $"{grid}\n\n{one}\n{two}^"),
+            ("```\nx\n```^\n続き", $"```\nx\n```\n{one}\n{two}^\n続き")
+        })
+        {
+            await Write(before);
+            await AttachAll(both);
+            check(Stands(after), $"Several files at: {before}");
+            doc.Undo();
+            check(Source() == before.Replace("^", ""), "The links are one step of Undo");
+            await Task.Yield();
+        }
+        await Write(grid + "^\n終わり");
+        DropLink(new Row("版.md", ""), grid.Length);
+        check(Stands($"{grid}\n\n[[./版]]^\n終わり"), "A note of the list that is dropped on the end of a table stands below it");
+        await Task.Yield();
+        await Write(grid + "\n\n終わり^");
+        PutLinks(one, 0, 0);
+        check(Stands($"{grid.Replace("| a", $"| {one}a")}\n\n終わり^"), "A caret elsewhere stays at its words");
+        await Task.Yield();
+
         // The clipboard of a test belongs to whoever uses the computer, so the package is read directly.
         byte[] pixel = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
         using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();

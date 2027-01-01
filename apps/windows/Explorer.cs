@@ -236,7 +236,8 @@ public sealed partial class Workspace
     {
         EndDrag();
         Editor.TextDocument.Selection.SetRange(at, at);
-        Insert(LinkFor(row));
+        PutLinks(LinkFor(row), at, at);
+        FocusEditor();
     }
     private void EndDrag()
     {

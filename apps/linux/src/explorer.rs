@@ -275,8 +275,7 @@ impl Ui {
         factory.connect_setup(|_, item| {
             let row = gtk::Box::new(Horizontal, 5);
             let arrow = icon(Icon::Note);
-            arrow.set_content_width(16);
-            arrow.set_content_height(16);
+            size_icon(&arrow, 16);
             let label = caption("");
             label.set_max_width_chars(24);
             let found = caption("");

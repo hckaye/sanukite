@@ -1,3 +1,4 @@
+/* Sizes of letters are in points, which follow the text size of the system: 9pt are 12px at the usual one. */
 /* The colors behind an @ are those of look.rs. The sidebar is dark in both themes. */
 window { background:@panel; color:@ink; }
 button, menubutton > button, combobox button, entry, dropdown > button { border-radius:6px; }
@@ -27,6 +28,8 @@ entry, spinbutton, searchentry {
 entry:focus-within, spinbutton:focus-within { outline:2px solid @jade; outline-offset:-1px; border-color:transparent; }
 entry > text > placeholder { color:@muted; opacity:1; }
 .dim-label { color:@muted; opacity:1; }
+/* The pictures of GTK are as large as the words beside them too. */
+entry image, spinbutton button image { -gtk-icon-size:12pt; }
 spinbutton button { background:transparent; border-color:transparent; border-radius:0; }
 switch { background:@canvas; border:1px solid @field; }
 switch:checked { background:@jade; border-color:@jade; }
@@ -76,9 +79,9 @@ expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-o
 .rail entry > text > placeholder, .rail entry > image { color:#a4b9b4; opacity:1; }
 .rail .dim-label { color:#a4b9b4; }
 .rail .section { color:#a4b9b4; opacity:1; padding:4px 8px; }
-.rail .badge { background:#a1f3cd; color:#132421; border-radius:9px; padding:0 6px; font-size:11px; font-weight:700; }
+.rail .badge { background:#a1f3cd; color:#132421; border-radius:9px; padding:0 6px; font-size:8.25pt; font-weight:700; }
 .rail .pages button { padding:4px 6px; min-width:30px; }
-.pages label { font-size:12px; }
+.pages label { font-size:9pt; }
 
 .toolbar { background:@panel; padding:5px 8px; border-bottom:1px solid @rule; }
 .toolbar button { color:@ink; }
@@ -90,9 +93,9 @@ expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-o
 .tab .untitled { padding:5px 10px; }
 .page { background:@canvas; }
 .breadcrumb { padding:8px 14px 2px 26px; }
-.breadcrumb .path { padding:3px 8px; font-size:13px; color:@muted; font-weight:normal; }
+.breadcrumb .path { padding:3px 8px; font-size:9.75pt; color:@muted; font-weight:normal; }
 .breadcrumb button.icon, .breadcrumb .icon > button { color:@muted; }
-.section { font-size:12px; font-weight:600; color:@muted; padding:14px 7px 4px; }
+.section { font-size:9pt; font-weight:600; color:@muted; padding:14px 7px 4px; }
 .inspector { background:@panel; padding:4px 8px; min-width:126px; border-left:1px solid @rule; }
 .inspector button { padding:3px 8px; font-weight:normal; }
 .completions { background:@canvas; border-top:1px solid @rule; padding:6px 14px; }
@@ -111,14 +114,14 @@ expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-o
 .candidates button.completion-active { background:@tint; color:@ink; box-shadow:inset 3px 0 @jade; }
 .find button { min-width:18px; padding:4px 7px; }
 .find button:checked, .chat button:checked { color:@jade; border-color:@jade; }
-.find .counter { font-size:12px; color:@muted; }
+.find .counter { font-size:9pt; color:@muted; }
 .preferences { padding:0 14px 16px 0; }
 stacksidebar, stacksidebar scrolledwindow, stacksidebar list { background:transparent; border:none; }
 stacksidebar row { border-radius:6px; padding:8px 12px; min-height:0; }
 .problem { color:@danger; }
 .preferences .group { background:@canvas; border:1px solid @rule; border-radius:8px; padding:8px 16px; }
 .preferences .fact, .preferences .explains { color:@muted; }
-.preferences .explains { font-size:13px; padding:4px 0 6px; }
+.preferences .explains { font-size:9.75pt; padding:4px 0 6px; }
 .preferences .sample { padding:8px 0; }
 .chat { padding:10px 17px; background:@panel; border-top:1px solid @rule; }
 .chat textview, .chat textview > text { background:transparent; }
@@ -127,19 +130,19 @@ stacksidebar row { border-radius:6px; padding:8px 12px; min-height:0; }
 .notice { padding:4px 8px 4px 18px; background:@tint; color:@ink; }
 .notice.error { background:@notice; color:@warning; }
 .notice button { color:inherit; }
-.status { background:@panel; border-top:1px solid @rule; padding:2px 8px; font-size:12px; color:@muted; }
+.status { background:@panel; border-top:1px solid @rule; padding:2px 8px; font-size:9pt; color:@muted; }
 .status button { padding:2px 8px; min-height:20px; font-weight:normal; }
 .result-row { padding:7px 9px; }
 .sync-summary { background:@canvas; border:1px solid @rule; border-radius:8px; padding:10px 13px; }
 .picker { padding:12px; }
 .picker row { padding:6px 12px; border-radius:6px; }
-.picker .detail { color:@muted; font-size:13px; }
+.picker .detail { color:@muted; font-size:9.75pt; }
 .dialog-action-area { padding:10px 12px; }
 .dialog-action-box button { margin-left:6px; }
 label:focus-visible, label:focus { outline:none; }
 .vaults { padding:4px; min-width:260px; }
 .vaults button { font-weight:normal; }
-.vaults .detail { color:@muted; font-size:12px; }
+.vaults .detail { color:@muted; font-size:9pt; }
 .vaults separator { margin:4px 0; }
 .rail popover button { color:@ink; }
 .rail popover button:hover { background:@tint; }
@@ -162,12 +165,12 @@ notebook .summary { padding:8px 10px; color:@muted; }
 .versions { background:transparent; }
 .versions row { border-radius:6px; padding:7px 10px; }
 .versions row:selected { background:@tint; color:@ink; }
-.versions .detail { color:@muted; font-size:12px; }
+.versions .detail { color:@muted; font-size:9pt; }
 .tab.pinned { padding-left:8px; }
 .shortcuts { background:transparent; }
 .shortcuts row { padding:6px 4px; border-bottom:1px solid @rule; }
 .shortcuts .keys { color:@muted; }
-.nothing { font-size:12px; color:@muted; padding:3px 8px; }
+.nothing { font-size:9pt; color:@muted; padding:3px 8px; }
 .inspector button.current { color:@jade; font-weight:600; box-shadow:inset 2px 0 @jade; border-radius:0 6px 6px 0; }
 .scrim { background:alpha(black,0.22); }
 .over { box-shadow:0 0 18px alpha(black,0.35); }

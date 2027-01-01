@@ -136,15 +136,19 @@ impl Ui {
         if width <= 0 {
             return;
         }
-        let widths = self.preferences.borrow().sidebar_widths;
-        let wide = [0, 1].map(|index| widths[index].max(LEAST[index]));
-        let next = lying(width, wide, self.rail.is_visible());
+        let wide = [0, 1].map(|index| {
+            let width = self.preferences.borrow().side_width(index);
+            width.max(LEAST[index])
+        });
+        // Larger text needs more room, so the window counts as narrower.
+        let usual = |shown: i32| (f64::from(shown) / settings::side_scale()) as i32;
+        let next = lying(usual(width), wide.map(usual), self.rail.is_visible());
         let beside = if self.rail.is_visible() && !next[0] {
             wide[0]
         } else {
             0
         };
-        let roomy = width - beside >= TOOLS;
+        let roomy = usual(width - beside) >= TOOLS;
         if self.spare[0].is_visible() != roomy {
             for button in &self.spare {
                 button.set_visible(roomy);

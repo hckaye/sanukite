@@ -65,8 +65,20 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    /// The size of the text that someone chose.
     pub fn size(&self) -> i32 {
         self.size.clamp(10, 48)
+    }
+    /// The same on the screen, where the system can make all text larger.
+    pub fn shown_size(&self) -> i32 {
+        (f64::from(self.size()) * text_scale()).round() as i32
+    }
+    /// How wide a sidebar is on the screen. Larger text of the system gets more room.
+    pub fn side_width(&self, index: usize) -> i32 {
+        (f64::from(self.sidebar_widths[index].max(0)) * side_scale()).round() as i32
+    }
+    pub fn keep_side_width(&mut self, index: usize, shown: i32) {
+        self.sidebar_widths[index] = (f64::from(shown) / side_scale()).round() as i32;
     }
     fn line_spacing(&self) -> f64 {
         self.line_spacing.clamp(1.3, 2.2)
@@ -94,6 +106,20 @@ impl Preferences {
             sanukite::i18n::set_language(languages.first().map_or("en", |v| v.as_str()));
         }
     }
+}
+
+/// How much larger the system shows text than usual.
+pub(crate) fn text_scale() -> f64 {
+    let dots = gtk::Settings::default().map_or(-1, |settings| settings.gtk_xft_dpi());
+    if dots <= 0 {
+        return 1.;
+    }
+    (f64::from(dots) / 1024. / 96.).clamp(0.5, 4.)
+}
+
+// More than this would leave too little of a small screen to the note.
+pub(crate) fn side_scale() -> f64 {
+    text_scale().clamp(1., 1.5)
 }
 
 pub(crate) fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
@@ -132,7 +158,7 @@ fn css_family(name: &str) -> String {
 impl Preferences {
     /// The letters of formulas are smaller than those of the text around them.
     pub fn formula_size(&self) -> i32 {
-        (f64::from(self.size.clamp(10, 48)) * 1.12).round() as i32
+        (f64::from(self.shown_size()) * 1.12).round() as i32
     }
 }
 impl Ui {
@@ -143,7 +169,7 @@ impl Ui {
         } else {
             34
         };
-        let width = prefs.size.clamp(10, 48) * 38;
+        let width = prefs.shown_size() * 38;
         // The width of the pane, since a table or a rule can hold the text itself wider.
         for (view, pane) in [
             (self.edit.upcast_ref::<gtk::TextView>(), &self.source_pane),
@@ -219,7 +245,7 @@ impl Ui {
                 }
             }
         }
-        let size = prefs.size.clamp(10, 48);
+        let size = prefs.shown_size();
         let body = css_family(&prefs.body);
         let code = css_family(&prefs.code);
         self.typography.load_from_data(&format!(

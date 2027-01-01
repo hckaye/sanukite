@@ -433,8 +433,8 @@ impl Form {
             let (prose, mono) = (prose.clone(), mono.clone());
             Rc::new(move |form| {
                 let now = form.ui.preferences.borrow();
-                sample(&prose, &now.body, now.size());
-                sample(&mono, &now.code, now.size());
+                sample(&prose, &now.body, now.shown_size());
+                sample(&mono, &now.code, now.shown_size());
             })
         };
         let show = draw.clone();

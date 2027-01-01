@@ -903,7 +903,7 @@ pub(crate) fn start(app: &gtk::Application) {
             if view.panels.lies_over(index) {
                 return;
             }
-            let width = view.preferences.borrow().sidebar_widths[index].max(0);
+            let width = view.preferences.borrow().side_width(index);
             // The other panel may come back in the same frame and change the room of this pane.
             let frames = Cell::new(3);
             pane.add_tick_callback(move |pane, _| {
@@ -937,7 +937,8 @@ pub(crate) fn start(app: &gtk::Application) {
                 } else {
                     pane.width() - pane.position()
                 };
-                view.preferences.borrow_mut().sidebar_widths[index] = width;
+                let mut preferences = view.preferences.borrow_mut();
+                preferences.keep_side_width(index, width);
             }
         });
     }
@@ -960,6 +961,20 @@ pub(crate) fn start(app: &gtk::Application) {
         Ui::one_stop(list);
     }
     ui.apply_preferences();
+    if let Some(settings) = gtk::Settings::default() {
+        // The system can make its text larger at any time.
+        let view = ui.clone();
+        let heard = settings.connect_gtk_xft_dpi_notify(move |_| {
+            fit_icons();
+            view.apply_preferences();
+        });
+        let heard = Cell::new(Some(heard));
+        ui.win.connect_destroy(move |_| {
+            if let Some(heard) = heard.take() {
+                settings.disconnect(heard);
+            }
+        });
+    }
     ui.wire_agent();
     ui.install_commands();
     let view = ui.clone();

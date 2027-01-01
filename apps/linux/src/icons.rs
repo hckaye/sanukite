@@ -229,15 +229,45 @@ fn trace(context: &cairo::Context, path: &str) -> Result<(), cairo::Error> {
 
 pub(crate) fn icon(icon: Icon) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
-        .content_width(18)
-        .content_height(18)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         // The control around the icon carries the name.
         .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
+    size_icon(&area, 18);
     show_icon(&area, icon);
     area
+}
+
+thread_local! {
+    /// The icons and their usual sizes, for when the system shows its text in another size.
+    static SIZES: RefCell<Vec<(glib::WeakRef<gtk::DrawingArea>, i32)>> = RefCell::default();
+}
+
+/// Makes an icon as large as the text beside it.
+pub(crate) fn size_icon(area: &gtk::DrawingArea, side: i32) {
+    fit_icon(area, side);
+    SIZES.with_borrow_mut(|known| {
+        if known.len() == known.capacity() {
+            known.retain(|(other, _)| other.upgrade().is_some());
+        }
+        known.retain(|(other, _)| other.upgrade().as_ref() != Some(area));
+        known.push((area.downgrade(), side));
+    });
+}
+fn fit_icon(area: &gtk::DrawingArea, side: i32) {
+    let side = (f64::from(side) * settings::text_scale()).round() as i32;
+    area.set_content_width(side);
+    area.set_content_height(side);
+}
+pub(crate) fn fit_icons() {
+    SIZES.with_borrow(|known| {
+        for (area, side) in known {
+            if let Some(area) = area.upgrade() {
+                fit_icon(&area, *side);
+            }
+        }
+    });
 }
 
 pub(crate) fn show_icon(area: &gtk::DrawingArea, icon: Icon) {
@@ -306,6 +336,27 @@ pub(crate) fn hide_tip_with_menu(button: &gtk::MenuButton) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gtk::test]
+    #[ignore = "Requires a GTK display"]
+    fn icons_grow_with_the_text_of_the_system() {
+        let area = icon(Icon::ALL[0]);
+        let settings = gtk::Settings::default().unwrap();
+        let before = settings.gtk_xft_dpi();
+        let chosen = settings::Preferences::default();
+        for (dots, side) in [(96, 18), (192, 36), (144, 27)] {
+            settings.set_gtk_xft_dpi(dots * 1024);
+            fit_icons();
+            assert_eq!((area.content_width(), area.content_height()), (side, side));
+            assert_eq!(
+                chosen.shown_size(),
+                (17. * f64::from(dots) / 96_f64).round() as i32
+            );
+            assert_eq!(chosen.size(), 17);
+        }
+        settings.set_gtk_xft_dpi(before);
+        fit_icons();
+    }
 
     #[test]
     fn every_icon_draws_something_inside_its_square() {

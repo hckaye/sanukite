@@ -2392,7 +2392,7 @@ impl Ui {
             view,
             snapshot,
             palette,
-            size: self.preferences.borrow().size() as f32,
+            size: self.preferences.borrow().shown_size() as f32,
         };
         let callouts: Vec<_> = tints_of(&buffer, palette.dark());
         for name in ["box", "dot", "line"] {
@@ -2451,7 +2451,7 @@ impl Ui {
             view,
             snapshot,
             palette: self.palette.get(),
-            size: self.preferences.borrow().size() as f32,
+            size: self.preferences.borrow().shown_size() as f32,
         };
         let live = self.mode.get() == Mode::Live && view == self.edit.upcast_ref::<gtk::TextView>();
         if live {

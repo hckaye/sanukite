@@ -2197,26 +2197,49 @@ extension EditorLink {
     /// note is saved, and one that cannot be saved does not keep the others waiting.
     func addShared() {
         transition(leaving: true) {
-            var problem: Error?
+            var problem: Error?, refused: [String] = []
             for item in SharedInbox.waiting() where Self.takenShares.insert(item.folder).inserted {
                 do {
-                    var parts = item.text.isEmpty ? [] : [item.text]
-                    for file in item.files {
-                        let data = try await Task.detached { try Data(contentsOf: file).base64EncodedString() }.value
-                        let result = try await self.core.get(Attachment.self, "attach",
-                            ["path": self.attachmentPath(file.lastPathComponent), "base64": data, "number": true])
-                        parts.append("![[" + result.path + "]]")
-                    }
-                    let saved = try await self.core.get(Note.self, "saveNew",
-                        ["path": self.untitled().path, "text": parts.joined(separator: "\n\n") + "\n", "finished": true])
+                    let made = try await self.noteOf(item)
                     SharedInbox.remove(item)
-                    self.openInTab(saved)
+                    refused += made.refused
+                    if let note = made.note { self.openInTab(note) }
                 } catch { problem = error }
             }
             self.refreshLibrary(index: false)
             if self.linked { self.sync() }
+            self.tellRefused(refused, untilSeen: true)
             if let problem { throw problem }
         }
+    }
+    /// The saved note of a share, and what was said about each picture that cannot be attached. Such a picture does
+    /// not keep the words back, and alone it makes no note.
+    func noteOf(_ item: SharedInbox.Item) async throws -> (note: Note?, refused: [String]) {
+        var parts = item.text.isEmpty ? [] : [item.text]
+        var refused = item.refused.map { tr("“{0}” could not be attached. {1}", $0.name, $0.reason) }
+        var trouble: Error?
+        for file in item.files {
+            do {
+                let picture = try await Task.detached(priority: .userInitiated) { try AttachmentSource.shared(file) }.value
+                do {
+                    let result = try await core.get(Attachment.self, "attach",
+                        ["path": attachmentPath(picture.name), "base64": picture.base64, "number": true])
+                    parts.append("![[" + result.path + "]]")
+                } catch {
+                    trouble = error
+                    throw error
+                }
+            } catch {
+                refused.append(tr("“{0}” could not be attached. {1}", file.lastPathComponent, error.localizedDescription))
+            }
+        }
+        guard !parts.isEmpty else {
+            // The vault may take a good picture the next time.
+            if let trouble { throw trouble }
+            return (nil, refused)
+        }
+        let text = parts.joined(separator: "\n\n") + "\n"
+        return (try await core.get(Note.self, "saveNew", ["path": untitled().path, "text": text, "finished": true]), refused)
     }
     var hasShared: Bool { SharedInbox.waiting().contains { !Self.takenShares.contains($0.folder) } }
     // Shared by the windows of an iPad, so that one share never becomes two notes.

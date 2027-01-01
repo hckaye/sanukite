@@ -48,10 +48,7 @@ enum AttachmentSource {
             return (name, bytes.base64EncodedString())
         case .picture(let load):
             guard let raw = try await load() else { throw Failure(tr("Could not read the picture.")) }
-            // A form that no other client reads, such as TIFF, becomes PNG. HEIC stays as it is.
-            guard let (data, kind) = Self.kind(of: raw).map({ (raw, $0) }) ?? PdfFile.png(raw).map({ ($0, "png") }) else {
-                throw Failure(tr("Could not read the picture."))
-            }
+            let (data, kind) = try Self.readable(raw)
             guard data.count <= Self.largest else { throw Failure(tr("Files must be 50 MiB or smaller.")) }
             let clock = DateFormatter()
             clock.locale = Locale(identifier: "en_US_POSIX")
@@ -59,6 +56,21 @@ enum AttachmentSource {
             return (tr("Picture {0}", clock.string(from: now)) + "." + kind, data.base64EncodedString())
         case .refused(_, let reason): throw Failure(reason)
         }
+    }
+    /// The content of a picture and its ending. A form that no other client reads, such as TIFF, becomes PNG. HEIC
+    /// stays as it is.
+    private static func readable(_ raw: Data) throws -> (data: Data, kind: String) {
+        if let kind = Self.kind(of: raw) { return (raw, kind) }
+        guard let png = PdfFile.png(raw) else { throw Failure(tr("Could not read the picture.")) }
+        return (png, "png")
+    }
+    /// The same for a picture that another app shared. It keeps its name, and gets the ending of its content.
+    static func shared(_ file: URL) throws -> (name: String, base64: String) {
+        let raw = try Data(contentsOf: file), ending = file.pathExtension.lowercased()
+        // A drawing has no content that tells its form.
+        if ending == "svg" { return (file.lastPathComponent, raw.base64EncodedString()) }
+        let (data, kind) = try readable(raw)
+        return (file.deletingPathExtension().lastPathComponent + "." + kind, data.base64EncodedString())
     }
     /// The ending for the content of a picture that every client can show.
     static func kind(of data: Data) -> String? {
@@ -174,9 +186,14 @@ extension Desk {
             }
             self.refreshLibrary(index: false)
             if !text.isEmpty { self.panel = nil }
-            // More than three lines would cover the page.
-            if !refused.isEmpty { self.inform(refused.prefix(3).joined(separator: "\n") + (refused.count > 3 ? "\n…" : "")) }
+            self.tellRefused(refused)
         }
+    }
+    /// Says which files could not be attached, and why.
+    func tellRefused(_ refused: [String], untilSeen: Bool = false) {
+        guard !refused.isEmpty else { return }
+        // More than three lines would cover the page.
+        inform(refused.prefix(3).joined(separator: "\n") + (refused.count > 3 ? "\n…" : ""), untilSeen: untilSeen)
     }
     private func store(_ source: AttachmentSource) async throws -> String {
         #if os(macOS)

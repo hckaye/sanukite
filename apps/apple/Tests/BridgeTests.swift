@@ -3929,6 +3929,48 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testEveryShareBecomesANoteAndNamesWhatCannotBeAttached() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let inbox = root.appendingPathComponent("共有", isDirectory: true), vault = root.appendingPathComponent("保管庫", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func put(_ name: String, _ bytes: Data) throws -> URL {
+            let file = inbox.appendingPathComponent(name)
+            try bytes.write(to: file)
+            return file
+        }
+        let pixel = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(pixel as CFData, nil)), drawn = NSMutableData()
+        let target = try XCTUnwrap(CGImageDestinationCreateWithData(drawn, "public.tiff" as CFString, 1, nil))
+        CGImageDestinationAddImage(target, try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        let files = [try put("a.tiff", drawn as Data), try put("b.heif", Data([0, 0, 0, 0x18]) + Data("ftypheic".utf8)),
+                     try put("c.dng", Data("x".utf8))]
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: vault, external: false)
+        let late = SharedInbox.Refused(name: "d", reason: "遠い")
+        let made = try await desk.noteOf(SharedInbox.Item(folder: inbox, text: "海の写真", files: files, refused: [late]))
+        let text = try XCTUnwrap(made.note).text
+        XCTAssertTrue(text.hasPrefix("海の写真\n\n![[") && text.contains("a.png]]") && text.contains("b.heic]]"), text)
+        XCTAssertFalse(text.contains("c."), text)
+        XCTAssertEqual(made.refused.count, 2)
+        XCTAssertTrue(made.refused.first?.contains("遠い") == true && made.refused.last?.contains("c.dng") == true)
+        // Without words and a picture there is nothing to write.
+        let empty = try await desk.noteOf(SharedInbox.Item(folder: inbox, text: "", files: [files[2]]))
+        XCTAssertNil(empty.note)
+        XCTAssertEqual(empty.refused.count, 1)
+        // A good picture waits for a vault that takes it.
+        desk.core = Core(root: files[2].appendingPathComponent("保管庫"), external: false)
+        do {
+            _ = try await desk.noteOf(SharedInbox.Item(folder: inbox, text: "", files: [files[0]]))
+            XCTFail("保存できない写真を受け取り済みにしてはいけません")
+        } catch {}
+    }
+
+    @MainActor
     func testExplicitReconnectSupersedesPendingStartup() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

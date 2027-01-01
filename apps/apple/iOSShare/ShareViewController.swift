@@ -42,13 +42,19 @@ final class ShareViewController: UIViewController {
     }
 
     private func fill(_ folder: URL) async throws {
-        var title: String?, address: URL?, texts: [String] = [], files = 0
+        var title: String?, address: URL?, texts: [String] = [], files = 0, refused: [SharedInbox.Refused] = []
         for case let item as NSExtensionItem in extensionContext?.inputItems ?? [] {
             title = title ?? item.attributedTitle?.string
             for provider in item.attachments ?? [] {
                 if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    try await copy(provider, into: folder, number: files)
-                    files += 1
+                    // One picture does not keep the words and the others back. The app names it.
+                    do {
+                        try await copy(provider, into: folder, number: files)
+                        files += 1
+                    } catch {
+                        refused.append(SharedInbox.Refused(name: provider.suggestedName ?? NSLocalizedString("a picture", comment: ""),
+                                                           reason: error.localizedDescription))
+                    }
                 } else if provider.canLoadObject(ofClass: URL.self) {
                     address = try await load(URL.self, from: provider)
                 } else if provider.canLoadObject(ofClass: String.self) {
@@ -59,7 +65,7 @@ final class ShareViewController: UIViewController {
         }
         let body = SharedInbox.body(title: title, address: address, text: texts.joined(separator: "\n\n"))
         guard !body.isEmpty || files > 0 else { throw CocoaError(.fileReadUnknown) }
-        try SharedInbox.finish(folder, text: body)
+        try SharedInbox.finish(folder, text: body, refused: refused)
     }
 
     private func load<T: _ObjectiveCBridgeable>(_ type: T.Type, from provider: NSItemProvider) async throws -> T

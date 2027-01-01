@@ -529,6 +529,7 @@ public sealed partial class Workspace
         await CheckVersions(check);
         await CheckAttachments(folder, check);
         await CheckMeanwhile(folder, check);
+        await CheckTags(check);
         await CheckRows(check);
         await CheckLongLines(check);
         await CheckUnnamed(check);

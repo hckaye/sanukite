@@ -1734,6 +1734,20 @@ impl Ui {
         fresh && layout.tables.iter().any(|t| t.0 <= at && at <= t.1)
     }
 
+    /// Whether what is right before the caret is code, where brackets begin no link.
+    pub fn in_code(&self) -> bool {
+        let at = self.text().cursor_position();
+        let layout = self.display.borrow();
+        let fresh = layout.generation == self.generation.get();
+        let inside = |s: &Style| s.start < at && at <= s.end;
+        fresh
+            && (layout
+                .frames
+                .iter()
+                .any(|s| s.tag == "listing" && inside(s))
+                || (layout.styles.iter()).any(|s| s.tag == "code" && s.start < at && at < s.end))
+    }
+
     pub fn activate_line(&self, prefer_links: bool) {
         if !self.can_edit() || self.text().has_selection() {
             return;

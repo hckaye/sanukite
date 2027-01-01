@@ -232,6 +232,23 @@ impl Page {
     }
 }
 
+/// Whether code inside a line begins in these words and does not end there yet.
+fn begins_code(line: &str) -> bool {
+    let (mut open, mut rest, mut before) = (0, line, ' ');
+    while let Some(at) = rest.find('`') {
+        before = rest[..at].chars().next_back().unwrap_or(before);
+        let tail = rest[at..].trim_start_matches('`');
+        let count = rest.len() - at - tail.len();
+        if open == count {
+            open = 0;
+        } else if open == 0 && !before.is_alphanumeric() && before != '\\' {
+            open = count;
+        }
+        (rest, before) = (tail, '`');
+    }
+    open > 0
+}
+
 impl Ui {
     /// A note that has no file yet, at the place this vault has for new notes.
     pub fn blank(&self) -> Page {
@@ -963,7 +980,14 @@ impl Ui {
             self.show_active_tab();
         }
         drop(cfg);
-        self.select_path(self.return_result.borrow().as_deref().unwrap_or(&page.path));
+        drop(page);
+        self.mark_open();
+    }
+    /// Marks the open note in the list.
+    pub fn mark_open(&self) {
+        let found = self.return_result.borrow().clone();
+        let path = found.unwrap_or_else(|| self.page.borrow().path.clone());
+        self.select_path(&path);
     }
     /// Notices what other programs add to the folders of the Vault and take out of them.
     async fn watch_folders(&self) {
@@ -1921,6 +1945,8 @@ impl Ui {
         };
         if self.mode.get() == Mode::Read
             || self.text().has_selection()
+            || self.in_code()
+            || begins_code(prefix.rsplit('\n').next().unwrap_or_default())
             || value.contains([']', '[', '\n', '|'])
         {
             self.hide_suggestions();
@@ -2097,5 +2123,26 @@ impl Completion {
             && ui.text().cursor_position() == self.caret
             && !ui.text().has_selection()
             && ui.can_edit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::begins_code;
+
+    #[test]
+    fn brackets_after_an_open_backtick_are_code() {
+        for (line, code) in [
+            ("a `m = [[", true),
+            ("a `b` [[", false),
+            ("``x ` [[", true),
+            ("don`t [[", false),
+            ("\\`a [[", false),
+            ("`海`と`[[", false),
+            ("`", true),
+            ("", false),
+        ] {
+            assert_eq!(begins_code(line), code, "{line}");
+        }
     }
 }

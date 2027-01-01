@@ -1169,6 +1169,35 @@ class DeskTest {
         }
     }
 
+    @Test fun aTabThatIsLeftLetsGoOfItsPicturesAndShowsThemAgain() {
+        val picture = "図-" + UUID.randomUUID() + ".png"
+        withNote("朝\n\n![[$picture]]\n") { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val path = onMain { desk.note.path }
+            val image = File(file.parentFile, picture)
+            fun shown() = onMain { editor.text.getSpans(0, editor.length(), PictureSpan::class.java).firstOrNull { it.bitmap != null } }
+            try {
+                image.outputStream().use { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+                onMain { desk.refreshLibrary() }
+                for (next in listOf(Mode.LIVE, Mode.READ)) {
+                    onMain { desk.mode = next }
+                    until("the picture in $next") { shown() != null }
+                    Thread.sleep(500)
+                    val span = shown()!!
+                    onMain { desk.go() }
+                    until("a blank note") { onMain { !desk.busy && desk.note.version.isEmpty() && editor.length() == 0 } }
+                    assertEquals("The tab keeps the picture of $next", null, onMain { span.bitmap })
+                    onMain { desk.go(path) }
+                    until("the note again") { onMain { !desk.busy && desk.note.path == path } }
+                    until("the picture again in $next") { shown() != null }
+                }
+            } finally {
+                image.delete()
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
     @Test fun theReadingViewLoadsPicturesAndNotesAsTheyComeNear() {
         val id = UUID.randomUUID().toString()
         val text = (1..30).joinToString("\n\n") { "$it\n\n![[図-$id-$it.png|200]]\n\n![[旅-$id-$it]]" } + "\n"

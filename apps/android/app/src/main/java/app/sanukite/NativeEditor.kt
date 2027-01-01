@@ -1161,7 +1161,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         clearMatch()
         val state = runCatching { onSaveInstanceState() }.getOrNull() ?: return
         // They are drawn anew when the tab comes back.
-        for (shown in embedded) (shown.span as? PictureSpan)?.bitmap = null
+        for (span in embedded.map { it.span } + placed.flatMap { it.spans }) (span as? PictureSpan)?.bitmap = null
         desk.texts.keep(path, length(), Kept(text.toString().hashCode(), state, owned, paintedAccent, paintedMuted, paintedCode,
             embedded.map { it.span } + rows + formulas.values.flatten() + placed.flatMap { it.spans }))
     }

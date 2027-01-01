@@ -19,6 +19,10 @@ on:
         description: 'Number of the run of Apple clients, on the same commit, that prepares the packages. Without it no draft is made'
         type: string
         default: ''
+      android:
+        description: 'Include Android. Needs the keys of the earlier previews in the environment release'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -119,6 +123,7 @@ jobs:
 
   android:
     name: Android
+    if: github.event_name == 'pull_request' || inputs.android
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -282,7 +287,11 @@ jobs:
   draft:
     name: Prepare the draft
     needs: [windows, linux, sign, upgrade]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.apple_run != ''
+    # Without Android, its jobs are skipped, which would skip this one too.
+    if: >-
+      ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.windows.result == 'success' && needs.linux.result == 'success'
+      && (needs.upgrade.result == 'success' || !inputs.android)
+      && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.apple_run != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     permissions:
@@ -296,6 +305,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APPLE_RUN: ${{ inputs.apple_run }}
+          ANDROID: ${{ inputs.android }}
         run: |
           [[ "$APPLE_RUN" =~ ^[0-9]+$ ]] || exit 1
           version="$(grep -oE '[0-9.]+-preview\.[0-9]+' apps/android/app/build.gradle.kts)"
@@ -308,8 +318,12 @@ jobs:
           for name in Windows-Release Windows-Debug Linux; do
             gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "Sanukite-$name" -D dist
           done
-          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n Sanukite-Android -D dist/android
+          without=(-WithoutAndroid)
+          if [[ "$ANDROID" == true ]]; then
+            without=()
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n Sanukite-Android -D dist/android
+          fi
           gh run download "$APPLE_RUN" -R "$GITHUB_REPOSITORY" -n Sanukite-Apple -D dist/apple
-          pwsh -NoProfile -File scripts/stage-release.ps1 -Version "$version"
+          pwsh -NoProfile -File scripts/stage-release.ps1 -Version "$version" "${without[@]}"
           gh release create "v$version" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
             --title "v$version" --notes '準備中' "dist/v$version"/*

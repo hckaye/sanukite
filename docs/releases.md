@@ -39,6 +39,8 @@ gh workflow run release.yml --ref main -f apple_run=<Apple clients の実行番�
 
 Release packages は Windows、Linux、Android の配布ファイルを作り、それぞれを起動して試します。Linux は [Debian 12 のコンテナー](../scripts/linux-container.sh)でビルドし、できた deb を Debian 12 と Ubuntu 24.04 に入れます。Android は[公開中の版に上書きして起動](../scripts/android-upgrade.sh)します。最後に Apple の配布ファイルを合わせ、`SHA256SUMS` と一緒に GitHub の下書きに載せます。自動では公開しません。両方の試験の結果と、下書きのファイル名とダイジェストを確かめ、説明を書いてから公開します。
 
+Android を含めない版は、2 つ目に `-f android=false` を付けます。
+
 Android の鍵は、GitHub の環境 `release` に次の名前で登録します。この環境は `main` からだけ使えるように設定します。
 
 | 名前 | 内容 |

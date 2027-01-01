@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
             }
             AppTheme(dark, desk.strong) {
                 Surface(Modifier.fillMaxSize()) { Workspace(desk, editor, store) }
+                FadeNews(desk, foreground)
                 LaunchedEffect(foreground, desk.canTransfer, desk.provider, desk.vaultName) {
                     if (foreground) desk.watch()
                 }
@@ -314,8 +315,8 @@ private fun perform(desk: Desk, editor: NativeEditor, shortcut: Shortcut): Boole
 @Composable internal fun Action(label: String, image: ImageVector, run: () -> Unit) =
     IconButton(onClick = run) { Icon(image, label) }
 
-/** The commands that write Markdown. [action] is their name in the core. */
-private enum class EditorTool(val label: String, val glyph: String, private val action: String? = null) {
+/** The commands that write Markdown. [action] is their name in the core. By the [words] a search finds them as well. */
+private enum class EditorTool(val label: String, val glyph: String, private val action: String? = null, val words: String = "") {
     UNDO("Undo", "↶"),
     REDO("Redo", "↷"),
     LINK("Insert link", "[[ ]]"),
@@ -332,10 +333,10 @@ private enum class EditorTool(val label: String, val glyph: String, private val 
     CODE("Inline code", "</>", "code"),
     BULLET("Bulleted list", "• ≡", "bullets"),
     NUMBER("Numbered list", "1.", "numbers"),
-    QUOTE("Quote", "❝", "quote"),
-    BLOCK("Code block", "{ }", "codeblock"),
-    TABLE("Table", "⊞", "table"),
-    RULE("Horizontal line", "―", "rule"),
+    QUOTE("Quote", "❝", "quote", "Insert quote"),
+    BLOCK("Code block", "{ }", "codeblock", "Insert code"),
+    TABLE("Table", "⊞", "table", "Insert table"),
+    RULE("Horizontal line", "―", "rule", "Insert line"),
     WEB_LINK("Web link", "www", "weblink");
 
     fun use(editor: NativeEditor) {
@@ -404,7 +405,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val embeds = readingEmbeds(d)
     val pictures = readingPictures(d)
     PdfReady(d)
-    FadeNews(d)
     Writing(editor)
     fun checked(run: () -> Unit) {
         editor.settle()
@@ -725,9 +725,10 @@ private fun WordCount(d: Desk) {
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
-/** [detail] says a number or a state at the end of the line, and [keys] what a keyboard does instead. A search puts what is
- *  for a [table] after everything else. */
-private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val keys: String, val table: Boolean, val run: () -> Unit)
+/** [detail] says a number or a state at the end of the line, and [keys] what a keyboard does instead. A search looks at the
+ *  [words] as well, and puts what is for a [table] after everything else. */
+private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val keys: String, val table: Boolean,
+                            val words: String, val run: () -> Unit)
 
 @Composable private fun ColumnScope.Commands(d: Desk, editor: NativeEditor, pickers: Pickers) {
     val context = LocalContext.current
@@ -741,11 +742,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     val hints: Map<String, Chord?> = if (hasKeyboard()) Shortcut.entries.associate { tr(it.label) to d.preferences.keys.of(it).firstOrNull() }
         else emptyMap()
     val all = mutableListOf<PaletteAction>()
-    fun command(label: String, enabled: Boolean = true, detail: String = "", keys: String = label, table: Boolean = false, run: () -> Unit) {
-        all.add(PaletteAction(label, enabled && !d.busy, detail, hints[keys]?.toString().orEmpty(), table, run))
+    fun command(label: String, enabled: Boolean = true, detail: String = "", keys: String = label, table: Boolean = false, words: String = "", run: () -> Unit) {
+        all.add(PaletteAction(label, enabled && !d.busy, detail, hints[keys]?.toString().orEmpty(), table, words, run))
     }
     fun keyed(shortcut: Shortcut) { command(tr(shortcut.label)) { d.closePanel(); perform(d, editor, shortcut) } }
-    fun write(tool: EditorTool) { command(tr(tool.label)) { d.closePanel(); tool.use(editor) } }
+    fun write(tool: EditorTool) { command(tr(tool.label), words = if (tool.words.isEmpty()) "" else tr(tool.words)) { d.closePanel(); tool.use(editor) } }
     val path = d.note.path
     val saved = d.note.version.isNotEmpty()
     val writes = d.mode != Mode.READ
@@ -866,7 +867,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     command(tr("Keyboard shortcuts")) { d.panel = Panel.SHORTCUTS }
     command(tr("Manual")) { d.openManual() }
     command(tr("About Sanukite")) { d.panel = Panel.ABOUT }
-    val commands = all.namedLike(query, last = { it.table }) { it.label }
+    val commands = all.namedLike(query, last = { it.table }) { it.label + "\n" + it.words }
     val focus = remember { FocusRequester() }
     val keyboard = remember { d.focusCommands }
     LaunchedEffect(Unit) {

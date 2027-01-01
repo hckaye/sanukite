@@ -1132,6 +1132,27 @@ class DeskTest {
         }
     }
 
+    @Test fun aNoteAndAViewAppearWithTheirLooks() {
+        withNote("# 題\n**本文**\n") { desk, editor, _ ->
+            val (path, mode) = onMain { desk.note.path to desk.mode }
+            try {
+                onMain { desk.mode = Mode.LIVE; desk.go() }
+                until("a blank note") { onMain { !desk.busy && desk.note.version.isEmpty() && editor.isEnabled } }
+                onMain { desk.go(path) }
+                var ready = false
+                until("the text") { onMain { (editor.length() > 0).also { ready = desk.annotationsReady } } }
+                // Only a device that is busy with something else takes longer than the page waits.
+                assertTrue("The looks come with the text", ready || onMain { desk.parseTook } > 50)
+                until("the note") { onMain { !desk.busy && editor.isEnabled } }
+                onMain { editor.append("次"); editor.snapshot(); desk.toggleReading() }
+                until("the other view") { onMain { desk.mode == Mode.READ } }
+                onMain { desk.toggleReading(); desk.toggleReading(); desk.toggleReading() }
+                until("the view before") { onMain { desk.mode == Mode.LIVE && desk.annotationsReady } }
+                until("the saved note") { onMain { !desk.dirty } }
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
     @Test fun aKeyBetweenTwoNotesStaysOutOfTheOneThatOpens() {
         withNote("開いたノート\n") { desk, editor, file ->
             val path = onMain { desk.note.path }
@@ -1313,6 +1334,108 @@ class DeskTest {
             until("the note again") { onMain { !desk.busy && desk.note.path == path && editor.isEnabled } }
             assertEquals("一\n二番\n三" to 3, text() to onMain { editor.selectionStart })
             assertEquals("一\n二番\n三", file.readText())
+        }
+    }
+
+    @Test fun theOldNameOfAMovedNoteBelongsToTheNextNoteThere() {
+        withNote("一\n") { desk, _, file ->
+            val path = onMain { desk.note.path }
+            val other = File(file.parentFile, "別名-" + file.name)
+            fun delete(gone: String) {
+                onMain { desk.trash(gone) }
+                until("the answer") { onMain { !desk.busy } }
+            }
+            try {
+                assertTrue(file.renameTo(other))
+                onMain { desk.asking = Entry(path) to FileAction.RENAME; desk.sync() }
+                until("the new name") { onMain { desk.note.path == other.name } }
+                assertEquals("The question goes along", other.name, onMain { desk.asking?.first?.path })
+                onMain { desk.asking = null }
+                file.writeText("二\n")
+                delete(path)
+                assertEquals(false to "一\n", file.exists() to other.readText())
+                delete(path)
+                assertEquals("Nothing else has this name", "一\n", other.readText())
+                assertEquals(other.name, onMain { desk.note.path })
+            } finally {
+                onMain { desk.problem = "" }
+                delete(other.name)
+            }
+        }
+    }
+
+    @Test fun theKeyboardRestsWhenANoteVanishesDuringASearch() {
+        withNote("一\n二\n") { desk, editor, file ->
+            val path = onMain { desk.note.path }
+            onMain { editor.requestFocus(); desk.findOpen = true }
+            until("the field") { onMain { !editor.isFocused } }
+            assertTrue(file.delete())
+            onMain { desk.sync() }
+            until("the note beside it") { onMain { desk.note.path != path && !desk.busy && !desk.findOpen } }
+            Thread.sleep(1000)
+            assertFalse("Nobody searches in another note", onMain { editor.isFocused })
+            onMain { desk.findOpen = true }
+            until("the field again") { onMain { desk.findOpen && !editor.isFocused } }
+            Thread.sleep(500)
+            onMain { desk.findOpen = false }
+            until("the text") { onMain { editor.isFocused } }
+        }
+    }
+
+    @Test fun theTabsOfAFolderGoAlongAndAClosedOneComesBackWithItsFile() {
+        val (old, new) = UUID.randomUUID().let { "前-$it" to "後-$it" }
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            File(files, old).mkdirs()
+            val names = listOf("一", "二", "三")
+            for (name in names) {
+                File(files, "$old/$name.md").writeText("# $name\n")
+                onMain { desk.go("$old/$name.md") }
+                until(name) { onMain { !desk.busy && desk.note.path == "$old/$name.md" } }
+            }
+            try {
+                onMain { desk.pinTab("$old/一.md") }
+                assertTrue(File(files, old).renameTo(File(files, new)))
+                // Nobody can tell this one by its words.
+                File(files, "$new/二.md").writeText("# 別\n")
+                onMain { desk.sync(); desk.refreshLibrary() }
+                until("the folder") { onMain { names.all { "$new/$it.md" in desk.tabs } && desk.tabs.none { it.startsWith(old) } } }
+                assertEquals("$new/三.md", onMain { desk.note.path })
+                assertTrue(onMain { "$new/一.md" in desk.pinned })
+                assertEquals("", onMain { desk.problem })
+                val file = File(files, "$new/一.md")
+                val kept = file.readBytes()
+                assertTrue(file.delete())
+                onMain { desk.refreshLibrary() }
+                until("the lost tab") { onMain { "$new/一.md" !in desk.tabs } }
+                file.writeBytes(kept)
+                onMain { desk.reopenTab() }
+                until("the tab again") { onMain { !desk.busy && desk.note.path == "$new/一.md" } }
+                assertTrue(onMain { "$new/一.md" in desk.pinned })
+            } finally {
+                for (name in names) {
+                    onMain { desk.trash("$new/$name.md") }
+                    until("the deletion of $name") { onMain { !desk.busy } }
+                }
+                File(files, new).deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun aDraftOfTheEarlierNameGoesWithTheSave() {
+        withNote("一\n") { desk, editor, file ->
+            val path = onMain { desk.note.path }
+            val other = File(file.parentFile, "別名-" + file.name)
+            val db = Bridge(instrumentation.targetContext, onMain { desk.vaultName })
+            fun drafts() = db.list("drafts").objects().filter { file.name in it.getString("path") }
+            assertTrue(file.renameTo(other))
+            onMain { editor.append("二"); editor.snapshot() }
+            until("the text at the new place") { onMain { !desk.dirty && desk.note.path == other.name } && other.readText() == "一\n二" }
+            until("no draft") { drafts().isEmpty() }
+            assertEquals("", onMain { desk.problem })
+            assertTrue(other.renameTo(file))
+            onMain { desk.sync() }
+            until("the first name") { onMain { desk.note.path == path } }
         }
     }
 

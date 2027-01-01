@@ -29,6 +29,13 @@ internal fun excerpt(text: String, parsed: Structure): Excerpt {
     val letters = HashMap<Int, String>()
     // The end of a line whose only words go. Its break goes with it.
     fun after(end: Int) = if (end < text.length) end + 1 else end
+    // A formula looks like code here, without its signs.
+    val formulas = parsed.math.mapNotNull { formula ->
+        insideFormula(text, formula)?.also {
+            cuts.add(formula.start to it.first)
+            cuts.add(it.second to formula.end)
+        }
+    }
     for (mark in parsed.reading) when (mark.kind) {
         "properties" -> cuts.add(mark.start to after(text.lineEnd(mark.end)))
         "gone" -> cuts.add(mark.start to mark.end)
@@ -63,10 +70,23 @@ internal fun excerpt(text: String, parsed: Structure): Excerpt {
         val next = if (part + 1 < from.size) from[part + 1] - gone[part + 1] else kept.length
         return (minOf(old - gone[part], next) - first).coerceIn(0, words.length)
     }
-    return Excerpt(words, parsed.reading.mapNotNull { mark ->
-        if (mark.kind in setOf("hidden", "tail", "gone", "properties") || lettersOf(mark.kind) != null) null
-        else Span(mark.kind, place(mark.start), place(mark.end)).takeIf { it.start < it.end }
-    }, parsed.tables.map { NoteTable(place(it.start), place(it.end), it.align, it.rows) }.filter { it.start < it.end })
+    val looks = parsed.reading.filter { it.kind !in setOf("hidden", "tail", "gone", "properties") && lettersOf(it.kind) == null } +
+        formulas.map { Span("code", it.first, it.second) }
+    return Excerpt(words, looks.map { Span(it.kind, place(it.start), place(it.end)) }.filter { it.start < it.end }, parsed.tables.map { NoteTable(place(it.start), place(it.end), it.align, it.rows) }.filter { it.start < it.end })
+}
+
+/** What stands between the dollar signs of a formula, without the lines that have nothing else. Null where there are none. */
+private fun insideFormula(text: String, formula: Formula): Pair<Int, Int>? {
+    var (start, end) = formula.start to formula.end
+    while (start < end && text[start] == '$') start++
+    while (end > start && text[end - 1] == '$') end--
+    if (start == formula.start || end == formula.end || text.substring(start, end).isBlank()) return null
+    val first = text.lineEnd(start)
+    if (first < end && text.substring(start, first).isBlank()) start = first + 1
+    val last = text.lineStart(end)
+    // The marks of a quote before the last signs go with them.
+    if (last > start && text.substring(last, end).all { it == '>' || it.isWhitespace() }) end = last - 1
+    return if (start < end) start to end else null
 }
 
 /** Only affects measurement and drawing. The EditText buffer keeps its source and offsets. */

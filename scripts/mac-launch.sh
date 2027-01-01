@@ -485,7 +485,7 @@ await received '8 sent after the connection'
 await ui has AXButton '同期済み'
 
 echo 'Ending the connection in the sync panel, which removes the credentials from the keychain'
-ui press AXButton '同期済み'
+confirm '同期済み'
 await ui has AXButton '今すぐ同期'
 await ui press AXButton '接続を解除'
 await ui has AXButton '解除'

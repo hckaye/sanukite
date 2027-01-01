@@ -2655,6 +2655,49 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testARenamedNoteStaysOnThePageAndGetsTheKeyboardBack() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), editor = InsertRecorder()
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "旅/朝.md", "text": "本文", "version": ""])
+        desk.ready = true
+        desk.go("旅/朝.md")
+        try await waitForDesk(desk)
+        desk.editor = editor
+        desk.editorFocused = true
+        desk.selection = NSRange(location: 1, length: 1)
+        let page = desk.document
+        func rename(_ entry: VaultEntry, to path: String) async throws {
+            desk.fileAction = .rename(entry)
+            desk.apply(.rename(entry), to: path)
+            desk.fileAction = nil
+            try await waitForDesk(desk)
+            desk.returnFocus()
+        }
+        try await rename(VaultEntry(path: "旅/朝.md", kind: .note), to: "旅/夜明け.md")
+        XCTAssertEqual(desk.note.path, "旅/夜明け.md")
+        XCTAssertEqual(editor.focused, 1)
+        try await rename(VaultEntry(path: "旅", kind: .folder), to: "日記")
+        XCTAssertEqual(desk.note.path, "日記/夜明け.md")
+        XCTAssertEqual(editor.focused, 2)
+        XCTAssertEqual(desk.document, page)
+        XCTAssertEqual(desk.selection, NSRange(location: 1, length: 1))
+        XCTAssertEqual(desk.tabs, ["日記/夜明け.md"])
+        // What was written since is saved under the new name.
+        desk.changed()
+        desk.snapshot("本文の続き", marked: false)
+        try await desk.flush()
+        let saved = try await desk.core.get(Note.self, "read", ["path": "日記/夜明け.md"])
+        XCTAssertEqual(saved.text, "本文の続き")
+    }
+
+    @MainActor
     func testDeletionsAndMovesCanBeTakenBack() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -3502,7 +3545,8 @@ private final class InsertRecorder: EditorLink {
     }
     func undo() {}
     func redo() {}
-    func focus() {}
+    private(set) var focused = 0
+    func focus() { focused += 1 }
     func find(replace: Bool) {}
     func findMatch(_ step: Int) {}
     func line(at offset: Int) -> CGRect? { CGRect(x: offset * 10, y: 0, width: 1, height: 20) }

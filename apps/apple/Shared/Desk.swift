@@ -301,7 +301,7 @@ extension EditorLink {
     /// The note whose text had the keyboard when something came over it.
     private var focused: Int?
     /// A sheet is still on the screen, although its panel may be closed already.
-    private var sheetStands = false
+    private(set) var sheetStands = false
     private var choiceHeading: String?
     private var choiceTab = false
     /// What other programs did in the folder since the last look at it.
@@ -480,7 +480,7 @@ extension EditorLink {
         // A menu command can arrive over the source of an HTML app: unsaved text is settled first.
         leaveSource { self.panel = item }
     }
-    private func keepFocus() {
+    func keepFocus() {
         #if os(iOS)
         if editorFocused { focused = document }
         #endif
@@ -886,6 +886,10 @@ extension EditorLink {
         saveWorked()
         counts = nil
         document += 1
+        #if os(iOS)
+        // With real keys, the text takes them as soon as the sheet over it is gone.
+        if byHand, RealKeys.ready, sheetStands || fileAction != nil { focused = document }
+        #endif
         status = value.version.isEmpty ? "New Note" : "Saved"
         reveal(value.path)
         remember()

@@ -236,10 +236,10 @@ struct Workspace: View {
     @Environment(\.horizontalSizeClass) private var size
     @Environment(\.verticalSizeClass) private var height
     #endif
-    /// The keyboard leaves only a few lines of a low window for the text.
+    /// The keyboard on the screen leaves only a few lines of a low window for the text.
     private var low: Bool {
         #if os(iOS)
-        desk.editorFocused && (height == .compact || (room.window.height > 0 && room.window.height < 480))
+        desk.editorFocused && !RealKeys.ready && (height == .compact || (room.window.height > 0 && room.window.height < 480))
         #else
         false
         #endif

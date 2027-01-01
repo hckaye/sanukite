@@ -1,6 +1,14 @@
+import GameController
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+
+/// The keys of a real keyboard. The one on the screen comes up for nobody who only opens a note.
+@MainActor enum RealKeys {
+    /// Somebody has written with them since the app began.
+    static var used = false
+    static var ready: Bool { used && GCKeyboard.coalesced != nil }
+}
 
 /// A hardware keyboard formats the text and moves through the open link candidates. An on-screen
 /// Return stays a line break there.
@@ -21,6 +29,12 @@ private final class NoteTextView: UITextView {
     /// The last key of a hardware keyboard. After a tap the page stays as it is.
     private var lastKey = Date.distantPast
     var hasKeys: Bool { Date().timeIntervalSince(lastKey) < 1 }
+    /// The view came into a window.
+    var arrived: (() -> Void)?
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { arrived?() }
+    }
     override func layoutSubviews() {
         let side = max(18, column.map { ((bounds.width - $0) / 2).rounded(.down) } ?? 18)
         if textContainerInset.left != side { textContainerInset = UIEdgeInsets(top: 20, left: side, bottom: 32, right: side) }
@@ -34,6 +48,7 @@ private final class NoteTextView: UITextView {
     }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         lastKey = Date()
+        RealKeys.used = true
         super.pressesBegan(presses, with: event)
     }
 
@@ -176,6 +191,10 @@ struct Editor: UIViewRepresentable {
         } else {
             context.coordinator.buffer.observe(editor.textStorage)
             editor.addInteraction(UIDropInteraction(delegate: context.coordinator))
+            // A large iPhone gets another view for the text when it turns. It goes on with the keyboard of the one
+            // before, which has no time to tell that it lost it.
+            if desk.editorFocused { context.coordinator.typedOn = desk.document }
+            editor.arrived = { [weak coordinator = context.coordinator] in coordinator?.takeKeyboardBack() }
             desk.editor = context.coordinator
         }
         return editor
@@ -208,7 +227,7 @@ struct Editor: UIViewRepresentable {
         let uncovered = coordinator.covered && !covered
         // The reading view that covers the text begins where the text stands.
         if covered, let place = coordinator.spot { desk.spot = place }
-        let fresh = coordinator.document != desk.document || updated || uncovered
+        let moved = coordinator.document != desk.document, fresh = moved || updated || uncovered
         coordinator.covered = covered
         if fresh {
             let newText = coordinator.loaded != desk.textGeneration
@@ -229,12 +248,14 @@ struct Editor: UIViewRepresentable {
         }
         coordinator.keepPlace(besides: [desk.splitPreview, desk.focusMode])
         let editable = reading == nil && desk.editable
+        // With real keys, the text of a note that somebody opened takes them at once, as on a Mac.
+        if moved, reading == nil, desk.takesKeyboard, !desk.sheetStands, RealKeys.ready { coordinator.typedOn = desk.document }
         if editor.isEditable != editable {
             // A command that saves first takes the keyboard for that time only.
             if !editable && desk.busy && editor.isFirstResponder { coordinator.typedOn = desk.document }
             editor.isEditable = editable
-            if editable { coordinator.takeKeyboardBack() }
         }
+        if editable && editor.window != nil { coordinator.takeKeyboardBack() }
         // Looks that are on their way with the last key come without a page of plain text before them.
         if !fresh && !arranged && coordinator.mode == .live && desk.mode == .live && !desk.looksReady
             && coordinator.typography == preferences.typography { return }
@@ -339,9 +360,14 @@ struct Editor: UIViewRepresentable {
             guard let page = typedOn else { return }
             typedOn = nil
             Task { [weak self] in
-                guard let self, page == self.document, self.desk.panel == nil, self.desk.fileAction == nil, self.desk.editable,
-                      let view = self.view, !view.isFirstResponder else { return }
-                view.becomeFirstResponder()
+                guard let self, let view = self.view, !view.isFirstResponder else { return }
+                if self.desk.busy {
+                    self.typedOn = page
+                    return
+                }
+                if page == self.document, self.desk.panel == nil, self.desk.fileAction == nil, self.desk.editable,
+                   view.becomeFirstResponder() { return }
+                if self.desk.sourceEditor === self, self.desk.editorFocused { self.desk.editorFocused = false }
             }
         }
         func textViewDidBeginEditing(_ editor: UITextView) {

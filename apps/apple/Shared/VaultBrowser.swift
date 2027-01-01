@@ -40,6 +40,7 @@ struct Library: View {
                 if desk.hasNextPage || !desk.searchPosition.pages.isEmpty { pagination }
             }
         }
+        .onChange(of: requested?.id) { old, _ in if old == nil { desk.keepFocus() } }
         .sheet(item: $requested, onDismiss: { desk.returnFocus() }) { request in
             FileActionEditor(desk: desk, action: request)
         }

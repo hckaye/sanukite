@@ -377,14 +377,14 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var pressedScroll = 0
     /** This tap was for a block. What is at its place by now has nothing to do with it. */
     private var blockTaken = false
-    private fun blockUnder(event: MotionEvent): Hit? {
+    private fun blockUnder(across: Float, down: Float): Hit? {
         if (paintMode != Mode.LIVE || !isEnabled || placed.isEmpty()) return null
         val lines = layout ?: return null
-        val vertical = event.y.toInt() - totalPaddingTop + scrollY
+        val vertical = down.toInt() - totalPaddingTop + scrollY
         if (vertical !in 0 until lines.height) return null
         val line = lines.getLineForVertical(vertical)
         val top = lines.getLineTop(line)
-        val x = event.x - totalPaddingLeft + scrollX
+        val x = across - totalPaddingLeft + scrollX
         val span = text.getSpans(lines.getLineStart(line), lines.getLineEnd(line), ReplacementSpan::class.java).firstOrNull { span ->
             val start = text.getSpanStart(span)
             val left = lines.getPrimaryHorizontal(start)
@@ -392,10 +392,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         } ?: return null
         val hit = placed.first { span in it.spans }
         val start = text.getSpanStart(hit.spans.first())
-        val across = (x - lines.getPrimaryHorizontal(text.getSpanStart(span))).toInt()
+        val inside = (x - lines.getPrimaryHorizontal(text.getSpanStart(span))).toInt()
         val row = span as? TableRowSpan
-        val caret = start + hit.block.caretFor(row?.row, row?.columnAt(across) ?: 0)
-        return Hit(hit, text.getSpanStart(span), top - scrollY, caret.coerceIn(0, length()), row?.linkAt(across, vertical - top))
+        val caret = start + hit.block.caretFor(row?.row, row?.columnAt(inside) ?: 0)
+        return Hit(hit, text.getSpanStart(span), top - scrollY, caret.coerceIn(0, length()), row?.linkAt(inside, vertical - top))
     }
     /** The block that the finger went down on and leaves again without having moved the page or waited. */
     private fun tappedBlock(event: MotionEvent): Hit? {
@@ -404,7 +404,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (event.actionMasked != MotionEvent.ACTION_UP || scrollY != pressedScroll || hasSelection() ||
             abs(event.x - pressedX) > slop || abs(event.y - pressedY) > slop ||
             event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()) return null
-        return blockUnder(event)?.takeIf { it.placed === pressed }
+        return blockUnder(event.x, event.y)?.takeIf { it.placed === pressed }
     }
     /** Opens what the drawing stands for. */
     private fun openBlock(hit: Hit) {
@@ -435,7 +435,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             leaveStop()
             pressedBox = drawnBoxUnder(event)
             pressedFold = if (paintMode == Mode.LIVE) foldUnder(event) else null
-            pressedBlock = if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) null else blockUnder(event)?.placed
+            pressedBlock = if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) null else blockUnder(event.x, event.y)?.placed
             pressedX = event.x
             pressedY = event.y
             pressedScroll = scrollY
@@ -663,7 +663,26 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (at < to) shown.append(text, at, to)
         return shown.toString()
     }
+    /** A file is dragged over the text. */
+    private var carriesFile = false
+    /** The system asks here for the place of the insertion mark, and again for the place where it lets go. */
+    override fun getOffsetForPosition(x: Float, y: Float): Int =
+        if (carriesFile) dropPlace(x, y) else super.getOffsetForPosition(x, y)
+    /** Where a link goes that is let go over the text. Below the last line that is the end of the note. */
+    private fun dropPlace(x: Float, y: Float): Int {
+        val lines = layout ?: return length()
+        if (y - totalPaddingTop + scrollY >= lines.height) return length()
+        blockUnder(x, y)?.let { return it.caret }
+        val at = super.getOffsetForPosition(x, y).coerceIn(0, length())
+        if (!desk.annotationsReady || bufferRevision != desk.revision) return at
+        return besideLinks(at, desk.structure.targets + desk.structure.web)
+    }
     override fun onDragEvent(event: DragEvent): Boolean {
+        // Words may go anywhere, also into the name of a link.
+        carriesFile = event.clipDescription.let { it != null && !it.hasMimeType("text/plain") && !it.hasMimeType("text/html") }
+        try { return dragged(event) } finally { carriesFile = false }
+    }
+    private fun dragged(event: DragEvent): Boolean {
         if (showing == Mode.READ) return false
         if (Build.VERSION.SDK_INT < 31 && event.action == DragEvent.ACTION_DROP && files(event.clipData).isNotEmpty() &&
             showing != Mode.READ && isEnabled) {
@@ -1649,7 +1668,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     fun drop(link: String, x: Float, y: Float) {
         if (showing == Mode.READ || !isEnabled) return
         settle()
-        setSelection(getOffsetForPosition(x, y).coerceIn(0, length()))
+        setSelection(dropPlace(x, y))
         replace(link)
     }
     private fun tableAt(at: Int): Boolean = if (desk.annotationsReady) desk.structure.inTable(at) else inTable(text, at)

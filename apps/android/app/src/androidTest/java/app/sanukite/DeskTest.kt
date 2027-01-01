@@ -214,6 +214,10 @@ class DeskTest {
             action { desk.back() }
             action { desk.trash("$renamed/$copy.md") }
             assertEquals("$renamed/朝.md", onMain { desk.note.path })
+            action { desk.closeTab() }
+            assertTrue(onMain { "$renamed/朝.md" !in desk.tabs && "$renamed/朝.md" !in desk.pinned })
+            action { desk.reopenTab() }
+            assertTrue("A tab comes back pinned", onMain { desk.note.path == "$renamed/朝.md" && "$renamed/朝.md" in desk.pinned })
             action { desk.trash() }
             assertTrue(onMain { "$renamed/朝.md" !in desk.pinned })
             action { desk.deleteFolder(renamed) }
@@ -250,6 +254,39 @@ class DeskTest {
             }
             for (expected in listOf("朝.md", "$name.md", "$name 1.md", "$name 2.md")) action { desk.trash("$folder/$expected") }
             action { desk.deleteFolder(folder) }
+        }
+    }
+
+    @Test fun aFolderThatIsNotThereIsNamedAndWritingGoesOn() {
+        val name = "外-" + UUID.randomUUID().toString().take(8)
+        val context = instrumentation.targetContext
+        val trees = context.getSharedPreferences("trees", 0)
+        started { desk ->
+            val first = onMain { desk.vaultName }
+            fun open(vault: String, create: Boolean = false) {
+                onMain { desk.openVault(vault, create) }
+                until("the vault $vault") { onMain { desk.ready && !desk.busy && desk.vaultName == vault } }
+            }
+            open(name, create = true)
+            open(first)
+            trees.edit().putString("folder/$name", "content://com.android.externalstorage.documents/tree/primary%3A" + Uri.encode(name)).commit()
+            try {
+                open(name)
+                val said = tr("The folder “{0}” can’t be opened. This app has a copy of your notes, and you can go on writing.", name)
+                until("the word about the folder") { onMain { desk.problem == said } }
+                assertEquals(tr("Reconnect folder") to tr("Switch vault…"), onMain { desk.failure.action to desk.failure.other?.first })
+                onMain { desk.createNote("続き.md") }
+                until("a note") { onMain { !desk.busy && desk.note.path == "続き.md" } }
+                assertTrue(File(context.filesDir, "vaults/$name/続き.md").isFile)
+                onMain { desk.problem = ""; desk.lookAtFolder() }
+                Thread.sleep(500)
+                assertEquals("It is said once", "", onMain { desk.problem })
+                onMain { desk.lookAtFolder(asked = true) }
+                until("the answer") { onMain { desk.problem == said } }
+                open(first)
+                assertEquals("", onMain { desk.problem })
+            } finally { trees.edit().remove("folder/$name").commit() }
+            onMain { desk.hideVault(name) }
         }
     }
 
@@ -1640,6 +1677,67 @@ class DeskTest {
         }
     }
 
+    @Test fun aLinkThatIsLetGoOverTheTextNeverSplitsAnother() {
+        val name = "落とす-" + UUID.randomUUID()
+        val start = "# 本文\n\n前 [[行き先|名前]] 後\n終わり"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/$name.md").writeText(start)
+            onMain { desk.go("$name.md") }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            /** Lets go over the letter at a place, or [below] the text. */
+            fun drop(at: Int, below: Boolean = false): String {
+                until("the looks") { onMain { !desk.busy && desk.annotationsReady && editor.text.toString() == desk.source && editor.layout != null } }
+                return onMain {
+                    val lines = editor.layout
+                    val line = lines.getLineForOffset(at)
+                    val y = if (below) lines.height + 9f else (lines.getLineTop(line) + lines.getLineBottom(line)) / 2f
+                    editor.drop("[[新]]", editor.totalPaddingLeft + lines.getPrimaryHorizontal(at) + 1, editor.totalPaddingTop - editor.scrollY + y)
+                    editor.text.toString()
+                }
+            }
+            until("the note") { onMain { desk.note.path == "$name.md" && editor.text.toString() == start } }
+            assertEquals("$start[[新]]", drop(0, below = true))
+            val blank = drop(start.indexOf("\n\n") + 1)
+            assertEquals(start.replaceFirst("\n\n", "\n[[新]]\n") + "[[新]]", blank)
+            val split = drop(blank.indexOf("名前") + 1)
+            assertTrue(split, "[[行き先|名前]]" in split && split.length == blank.length + 5)
+            onMain { editor.snapshot(); desk.trash() }
+            until("the deletion") { onMain { !desk.busy && desk.note.path != "$name.md" } }
+        }
+    }
+
+    @Test fun aSuggestionForANoteThatIsGoneSaysSo() {
+        val name = "提案-" + UUID.randomUUID()
+        started { desk ->
+            val file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/$name.md")
+            file.writeText("・一つ\n・二つ\n")
+            onMain { desk.go("$name.md") }
+            until("the note") { onMain { !desk.busy && desk.note.path == "$name.md" } }
+            onMain { desk.panel = Panel.COMMANDS; desk.command(BundledCommand.MARKDOWN_LIST, 0, 8) }
+            until("the suggestion") { onMain { !desk.busy && desk.proposal != null } }
+            val id = onMain { desk.proposal!!.getString("id") }
+            onMain { desk.closePanel(); desk.go() }
+            until("another note") { onMain { !desk.busy && desk.note.path != "$name.md" } }
+            assertTrue(file.delete())
+            onMain { desk.openReview(false) }
+            until("the list") { onMain { !desk.busy && desk.panel == Panel.REVIEW } }
+            assertFalse(onMain { desk.allSelected })
+            onMain { desk.selectProposal(id, true); desk.processReview("approve") }
+            until("the answer") { onMain { !desk.busy && id in desk.reviewStatus } }
+            assertEquals(tr("Pending · {0}", tr("“{0}” was deleted.", name)), onMain { desk.reviewStatus[id] })
+            onMain { desk.processReview("reject") }
+            until("the rejection") { onMain { !desk.busy && id in desk.reviewDone } }
+            onMain { desk.closePanel() }
+        }
+    }
+
     @Test fun aPhotoAndAPastedPictureBecomeLinksInTheText() {
         val path = "写真-" + UUID.randomUUID() + ".md"
         val context = instrumentation.targetContext
@@ -1667,9 +1765,10 @@ class DeskTest {
             val own = Uri.parse("content://${context.packageName}.attachments/vaults/x.png")
             val clip = ClipData.newRawUri("", own)
             onMain { ViewCompat.performReceiveContent(editor, ContentInfoCompat.Builder(clip, ContentInfoCompat.SOURCE_CLIPBOARD).build()) }
-            until("the refusal") { onMain { desk.problem.isNotEmpty() } }
+            until("the refusal") { onMain { desk.news?.text == tr("Couldn’t read the shared content.") } }
+            assertEquals("A refused file is news that leaves", "", onMain { desk.problem })
             assertFalse("content:" in onMain { editor.text.toString() })
-            onMain { desk.problem = ""; editor.snapshot(); desk.trash(path) }
+            onMain { editor.snapshot(); desk.trash(path) }
             until("the deletion") { onMain { !desk.busy } && !File(vault, path).exists() }
             File(vault, link).delete()
         }

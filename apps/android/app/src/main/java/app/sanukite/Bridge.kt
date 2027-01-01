@@ -70,6 +70,12 @@ class Proposal(data: JSONObject) {
     val before: String = data.getString("before")
     val after: String = data.getString("after")
 }
+/** The suggestion to show after some were decided: the one that is [open] while it waits, or the next one that does. */
+internal fun nextToReview(ids: List<String>, done: Set<String>, open: String?): String? {
+    if (open != null && open !in done) return open
+    val at = ids.indexOf(open)
+    return (ids.drop(at + 1) + ids.take(at + 1)).firstOrNull { it !in done } ?: open
+}
 data class Span(val kind: String, override val start: Int, override val end: Int) : MarkRange
 /** A picture, a file or a note that stands in the text. From [name] to [nameEnd] is what a person reads where it cannot be
  *  shown. */

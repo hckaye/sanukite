@@ -209,21 +209,22 @@ jobs:
 
   # The pictures of the last run, where everybody can look at them: the branch "screens" has one
   # commit and no history. They show invented notes only. No other job may write to the repository.
+  # The machines of Apple take longest, and the others do not wait for them.
   publish:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    needs: [linux, windows, apple, android]
+    needs: [linux, windows, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    permissions:
+    permissions: &publishing
       actions: read
       contents: write
     concurrency:
       group: screens-branch
-    env:
+    env: &pictures
       GH_TOKEN: ${{ github.token }}
       BRANCH: screens
       REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-    steps:
+    steps: &publish
       - name: Put the pictures on their branch
         run: |
           git init -q -b "$BRANCH" pictures
@@ -247,3 +248,14 @@ jobs:
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -q -m "Pictures of every client [skip ci]"
           git push -q --force origin "HEAD:refs/heads/$BRANCH"
+
+  publish-apple:
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: [apple]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: *publishing
+    concurrency:
+      group: screens-branch
+    env: *pictures
+    steps: *publish

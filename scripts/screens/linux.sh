@@ -115,7 +115,7 @@ tour() {
     front
     picture settings
     back
-    for action in history 'manage vaults' 'keyboard shortcuts' graph tags sync changes recovery missing extensions bookmarks properties; do
+    for action in history 'switch vault' 'keyboard shortcuts' graph tags sync changes recovery missing extensions bookmarks properties; do
         run "$action"
         picture "$(printf %s "$action" | tr ' ' -)"
         back

@@ -2986,6 +2986,84 @@ final class BridgeTests: XCTestCase {
         desk.changed()
     }
 
+    func testADropGoesBesideTheSignsThatThePageHides() async throws {
+        let source = "---\ntags: [海]\n---\n## 題\n> - [ ] 項目\n1. 一つ\nこの**太い**字と[[海|うみ]]と![[図.png]]と[外](https://example.com)\n"
+        let markdown = try await parsed(source), text = source as NSString
+        /// The text around the place where a drop over the first letters of a part comes to.
+        func dropped(_ part: String, _ inside: Int = 0) -> String {
+            let place = markdown.opening(at: text.range(of: part).location + inside, in: text)
+            return text.replacingCharacters(in: NSRange(location: place, length: 0), with: "¦")
+        }
+        func lands(_ at: String, _ part: String, _ inside: Int = 0) {
+            XCTAssertTrue(dropped(part, inside).contains(at), "\(part) \(inside): " + dropped(part, inside))
+        }
+        for inside in 0...3 { lands("## ¦題", "## 題", inside) }
+        for inside in [0, 1, 2, 3, 5, 7, 8] { lands("> - [ ] ¦項目", "> - [ ]", inside) }
+        for inside in 0...2 { lands("1. ¦一つ", "1. 一つ", inside) }
+        lands("項¦目", "目")
+        lands("この¦**太い**", "**太い")
+        lands("太¦い", "い**")
+        for inside in 1...3 { lands("字と¦[[海|うみ]]", "[[海|", inside) }
+        lands("[[海|うみ]]¦と", "み]]", 1)
+        for inside in 1...3 { lands("と¦![[図.png]]と", "![[図", inside) }
+        for inside in 1...2 { lands("と¦[外](", "[外]", inside) }
+        for inside in [0, 2, 8] { lands("---\n¦## 題", "---\ntags", inside) }
+    }
+
+    @MainActor
+    func testATickLeavesTheReadingViewWithOtherNotesWhereItIs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = "![[海]]\n\n- [ ] 一つ\n- [ ] 二つ\n"
+        let desk = Desk()
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "海.md", "text": "海の記録\n", "version": ""])
+        try await desk.core.run("save", ["path": "旅.md", "text": source, "version": ""])
+        try await desk.core.run("index")
+        desk.ready = true
+        desk.go("旅.md")
+        try await waitForDesk(desk)
+        desk.mode = .read
+        let view = UITextView(usingTextLayoutManager: true), editor = Editor.Coordinator(desk, preview: false)
+        view.text = source
+        view.isEditable = false
+        editor.view = view
+        editor.document = desk.document
+        editor.buffer.observe(view.textStorage)
+        desk.editor = editor
+        func settle(_ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done())
+        }
+        try await settle { desk.annotationsReady && desk.embedRequest?.indexing == false }
+        await desk.loadEmbeds()
+        let page = try XCTUnwrap(desk.reading)
+        XCTAssertTrue(page.text.contains("海の記録"))
+        let box = try XCTUnwrap(desk.structure.box(onLineOf: (source as NSString).range(of: "二つ").location, in: source as NSString))
+        XCTAssertTrue(desk.toggleTask(at: box))
+        // The box is ticked at once, and the other note stays between the lines.
+        let ticked = page.text.replacingOccurrences(of: "- [ ] 二つ", with: "- [x] 二つ")
+        XCTAssertEqual(desk.reading?.text, ticked)
+        XCTAssertNil(desk.embedRequest)
+        await desk.loadEmbeds()
+        XCTAssertEqual(desk.reading?.text, ticked)
+        try await settle { desk.embedRequest?.indexing == false }
+        await desk.loadEmbeds()
+        XCTAssertEqual(desk.reading?.text, ticked)
+        XCTAssertEqual(desk.source, source.replacingOccurrences(of: "- [ ] 二つ", with: "- [x] 二つ"))
+        // Another change begins the page anew.
+        desk.changed()
+        XCTAssertNil(desk.reading)
+        XCTAssertNil(page.replacing(NSRange(location: box, length: 3), with: ""))
+        // Only what differs is written into a page.
+        let storage = NSTextStorage(string: "海🌸の\n記録")
+        for next in ["海🌷の\n記録", "海🌷の\n\n記録👍🏽", "", "朝"] {
+            storage.become(next)
+            XCTAssertEqual(storage.string, next)
+        }
+    }
+
     @MainActor
     func testTaskListUsesOnlySelectedTextAndClosesWithoutChangingNote() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -3093,6 +3171,21 @@ final class BridgeTests: XCTestCase {
         XCTAssertNil(Markdown.completionQuery(in: "[[a]]b" as NSString, caret: 6))
         XCTAssertNil(Markdown.completionQuery(in: "[[a|b" as NSString, caret: 5))
         XCTAssertNil(Markdown.completionQuery(in: "[[a\nb" as NSString, caret: 5))
+        // The bar is the caret. A link that was there before is replaced up to its end, and keeps the words for it.
+        func completed(_ source: String, _ link: String = "[[旅/海]]") -> String? {
+            let place = (source as NSString).range(of: "¦").location, text = source.replacingOccurrences(of: "¦", with: "") as NSString
+            return Markdown.completion(link, in: text, caret: place).map { text.replacingCharacters(in: $0.range, with: $0.link) }
+        }
+        XCTAssertEqual(completed("朝 [[う¦ 夜"), "朝 [[旅/海]] 夜")
+        XCTAssertEqual(completed("朝 [[う¦み]] 夜"), "朝 [[旅/海]] 夜")
+        XCTAssertEqual(completed("朝 [[¦うみ|あの海]] 夜"), "朝 [[旅/海|あの海]] 夜")
+        XCTAssertEqual(completed("[[う¦み|あの海]]", "[[旅/海|別の名]]"), "[[旅/海|あの海]]")
+        XCTAssertEqual(completed("[[うみ¦#朝|あの海]]"), "[[旅/海#朝|あの海]]")
+        XCTAssertEqual(completed("[[う¦み#朝]]"), "[[旅/海]]")
+        XCTAssertEqual(completed("[[うみ¦#朝]]", "[[旅/海#夜]]"), "[[旅/海#夜]]")
+        XCTAssertEqual(completed("[[う¦ [[山]]"), "[[旅/海]] [[山]]")
+        XCTAssertEqual(completed("[[う¦\n山]]"), "[[旅/海]]\n山]]")
+        XCTAssertNil(completed("本文¦"))
         XCTAssertEqual(Markdown.attachmentType("資料/報告.pdf#page=2"), "pdf")
         XCTAssertEqual(Markdown.attachmentType("撮影.HEIC|200"), "heic")
         XCTAssertEqual(Markdown.attachmentType("./添付/動き.gif"), "gif")

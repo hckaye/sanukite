@@ -453,6 +453,21 @@ struct Markdown: Decodable {
         guard marker.location != NSNotFound else { return nil }
         return NSRange(location: marker.location, length: caret - marker.location)
     }
+    /// What a chosen link takes the place of, and the link itself. Where the caret is in a link that was there before,
+    /// that goes up to its end, and the words that stand for it stay.
+    static func completion(_ link: String, in text: NSString, caret: Int) -> (range: NSRange, link: String)? {
+        guard let typed = completionRange(in: text, caret: caret) else { return nil }
+        var end = caret
+        while end < text.length, end - caret < 1000, ![10, 13, 91, 93].contains(text.character(at: end)) { end += 1 }
+        guard end + 1 < text.length, text.character(at: end) == 93, text.character(at: end + 1) == 93 else { return (typed, link) }
+        let rest = text.substring(with: NSRange(location: caret, length: end - caret))
+        var target = String(link.dropFirst(2).dropLast(2))
+        // The name of a heading stays only where nothing of the link before it is left.
+        if let from = rest.hasPrefix("#") && !target.contains("#") ? rest.startIndex : rest.firstIndex(of: "|") {
+            target = String(target.prefix { $0 != "|" }) + String(rest[from...])
+        }
+        return (NSRange(location: typed.location, length: end + 2 - typed.location), "[[" + target + "]]")
+    }
     // The text typed after "[[", or nil when the core would refuse it as a query.
     static func completionQuery(in text: NSString, caret: Int) -> String? {
         guard let marker = completionRange(in: text, caret: caret) else { return nil }

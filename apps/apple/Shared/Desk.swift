@@ -273,6 +273,8 @@ extension EditorLink {
     /// The text that they belong to.
     private var parsedText = ""
     @Published var reading: EmbeddedReading?
+    /// The change of the text that the reading view has already, although the looks of it are still on their way.
+    private var readRevision = -1
     @Published private(set) var searchPosition = SearchPosition(query: "")
     @Published private(set) var searching = false
     @Published private var nextCursor: String?
@@ -1134,6 +1136,14 @@ extension EditorLink {
         if !dirty { dirty = true }
         if status != "Editing" { status = "Editing" }
     }
+    /// A task was ticked. The reading view keeps its place, and shows it at once.
+    func keepReading(_ page: EmbeddedReading?) {
+        guard let page else { return }
+        reading = page
+        readRevision = revision
+    }
+    /// The reading view waits for the looks of the text that it shows.
+    var keepsReading: Bool { readRevision == revision && !looksReady && (mode == .read || isSplit) }
     func snapshot(_ text: String, marked: Bool) {
         composing = marked
         source = text

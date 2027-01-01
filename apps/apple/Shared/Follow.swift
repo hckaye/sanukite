@@ -47,7 +47,10 @@ extension Desk {
     func toggleTask(at offset: Int) -> Bool {
         guard ready, !busy, !composing, annotationsReady, let sourceEditor,
               let (range, value) = structure.taskAt(offset, in: source as NSString) else { return false }
-        return sourceEditor.tick(range, value)
+        let page = reading
+        guard sourceEditor.tick(range, value) else { return false }
+        keepReading(page?.replacing(range, with: value))
+        return true
     }
     /// The link at the caret, or the task of its line, or the title of a callout that folds.
     func toggleOrFollow() {

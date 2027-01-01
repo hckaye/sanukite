@@ -30,6 +30,33 @@ struct VaultDrag: Codable, Transferable {
     }
 }
 
+extension Markdown {
+    /// Where something goes that was let go at a place of live preview: not between signs that the page hides, nor
+    /// before those that begin a line, and not into a link or the properties.
+    func opening(at place: Int, in text: NSString) -> Int {
+        if let properties, NSMaxRange(properties) < text.length, NSLocationInRange(place, properties) || place == NSMaxRange(properties) {
+            return NSMaxRange(properties) + 1
+        }
+        let line = text.lineRange(for: NSRange(location: place, length: 0)), near = spans(around: place)
+        let signs = near.filter { ["hidden", "bullet", "number", "task", "link"].contains($0.kind) && $0.end <= NSMaxRange(line) && $0.start >= line.location }
+        var place = place, words = line.location
+        // A link comes before its own signs.
+        for sign in signs.sorted(by: { ($0.start, -$0.end) < ($1.start, -$1.end) }) {
+            let source = text.substring(with: NSRange(location: sign.start, length: sign.end - sign.start))
+            let begins = sign.kind == "hidden" ? source.contains { "#>".contains($0) } : sign.kind != "link"
+            let gap = sign.start > words ? text.substring(with: NSRange(location: words, length: sign.start - words)) : ""
+            if begins, gap.allSatisfy(\.isWhitespace) {
+                guard sign.end > words else { continue }
+                words = sign.end
+                if words < text.length, text.character(at: words) == 32 { words += 1 }
+            } else if sign.start < place, place < sign.end {
+                place = place - sign.start < sign.end - place ? sign.start : sign.end
+            }
+        }
+        return max(place, words)
+    }
+}
+
 struct LinkDrop: ViewModifier {
     let desk: Desk
     @State private var targeted = false
@@ -51,13 +78,10 @@ struct LinkDrop: ViewModifier {
                     guard let scroll = view.enclosingScrollView else { return false }
                     let y = scroll.isFlipped ? point.y : scroll.bounds.height - point.y
                     let location = view.convert(CGPoint(x: point.x, y: y), from: scroll)
-                    let offset = view.characterIndexForInsertion(at: location)
                     #else
                     let location = CGPoint(x: point.x + view.bounds.minX, y: point.y + view.bounds.minY)
-                    guard let position = view.closestPosition(to: location) else { return false }
-                    let offset = view.offset(from: view.beginningOfDocument, to: position)
                     #endif
-                    guard offset >= 0, offset <= desk.source.utf16.count else { return false }
+                    guard let offset = editor.opening(at: location), offset >= 0, offset <= desk.source.utf16.count else { return false }
                     let edit = NoteEdit(range: NSRange(location: offset, length: 0), replacement: link,
                                         selection: NSRange(location: offset + link.utf16.count, length: 0))
                     editor.focus()

@@ -175,6 +175,18 @@ struct EmbeddedReading {
         markdown = display
     }
 
+    private init(text: String, markdown: Markdown, blocks: [Block]) {
+        self.text = text
+        self.markdown = markdown
+        self.blocks = blocks
+    }
+    /// The same page where a part of the source got another text of the same length, or nil where the length differs.
+    func replacing(_ range: NSRange, with value: String) -> EmbeddedReading? {
+        let place = displayRange(range), whole = text as NSString
+        guard place.length == value.utf16.count, NSMaxRange(place) <= whole.length else { return nil }
+        return EmbeddedReading(text: whole.replacingCharacters(in: place, with: value), markdown: markdown, blocks: blocks)
+    }
+
     private static func displayOffset(_ index: Int, blocks: [Block]) -> Int {
         var value = index
         for block in blocks where block.offset < index { value += block.range.length }
@@ -219,7 +231,7 @@ extension Desk {
     func loadEmbeds() async {
         guard !Task.isCancelled else { return }
         guard let request = embedRequest else {
-            if reading != nil { reading = nil }
+            if reading != nil && !keepsReading { reading = nil }
             return
         }
         if request.indexing && reading != nil { return }

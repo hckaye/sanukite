@@ -232,9 +232,10 @@ struct Editor: UIViewRepresentable {
         if fresh {
             let newText = coordinator.loaded != desk.textGeneration
             coordinator.document = desk.document
-            if coordinator.loaded != desk.textGeneration || updated {
+            if newText || updated {
                 coordinator.loaded = desk.textGeneration
-                editor.text = reading?.text ?? desk.source
+                // The same note with other notes in it, or with another tick.
+                if let reading, !newText { editor.textStorage.become(reading.text) } else { editor.text = reading?.text ?? desk.source }
                 if reading == nil {
                     editor.undoManager?.removeAllActions()
                     coordinator.buffer.load(length: editor.textStorage.length)
@@ -285,7 +286,7 @@ struct Editor: UIViewRepresentable {
         coordinator.dynamicType = dynamicType
         coordinator.mode = .read
         let content = reading?.text ?? desk.source
-        if switched || editor.text != content { editor.text = content }
+        if switched { editor.text = content } else { editor.textStorage.become(content) }
         if moved || switched { coordinator.hold.land(desk, reading: reading, newText: switched) }
         else if let place { coordinator.hold.stay(place, reading: reading, enough: 8) }
         coordinator.decorate()
@@ -475,6 +476,16 @@ struct Editor: UIViewRepresentable {
             buffer.capture(desk, in: view.textStorage, marked: false)
             return true
         }
+        /// Where something is put in that is let go over a place: never into the source of something that is drawn, or
+        /// between signs that are hidden.
+        func opening(at point: CGPoint) -> Int? {
+            guard let view else { return nil }
+            if let place = hold.page?.block(at: point)?.place { return place }
+            guard let position = view.closestPosition(to: point) else { return nil }
+            let place = view.offset(from: view.beginningOfDocument, to: position)
+            guard mode == .live, document == desk.document, desk.looksReady, place <= view.textStorage.length else { return place }
+            return desk.structure.opening(at: place, in: view.textStorage.mutableString)
+        }
         // Pictures and files of other apps. The entries of the vault have a place of their own to land.
         func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
             session.localDragSession == nil && desk.editable && session.items.contains { item in
@@ -486,10 +497,8 @@ struct Editor: UIViewRepresentable {
             UIDropProposal(operation: .copy)
         }
         func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
-            guard let view, let position = view.closestPosition(to: session.location(in: view)) else { return }
-            // Never into the source of something that is drawn.
-            let place = hold.page?.block(at: session.location(in: view))?.place
-                ?? view.offset(from: view.beginningOfDocument, to: position), page = desk.document
+            guard let view, let place = opening(at: session.location(in: view)) else { return }
+            let page = desk.document
             AttachmentSource.load(session.items.map { $0.itemProvider }) { [weak self] sources in
                 guard let self, self.desk.document == page else { return }
                 self.desk.attach(sources, at: place)
@@ -613,10 +622,12 @@ struct Editor: UIViewRepresentable {
             // SwiftUI brings the state of the desk to the view later. An insertion just after the
             // desk stops being busy would find the view still read-only.
             if !view.isEditable { view.isEditable = true }
+            var value = value
             if completion {
-                guard let range = Markdown.completionRange(in: view.textStorage.mutableString,
-                                                           caret: view.selectedRange.location) else { return }
-                view.selectedRange = range
+                guard let found = Markdown.completion(value, in: view.textStorage.mutableString,
+                                                      caret: view.selectedRange.location) else { return }
+                view.selectedRange = found.range
+                value = found.link
             }
             view.becomeFirstResponder()
             view.insertText(value)

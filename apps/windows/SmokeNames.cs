@@ -577,6 +577,7 @@ public sealed partial class Workspace
         await CheckVanished(check);
         await CheckUnreadable(check);
         CheckSyncNotices(check);
+        await CheckSyncTimes(check);
         await CheckListed(check);
         await CheckSorting(check);
         await Open(note.Path);

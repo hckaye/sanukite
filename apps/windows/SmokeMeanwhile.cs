@@ -747,6 +747,18 @@ public sealed partial class Workspace
         await Refresh();
     }
 
+    private async Task CheckSyncTimes(Action<bool, string> check)
+    {
+        (syncing, syncAgain) = (true, false);
+        try
+        {
+            await Synchronize();
+            check(syncAgain && syncing, "A sync that is asked for during another one is remembered");
+        }
+        finally { (syncing, syncAgain) = (false, false); }
+        check(NextSync(false, true) < 1000 && NextSync(false, false) == 90_000 && NextSync(true, true) == 30_000, "It follows soon, unless the connection failed");
+    }
+
     private void CheckSyncNotices(Action<bool, string> check)
     {
         Notice.IsOpen = false;

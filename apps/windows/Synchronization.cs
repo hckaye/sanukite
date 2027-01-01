@@ -30,6 +30,8 @@ public sealed partial class Workspace
     private readonly DispatcherTimer syncTimer = new();
     private static string ReviewLabel => Tr("Review sync");
     private bool syncing, awaitingReview;
+    // Something was saved while a sync ran. That one may have passed it already.
+    private bool syncAgain;
     private string? lastSyncError;
     private bool retryHelps;
     // Something waits for a person: a conflict, a draft or a sign-in.
@@ -568,9 +570,11 @@ public sealed partial class Workspace
 
     private async Task Synchronize()
     {
-        if (syncing || awaitingReview || session.Peer == null || session.OsFolder || closed || closing) return;
+        if (syncing) { syncAgain = true; return; }
+        if (awaitingReview || session.Peer == null || session.OsFolder || closed || closing) return;
         if (composing || navigating || dialogOpen || dirty) { ScheduleSync(1500); return; }
         syncing = true;
+        syncAgain = false;
         State.Text = Tr("Syncing…");
         try
         {
@@ -604,9 +608,12 @@ public sealed partial class Workspace
             syncing = false;
             if (!closed && !dirty) State.Text = syncLabel;
             ToolTipService.SetToolTip(State, lastSyncError);
-            if (!syncTimer.IsEnabled) ScheduleSync(lastSyncError == null ? 90000 : 30000);
+            bool failed = lastSyncError != null;
+            if (!syncTimer.IsEnabled || syncAgain && !failed) ScheduleSync(NextSync(failed, syncAgain));
         }
     }
+    // After a failure the connection gets some time, whatever waits.
+    private static int NextSync(bool failed, bool again) => failed ? 30_000 : again ? 800 : 90_000;
 
     /// <summary>The marks say which side a line is from, and the colours repeat it.</summary>
     private StackPanel DifferenceRows(Comparison compare)

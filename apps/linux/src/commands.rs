@@ -134,7 +134,10 @@ const ALSO: &[(&str, &str)] = &[
     ("search", "search in all files 全文検索"),
     ("commands", "command palette コマンドパレット"),
     ("settings", "preferences options 環境設定"),
-    ("sync", "set up sync 同期を設定"),
+    (
+        "sync",
+        "set up sync 同期を設定 sync status 同期の状態 conflicts 競合",
+    ),
     ("help", "help ヘルプ 使い方"),
 ];
 

@@ -680,7 +680,7 @@ final class BridgeTests: XCTestCase {
         let text = source as NSString
         let visible = try XCTUnwrap(window.update(text: text, force: true) { (30_000, 32_000) })
         var kinds: [String] = []
-        parsed.styles(in: visible, reading: true) { kind, range in
+        parsed.styles(in: visible, linked: true) { kind, range in
             kinds.append(kind)
             XCTAssertEqual(NSIntersectionRange(range, visible), range)
         }
@@ -2223,7 +2223,7 @@ final class BridgeTests: XCTestCase {
             // The names stand back, and the lines around them are gone or only a line.
             let name: UIColor? = value(.foregroundColor, "tags"), word: UIColor? = value(.foregroundColor, "海]")
             XCTAssertEqual(name, Look.muted)
-            XCTAssertEqual(word, .label)
+            XCTAssertEqual(word, Look.text)
             XCTAssertFalse(seen("[海]"))
             let ground: UIColor? = value(.backgroundColor, "海]"), style: NSParagraphStyle? = value(.paragraphStyle, "date")
             XCTAssertNil(ground)
@@ -2238,11 +2238,59 @@ final class BridgeTests: XCTestCase {
         paint(place("date"))
         for part in ["---\ntags", "---\n\nここ", "tags"] { XCTAssertTrue(seen(part), part) }
         let plain: UIColor? = value(.foregroundColor, "tags")
-        XCTAssertEqual(plain, .label)
+        XCTAssertEqual(plain, Look.text)
         // What a drawing shows has the ground in its own text.
         let words = NSMutableAttributedString(string: "潮", attributes: [.marked: true])
         ReadingLayout.groundMarked(words)
         XCTAssertNotNil(words.attribute(.backgroundColor, at: 0, effectiveRange: nil))
+    }
+
+    @MainActor
+    func testAQuoteHasABarAndCodeAGroundAndJapaneseLeans() async throws {
+        let source = "> 潮が引く\n> > 波\n\n岩場の*足元 foot*と`靴`と[[海]]\n\n```js\nlet x\n```\n"
+        let markdown = try await parsed(source), text = source as NSString, storage = NSTextStorage(string: source)
+        func value<T>(_ key: NSAttributedString.Key, _ part: String) -> T? {
+            storage.attribute(key, at: text.range(of: part).location, effectiveRange: nil) as? T
+        }
+        func lean(_ part: String) -> CGFloat? {
+            let font: UIFont? = value(.font, part)
+            return font.map { CTFontGetMatrix($0 as CTFont).c }
+        }
+        for reading in [true, false] {
+            _ = NoteTypography().apply(to: storage, in: NSRange(location: 0, length: text.length), markdown: markdown, reading: reading,
+                                       live: reading ? nil : .nothing, width: 600)
+            XCTAssertEqual(storage.string, source)
+            let words: UIColor? = value(.foregroundColor, "潮が"), one: QuoteBars? = value(.quoted, "潮が"), two: QuoteBars? = value(.quoted, "波")
+            XCTAssertEqual(words, Look.text)
+            XCTAssertEqual(one?.count, 1)
+            XCTAssertEqual(two?.count, 2)
+            let outside: QuoteBars? = value(.quoted, "岩場")
+            XCTAssertNil(outside)
+            let code: Bool? = value(.inlineCode, "靴"), listing: Bool? = value(.inlineCode, "let x"), plain: Bool? = value(.inlineCode, "岩場")
+            XCTAssertEqual(code, true)
+            XCTAssertNil(listing)
+            XCTAssertNil(plain)
+            let line: Int? = value(.underlineStyle, "海")
+            XCTAssertEqual(line, 1)
+            XCTAssertEqual(lean("足元") ?? 0, 0.2, accuracy: 0.01)
+            XCTAssertEqual(lean("foot") ?? 1, 0, accuracy: 0.01)
+            XCTAssertEqual(lean("岩場") ?? 1, 0, accuracy: 0.01)
+        }
+        // The line of the quote is drawn by its paragraph.
+        let layout = NSTextLayoutManager(), content = NSTextContentStorage(), glyphs = GlyphParagraphs()
+        content.textStorage = storage
+        content.addTextLayoutManager(layout)
+        layout.delegate = glyphs
+        layout.textContainer = NSTextContainer(size: CGSize(width: 300, height: 0))
+        layout.ensureLayout(for: layout.documentRange)
+        var bars: [Int] = [], codes = 0
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+            bars.append((fragment as? BlockFragment)?.bars.count ?? 0)
+            codes += (fragment as? BlockFragment)?.codes.count ?? 0
+            return true
+        }
+        XCTAssertEqual(Array(bars.prefix(4)), [1, 2, 0, 0])
+        XCTAssertEqual(codes, 1)
     }
 
     @MainActor
@@ -2267,9 +2315,9 @@ final class BridgeTests: XCTestCase {
             for sign in ["\"[[", "[[旅", "旅|", "]]\"", "\"\n"] { XCTAssertEqual(colour(sign)?.cgColor.alpha, 0, sign) }
             XCTAssertEqual(glyph("- \""), "•")
             XCTAssertEqual(glyph("- 海"), "•")
-            XCTAssertEqual(colour("海"), .label)
+            XCTAssertEqual(colour("海"), Look.text)
             let line = storage.attribute(.underlineStyle, at: text.range(of: "https").location, effectiveRange: nil) as? Int
-            XCTAssertEqual(line, reading ? 1 : nil)
+            XCTAssertEqual(line, 1)
         }
         // With the caret in them they are as they are written.
         paint(text.range(of: "海").location)
@@ -2747,7 +2795,7 @@ final class BridgeTests: XCTestCase {
             }
             for part in ["**太い", "[[海", "\\|b", "[w]", "](https"] { XCTAssertEqual(colour(part)?.cgColor.alpha, 0, part) }
             for part in ["波", "w]"] { XCTAssertEqual(colour(part), Look.jade, part) }
-            for part in ["太い", "字", "の音", "|b", "と |"] { XCTAssertEqual(colour(part), .label, part) }
+            for part in ["太い", "字", "の音", "|b", "と |"] { XCTAssertEqual(colour(part), Look.text, part) }
         }
     }
 
@@ -2872,8 +2920,8 @@ final class BridgeTests: XCTestCase {
             return (found[1] + 0.05) / (found[0] + 0.05)
         }
         for style in [UIUserInterfaceStyle.light, .dark] {
-            for page in [UIColor.systemBackground, .secondarySystemBackground] {
-                for text in [Look.jade, Look.muted, Look.danger, Look.warning] {
+            for page in [UIColor.systemBackground, .secondarySystemBackground, Look.page, Look.panel] {
+                for text in [Look.text, Look.jade, Look.muted, Look.danger, Look.warning] {
                     XCTAssertGreaterThanOrEqual(contrast(text, page, style), 4.5)
                 }
             }
@@ -2897,9 +2945,9 @@ final class BridgeTests: XCTestCase {
         for (part, kind) in [("let", "code-keyword"), ("'a'", "code-string"), ("// 注", "code-comment")] {
             XCTAssertEqual(colour(part), CodeColors.all[kind])
         }
-        XCTAssertEqual(colour("x ="), .label)
+        XCTAssertEqual(colour("x ="), Look.text)
         _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: false, width: 600)
-        XCTAssertEqual(colour("let"), .label)
+        XCTAssertEqual(colour("let"), Look.text)
     }
 
     @MainActor
@@ -2981,7 +3029,7 @@ final class BridgeTests: XCTestCase {
         let title = text.range(of: "注意").location
         XCTAssertEqual((storage.attribute(.callout, at: title, effectiveRange: nil) as? CalloutMarks)?.kinds, ["callout-orange"])
         XCTAssertEqual(storage.attribute(.foregroundColor, at: title, effectiveRange: nil) as? UIColor, CodeColors.all["code-number"])
-        XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "本文").location, effectiveRange: nil) as? UIColor, .label)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "本文").location, effectiveRange: nil) as? UIColor, Look.text)
 
         // A note and another one in it have different room for the same long formula, and each keeps its picture.
         let long = NoteFormula(start: 0, end: 1, display: false, alone: false, heading: 0,

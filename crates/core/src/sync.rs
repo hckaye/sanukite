@@ -6,7 +6,10 @@ use crate::{
 use rusqlite::{OptionalExtension, params};
 use sanukite_providers as providers;
 use sanukite_transport::{Change, Client, Error};
-use std::fs::File;
+use std::{
+    fs::File,
+    time::{Duration, Instant},
+};
 pub(crate) mod compare;
 mod held;
 mod review;
@@ -43,16 +46,41 @@ fn merge(path: &str, base: &Body, local: &Body, remote: &Body) -> Option<Body> {
     Some(Some(merged.into_bytes()))
 }
 
+/// Another sync has the vault. It ends by itself, so a later attempt can work.
+#[derive(Debug)]
+pub(crate) struct Busy;
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(crate::t("Sync in progress."))
+    }
+}
+impl std::error::Error for Busy {}
+
 impl Vault {
+    /// What a person asked for waits for a sync that began by itself.
     pub(crate) fn sync_lock(&self) -> Result<File> {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            match self.try_sync_lock() {
+                Err(error) if error.is::<Busy>() && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                lock => return lock,
+            }
+        }
+    }
+    fn try_sync_lock(&self) -> Result<File> {
         let f = File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(self.state.join("sync.lock"))?;
-        f.try_lock().context(crate::t("Sync in progress."))?;
-        Ok(f)
+        match f.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => bail!(Busy),
+            Err(std::fs::TryLockError::Error(error)) => bail!(error),
+            Ok(()) => Ok(f),
+        }
     }
     fn require_binding(&self, vault: &str) -> Result<()> {
         ensure!(
@@ -528,17 +556,23 @@ impl Vault {
     }
     fn settle_conflict(&self, r: &Value) -> Result<()> {
         let entry = field(r, "id")?;
-        let (path, local, remote) = self.db.query_row(
-            "SELECT path,local,remote FROM conflicts WHERE id=?",
-            [entry],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Body>(1)?,
-                    row.get::<_, Body>(2)?,
-                ))
-            },
-        )?;
+        let (path, local, remote) = self
+            .db
+            .query_row(
+                "SELECT path,local,remote FROM conflicts WHERE id=?",
+                [entry],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Body>(1)?,
+                        row.get::<_, Body>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .context(crate::t(
+                "The versions changed meanwhile. Look at them again.",
+            ))?;
         let current = self.bytes(&path)?;
         if current != local {
             let next = if entry.starts_with("copy-") {
@@ -741,7 +775,7 @@ impl Vault {
             "sync" => {
                 let run = Run::start(r)?;
                 run.check()?;
-                let _sync = self.sync_lock()?;
+                let _sync = self.try_sync_lock()?;
                 let mut status = self.status()?;
                 ensure!(
                     status["linked"] == true,

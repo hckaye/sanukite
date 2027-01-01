@@ -1391,3 +1391,32 @@ fn a_tag_that_is_typed_offers_those_that_it_can_become() {
         assert_eq!(ask(line), found("", ""), "{line}");
     }
 }
+
+#[test]
+fn what_someone_asks_for_waits_for_a_sync_that_runs() {
+    let d = Device::new();
+    fs::create_dir(d.root.join("古い")).unwrap();
+    d.save("本文", &json!(""));
+    fn find(folder: &std::path::Path) -> Option<std::path::PathBuf> {
+        fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return find(&path);
+            }
+            (path.extension()? == "sqlite").then(|| path.with_file_name("sync.lock"))
+        })
+    }
+    let held = fs::File::create(find(&d.state).unwrap()).unwrap();
+    held.lock().unwrap();
+    let failed: Value =
+        serde_json::from_str(&sanukite::call(d.req(json!({"op":"sync"})).to_string())).unwrap();
+    assert_eq!(failed["code"], "temporary", "{failed}");
+    let wait = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+    let start = std::time::Instant::now();
+    d.call(json!({"op":"moveFolder","path":"古い","to":"新しい"}));
+    assert!(start.elapsed().as_millis() >= 250);
+    wait.join().unwrap();
+}

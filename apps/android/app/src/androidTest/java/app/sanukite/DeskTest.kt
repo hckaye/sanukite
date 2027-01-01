@@ -1644,6 +1644,31 @@ class DeskTest {
         }
     }
 
+    @Test fun aSuggestionForANoteThatIsGoneSaysSo() {
+        val name = "提案-" + UUID.randomUUID()
+        started { desk ->
+            val file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/$name.md")
+            file.writeText("・一つ\n・二つ\n")
+            onMain { desk.go("$name.md") }
+            until("the note") { onMain { !desk.busy && desk.note.path == "$name.md" } }
+            onMain { desk.panel = Panel.COMMANDS; desk.command(BundledCommand.MARKDOWN_LIST, 0, 8) }
+            until("the suggestion") { onMain { !desk.busy && desk.proposal != null } }
+            val id = onMain { desk.proposal!!.getString("id") }
+            onMain { desk.closePanel(); desk.go() }
+            until("another note") { onMain { !desk.busy && desk.note.path != "$name.md" } }
+            assertTrue(file.delete())
+            onMain { desk.openReview(false) }
+            until("the list") { onMain { !desk.busy && desk.panel == Panel.REVIEW } }
+            assertFalse(onMain { desk.allSelected })
+            onMain { desk.selectProposal(id, true); desk.processReview("approve") }
+            until("the answer") { onMain { !desk.busy && id in desk.reviewStatus } }
+            assertEquals(tr("Pending · {0}", tr("“{0}” was deleted.", name)), onMain { desk.reviewStatus[id] })
+            onMain { desk.processReview("reject") }
+            until("the rejection") { onMain { !desk.busy && id in desk.reviewDone } }
+            onMain { desk.closePanel() }
+        }
+    }
+
     @Test fun aPhotoAndAPastedPictureBecomeLinksInTheText() {
         val path = "写真-" + UUID.randomUUID() + ".md"
         val context = instrumentation.targetContext

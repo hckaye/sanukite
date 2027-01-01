@@ -163,7 +163,7 @@ class NamesTest {
             until("the end of the command") { onMain { !desk.busy } }
             onMain { desk.openReview(false) }
             until("the list of proposals") { onMain { desk.panel == Panel.REVIEW && desk.reviewItems.isNotEmpty() } }
-            look("REVIEW", tr("Select {0}", "$name/一覧"), tr("Approve selected"), tr("Select or clear all"))
+            look("REVIEW", tr("Select {0}", "$name/一覧"), tr("Approve selected"), tr("Select all"))
             until("the checked proposals") { onMain { !desk.busy } }
             onMain { desk.selectAllProposals(); desk.processReview("reject") }
             until("the rejection") { onMain { !desk.busy } }

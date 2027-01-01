@@ -2154,7 +2154,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     fun review(accept: Boolean) = transition {
         val id = checkNotNull(proposal).getString("id")
         if (accept) {
-            val value = io { it.obj("approve", "id" to id).note() }
+            val change = Proposal(checkNotNull(proposal))
+            val value = try { io { it.obj("approve", "id" to id).note() } }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (error: Exception) { error(refusal(change.path, change.before, error)) }
             lastApproved = id
             showChanged(value)
         } else io { it.run("reject", "id" to id) }
@@ -2215,10 +2218,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     fun selectProposal(id: String, selected: Boolean) {
         if (!busy && id !in reviewDone) reviewSelected = if (selected) reviewSelected + id else reviewSelected - id
     }
+    private val undecided get() = reviewItems.map { it.id }.filter { it !in reviewDone }.toSet()
+    /** Every change that still waits is chosen. */
+    val allSelected get() = undecided.let { it.isNotEmpty() && reviewSelected.containsAll(it) }
     fun selectAllProposals() {
-        if (busy) return
-        val open = reviewItems.map { it.id }.filter { it !in reviewDone }.toSet()
-        reviewSelected = if (reviewSelected.containsAll(open)) emptySet() else open
+        if (!busy) reviewSelected = if (allSelected) emptySet() else undecided
+    }
+    /** Why a change could not be made. Nobody has to try again when the note is gone. A file that the change would make,
+     *  which has nothing [before] it, was never there. */
+    private suspend fun refusal(path: String, before: String, error: Exception): String {
+        val gone = before.isNotEmpty() && io { it.whereabouts(path, null) } == null
+        return if (gone) tr("“{0}” was deleted.", noteName(path)) else error.forDisplay("Couldn’t apply the change.")
     }
     /** Approves, rejects or undoes the checked proposals one by one. The core verifies the
      * expected version of every note, so a failed item stays checked and the others proceed. */
@@ -2250,7 +2260,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 done = done + item.id
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
-                status = status + (item.id to tr("Pending · {0}", error.forDisplay("Couldn’t apply the change.")))
+                status = status + (item.id to tr("Pending · {0}", refusal(item.path, item.before, error)))
             }
         }
         // show() closes the sheet. Keep the results visible after reloading the open note.

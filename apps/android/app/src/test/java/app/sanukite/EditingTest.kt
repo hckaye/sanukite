@@ -853,6 +853,15 @@ class SharedNoteTest {
         assertEquals("", sharedNote(null, "  "))
     }
 
+    @Test fun theNextSuggestionFollowsTheOnesThatWereDecided() {
+        val ids = listOf("a", "b", "c")
+        assertEquals("c", nextToReview(ids, setOf("a", "b"), "b"))
+        assertEquals("a", nextToReview(ids, setOf("b", "c"), "b"))
+        assertEquals("One that waits stays open", "c", nextToReview(ids, setOf("a"), "c"))
+        assertEquals("b", nextToReview(ids, setOf("a"), null))
+        assertEquals("a", nextToReview(ids, ids.toSet(), "a"))
+    }
+
     @Test fun aSharedFileGetsANameThatEverySystemCanStore() {
         val stamp = "2026-12-31 101112-013"
         assertEquals("写真 $stamp.jpg", sharedFileName("写真.jpg", "jpg", stamp))

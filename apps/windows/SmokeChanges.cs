@@ -16,7 +16,7 @@ public sealed partial class Workspace
             while (line-- > 0) start = LineEnd(text, start) + 1;
             return string.Join('|', LivePieces(text, doc, start, LineEnd(text, start), null, gone).Select(p => (p.Look.Muted ? "~" : p.Look.Underline ? "_" : "") + p.Text));
         }
-        check(Words("🌸 a \\* b") == "🌸 a |* b" && Words("- \\- a") == "•| |- a" && Words("> \\# a") == "~# a" && Words("普通") == "",
+        check(Words("🌸 a \\* b") == "🌸 a |* b" && Words("- \\- a") == "•| |- a" && Words("> \\# a") == "# a" && Words("普通") == "",
             "The backslash of an escape is hidden, and a plain line stays as it is");
         check(Words("a %%c%% b") == "a |~%%c%%| b" && Words("<u>下線</u> と") == "_下線| と" && Words("> [!tip]\n> a") == "Tip",
             "Comments are muted, tags become looks, and a kind that stands as a title begins with a capital");

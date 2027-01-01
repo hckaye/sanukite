@@ -604,7 +604,7 @@ public sealed partial class Workspace
         var doc = Editor.TextDocument;
         double width = page.Width;
         var pieces = LivePieces(text, near, start, end, formula => FittingFormula(formula, width, page) != null, absent);
-        if (pieces.Count == 0 || pieces.Any(piece => LongLines.Data(piece.Text, 0, piece.Text.Length) != null)) return false;
+        if (pieces.Count == 0 || pieces.Any(piece => LongLines.Data(text, piece.Start + piece.Skip, Math.Min(end, piece.Start + piece.Skip + piece.Text.Length)) != null)) return false;
         doc.GetRange(start, start + 1).GetRect(OnPage, out var top, out _);
         doc.GetRange(end - 1, end).GetRect(OnPage, out var bottom, out _);
         doc.GetRange(pieces[0].Start, pieces[0].Start + 1).GetRect(OnPage, out var head, out _);

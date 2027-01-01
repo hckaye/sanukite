@@ -212,7 +212,10 @@ public sealed partial class Workspace
     {
         string data = "data:image/png;base64," + new string('A', 90_000), many = string.Concat(Enumerable.Repeat("長い行", 20_000));
         check(LongLines.Brief($"a ![]({data}) b") == "a ![](data:image/png…) b" && LongLines.Brief("data:text/plain,a") == "data:text/plain,a" &&
-            LongLines.Brief(data + "\n" + data) == "data:image/png…\ndata:image/png…", "Data in an address is cut behind its kind");
+            LongLines.Brief($"<{data}>\n[a]: {data}\n<img src=\"{data}\">") == "<data:image/png…>\n[a]: data:image/png…\n<img src=\"data:image/png…\">", "Data in an address is cut behind its kind");
+        string prose = "data:" + many[..600], listed = "data:a/b," + new string('あ', 600);
+        check(LongLines.Brief(prose) == prose && LongLines.Brief($"[a]({prose})") == $"[a]({prose})" && LongLines.Brief(listed) == listed && LongLines.Brief($"（{data}）") == $"（{data}）",
+            "Words after \"data:\" that are no address stay");
         string text = $"**前**\n\n**{many}**\n\n![図]({data})\n\n![]({data})\n\n**後**";
         string mode = prefs.Mode;
         SelectMode("live");

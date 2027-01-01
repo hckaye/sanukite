@@ -36,6 +36,7 @@ internal static class LongLines
     }
 
     // The next address with data: where it begins, where its kind ends, and where the address does.
+    // Ordinary words can follow "data:" too, and some languages write them without spaces.
     internal static (int At, int Kind, int Next)? Data(string text, int start, int end)
     {
         while (end - start > ShortData)
@@ -44,9 +45,31 @@ internal static class LongLines
             if (at < 0) return null;
             var rest = text.AsSpan(at, end - at);
             int length = rest.IndexOfAny(" \t\n)>\"'") is >= 0 and var stop ? stop : rest.Length;
-            if (length > ShortData) return (at, at + Math.Max(5, rest[..ShortData].IndexOfAny(';', ',')), at + length);
+            if (length > ShortData && KindLength(rest[5..ShortData]) is > 0 and var kind && InAddress(text, at)) return (at, at + 5 + kind, at + length);
             start = at + 5;
         }
         return null;
+    }
+
+    // How long the kind of the data is, as in "image/png", or 0 without one.
+    private static int KindLength(ReadOnlySpan<char> text)
+    {
+        int length = text.IndexOfAny(';', ','), slash = text.IndexOf('/');
+        if (slash < 1 || length < slash + 2) return 0;
+        for (int i = 0; i < length; ++i)
+            if (i != slash && !char.IsAsciiLetterOrDigit(text[i]) && !"!#$&^_.+-".Contains(text[i])) return 0;
+        return length;
+    }
+
+    // Whether the address of a link or a picture begins here: "](", "[name]: ", "<", or a name of HTML
+    // with an equals sign.
+    private static bool InAddress(string text, int at)
+    {
+        int before = at - 1;
+        if (before >= 0 && text[before] == '<') return true;
+        if (before >= 0 && text[before] is '"' or '\'') --before;
+        if (before >= 0 && text[before] == '=') return true;
+        while (before >= 0 && text[before] is ' ' or '\t') --before;
+        return before >= 1 && text[before] is '(' or ':' && text[before - 1] == ']';
     }
 }

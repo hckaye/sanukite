@@ -402,7 +402,7 @@ struct Workspace: View {
             sidebarContent
                 .modifier(EscapeToText(desk: desk))
                 .modifier(Measured { if $0.width > 100, room.sidebar != $0.width { room.sidebar = $0.width } })
-                .navigationSplitViewColumnWidth(min: SideRoom.narrowestSidebar, ideal: 265, max: room.widestSidebar)
+                .navigationSplitViewColumnWidth(min: SideRoom.narrowestSidebar, ideal: SideRoom.usualSidebar, max: room.widestSidebar)
                 #if os(macOS)
                 .background { SidebarHold(widest: room.widestSidebar) }
                 // The header has the button for it, also while the sidebar is away.
@@ -501,7 +501,8 @@ struct Workspace: View {
             if desk.panel == nil && !desk.problem.isEmpty { Notice(desk: desk) }
             foot
         }
-        .background(Color.page)
+        // Also behind the keyboard and the search bar of the system above it.
+        .background { Color.page.ignoresSafeArea() }
         #if os(iOS)
         .modifier(KeyboardWatch(open: $keyboard))
         .toolbar(hidesBar ? .hidden : .automatic, for: .navigationBar)
@@ -605,7 +606,7 @@ private struct HeadingList: View {
     private let row: CGFloat = 28, title: CGFloat = 34
     #else
     @ScaledMetric private var row: CGFloat = 44
-    @ScaledMetric private var title: CGFloat = 56
+    @ScaledMetric private var title: CGFloat = 74
     #endif
 
     var body: some View {

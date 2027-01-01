@@ -4147,6 +4147,26 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.problem, "ほかのこと")
     }
 
+    func testTheChoicesForAVaultFollowItsFolder() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let old = root.appendingPathComponent("旧", isDirectory: true), new = root.appendingPathComponent("新", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        _ = try Core(root: old, external: false).process("save", ["path": "旅.md", "text": "本文", "version": ""])
+        let plugins = Data("[]".utf8)
+        defaults.set("modified", forKey: "sort." + old.path)
+        defaults.set(plugins, forKey: "permissions." + old.path)
+        try FileManager.default.moveItem(at: old, to: new)
+        Core(root: new, external: false).followMove(defaults)
+        XCTAssertEqual(defaults.string(forKey: "sort." + new.path), "modified")
+        XCTAssertEqual(defaults.data(forKey: "permissions." + new.path), plugins)
+        XCTAssertNil(defaults.object(forKey: "permissions." + old.path))
+    }
+
     func testClosingTheBrowserOfASignInIsNoError() {
         XCTAssertTrue(ASWebAuthenticationSessionError(.canceledLogin).closesSignIn)
         XCTAssertFalse(ASWebAuthenticationSessionError(.presentationContextInvalid).closesSignIn)

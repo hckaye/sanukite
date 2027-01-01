@@ -656,7 +656,10 @@ struct Core {
     func followMove(_ defaults: UserDefaults) {
         guard !external, !isScratch, let earlier = try? decoded([String].self, "movedFrom", [:]) else { return }
         for old in earlier where old != root.path {
-            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments.", "showAttachments."]
+            // The list of plugins only shows them. What is allowed is in the state that the core keeps for the vault,
+            // and there it holds for the exact content of a plugin.
+            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments.", "showAttachments.",
+                        "permissions."]
             where defaults.object(forKey: key + root.path) == nil {
                 guard let value = defaults.object(forKey: key + old) else { continue }
                 defaults.set(value, forKey: key + root.path)

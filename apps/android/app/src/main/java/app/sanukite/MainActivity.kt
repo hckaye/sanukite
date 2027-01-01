@@ -1133,7 +1133,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
 @Composable private fun Compare(title: String, text: String) {
     Text(title, fontWeight = FontWeight.Bold)
-    SelectionContainer { Text(text, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
+    SelectionContainer { Text(remember(text) { withoutFiles(text) }, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
         .padding(10.dp)) }
 }
 @Composable private fun Conflicts(d: Desk) {

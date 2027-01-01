@@ -156,7 +156,7 @@ fun webAddress(address: String) = address.substringBefore(':', "").lowercase() i
 fun JSONObject.note() = Note(getString("path"), getString("text"), getString("version"))
 /** The parts of a cell that have a look or a link of their own, and those between them. */
 internal fun JSONObject.pieces(): List<CellPiece> = optJSONArray("pieces")?.objects().orEmpty().map {
-    CellPiece(it.getString("text"), it.getJSONArray("look").strings(), it.opt("target") as? String, it.opt("web") as? String)
+    CellPiece(withoutFiles(it.getString("text")), it.getJSONArray("look").strings(), it.opt("target") as? String, it.opt("web") as? String)
 }
 fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 fun JSONArray.strings() = List(length()) { getString(it) }
@@ -340,7 +340,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val tables = parsed.getJSONArray("tables").objects().map { table ->
             val rows = table.getJSONArray("rows").let { all -> List(all.length()) { all.getJSONArray(it).objects() } }
             NoteTable(offsets[table.getInt("start")], offsets[table.getInt("end")], table.getJSONArray("align").strings(),
-                rows.map { row -> row.map { TableCell(it.getString("text"), it.pieces()) } },
+                rows.map { row -> row.map { TableCell(withoutFiles(it.getString("text")), it.pieces()) } },
                 rows.map { row -> row.map { endOfCell(text, offsets[it.getInt("start")], offsets[it.getInt("end")]) } })
         }
         val math = parsed.getJSONArray("math").objects().map {
@@ -357,9 +357,13 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val folds = foldsOf(text, parsed.getJSONArray("folds").objects().map {
             Triple(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("closed"))
         })
+        val long = longLines(text)
+        val drawnTables = tables.outside(long, whole = true)
+        val drawnMath = math.outside(long, whole = true)
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links + web, tables, embeds, comments), tables, math, web,
-            liveMarks(text, spans, hidden, links + web, embeds), liveBlocks(text, tables, math, links), folds)
+            readingMarks(text, spans, hidden, links + web, drawnTables, embeds, comments).outside(long), drawnTables, drawnMath, web,
+            liveMarks(text, spans, hidden, links + web, embeds).outside(long),
+            liveBlocks(text, drawnTables, drawnMath, links).outside(long), folds)
     }
 }
 

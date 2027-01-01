@@ -281,6 +281,58 @@ internal class TabTexts(private val limit: Int = 4_000_000) {
 
 interface MarkRange { val start: Int; val end: Int }
 
+/** A line with more letters than this has no looks. Android measures it as a whole after every key, and once more for each
+ *  look in it. */
+internal const val LONG_LINE = 20_000
+/** The lines that are too long for looks. */
+internal fun longLines(text: String): MarkIndex<Span> = MarkIndex(buildList {
+    var at = 0
+    while (at < text.length) {
+        val end = text.lineEnd(at)
+        if (end - at > LONG_LINE) add(Span("long", at, end))
+        at = end + 1
+    }
+})
+/** Leaves out what begins or ends in one of the [lines]. With [whole], also what has one of them inside. */
+internal fun <T : MarkRange> List<T>.outside(lines: MarkIndex<Span>, whole: Boolean = false): List<T> = if (lines.empty) this else filter {
+    var free = true
+    if (whole) lines.forEach(it.start, it.end) { free = false }
+    else free = lines.at(it.start) == null && lines.at(it.end - 1) == null
+    free
+}
+
+/** Stands for an address that holds a whole file. */
+internal const val FILE_ADDRESS = "data:…"
+/** The addresses in a part of a text that hold a picture or another file themselves. They can have millions of letters
+ *  without a break, and no letter says anything to a person. The ends do not belong to the addresses. */
+internal fun fileAddresses(text: CharSequence, from: Int = 0, to: Int = text.length): List<Pair<Int, Int>> {
+    if (to - from < 200) return emptyList()
+    val found = ArrayList<Pair<Int, Int>>()
+    var at = text.indexOf("data:", from)
+    while (at in 0 until to) {
+        var end = at
+        while (end < to && text[end] > ' ' && text[end] !in "()<>[]\"'`") end++
+        if (end - at >= 200) found += at to end
+        at = text.indexOf("data:", maxOf(end, at + 1))
+    }
+    return found
+}
+/** A text to read, without those addresses. */
+internal fun withoutFiles(text: String): String {
+    val files = fileAddresses(text)
+    if (files.isEmpty()) return text
+    return buildString {
+        var at = 0
+        for ((start, end) in files) {
+            append(text, at, start).append(FILE_ADDRESS)
+            at = end
+        }
+        append(text, at, text.length)
+    }
+}
+/** A line of a comparison, cut where no screen shows the rest. */
+internal fun shownLine(line: String) = withoutFiles(line).let { if (it.length > LONG_LINE) it.take(LONG_LINE) + "…" else it }
+
 /** The nearest one that begins after a place, or before it on the way [back]. */
 internal fun <T : MarkRange> List<T>.beside(place: Int, back: Boolean): T? =
     if (back) filter { it.start < place }.maxByOrNull { it.start } else filter { it.start > place }.minByOrNull { it.start }
@@ -291,6 +343,7 @@ class MarkIndex<T : MarkRange>(ranges: List<T>) {
     private val entries = if ((1 until ranges.size).all { ranges[it - 1].start <= ranges[it].start })
         ranges else ranges.sortedBy { it.start }
     private val maxEnd = IntArray(entries.size)
+    val empty get() = entries.isEmpty()
     init { build(0, entries.size) }
     private fun build(from: Int, to: Int): Int {
         if (from >= to) return 0

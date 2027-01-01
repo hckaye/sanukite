@@ -502,8 +502,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             customSelectionActionModeCallback = tableMenu
             customInsertionActionModeCallback = tableMenu
         }
-        filters = arrayOf(InputFilter { _, _, _, before, from, to ->
-            if (showing == Mode.READ && !loading && !ownChange) before.subSequence(from, to) else null
+        filters = arrayOf(InputFilter { text, start, end, before, from, to ->
+            if (showing == Mode.READ && !loading && !ownChange) before.subSequence(from, to) else coveredAddresses(text, start, end)
         })
         ViewCompat.setOnReceiveContentListener(this, ATTACHED_TYPES) { _, content ->
             if (receive(content.clip, content)) null else content

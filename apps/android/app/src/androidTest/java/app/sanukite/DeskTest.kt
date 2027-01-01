@@ -1061,6 +1061,25 @@ class DeskTest {
         }
     }
 
+    @Test fun aPictureWrittenIntoANoteTakesOneShortPlace() {
+        val file = "data:image/png;base64," + "iVBOR/+=".repeat(10_000)
+        withNote("前\n![浜]($file)\n後\n") { desk, editor, _ ->
+            fun covers() = onMain { editor.text.getSpans(0, editor.length(), AddressSpan::class.java).map {
+                editor.text.substring(editor.text.getSpanStart(it), editor.text.getSpanEnd(it))
+            } }
+            assertEquals(listOf(file), covers())
+            for (mode in Mode.entries) {
+                onMain { desk.mode = mode }
+                until("the other view") { onMain { desk.annotationsReady && editor.layout != null && editor.layout.lineCount < 10 } }
+                assertEquals(listOf(file), covers())
+            }
+            onMain { desk.mode = Mode.RAW; editor.append("$file\n") }
+            assertEquals(listOf(file, file), covers())
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)); editor.snapshot(); desk.mode = Mode.LIVE }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
     @Test fun aKeyBetweenTwoNotesStaysOutOfTheOneThatOpens() {
         withNote("開いたノート\n") { desk, editor, file ->
             val path = onMain { desk.note.path }

@@ -2105,11 +2105,13 @@ public sealed partial class Workspace
             candidates.Length == 0 && e.Key is VirtualKey.Up or VirtualKey.Down) suggests = false;
         undoing = e.Key is VirtualKey.Z or VirtualKey.Y && IsKeyDown(VirtualKey.Control);
         if (candidates.Length > 0 && !NamesFit && !InName()) CloseCompletions();
-        // Ctrl+Enter follows the link, whatever is offered for it.
+        // Ctrl+Enter follows the link, whatever is offered for it. On a line with nothing to open or to
+        // tick it does nothing: the text control would put in a break of its own.
         if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control))
         {
             CloseCompletions();
-            e.Handled = ActivateLine();
+            e.Handled = true;
+            ActivateLine();
         }
         else if (candidates.Length > 0)
         {

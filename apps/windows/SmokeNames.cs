@@ -1028,6 +1028,9 @@ public sealed partial class Workspace
         Editor.TextDocument.Selection.SetRange(text.IndexOf("org", StringComparison.Ordinal), text.IndexOf("org", StringComparison.Ordinal));
         check(ActivateLine() && launched == "https://example.org/b", "Ctrl+Enter opens an address without Markdown");
         launched = null;
+        int plain = text.IndexOf("\n\n", StringComparison.Ordinal) + 1;
+        Editor.TextDocument.Selection.SetRange(plain, plain);
+        check(!ActivateLine() && launched == null && Source() == text, "On a line without a link or a task it does nothing");
         await OpenWeb("file:///C:/Windows");
         check(launched == null, "No other kind of address leaves the note");
 

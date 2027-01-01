@@ -34,6 +34,45 @@ mod imp {
     impl ViewImpl for Editor {}
 
     #[derive(Default)]
+    pub struct Words {
+        pub label: RefCell<Option<gtk::Label>>,
+        pub(crate) signs: RefCell<presentation::Signs>,
+    }
+    #[glib::object_subclass]
+    impl ObjectSubclass for Words {
+        const NAME: &'static str = "SanukiteWords";
+        type Type = super::Words;
+        type ParentType = gtk::Widget;
+        fn class_init(class: &mut Self::Class) {
+            class.set_layout_manager_type::<gtk::BinLayout>();
+        }
+    }
+    impl ObjectImpl for Words {
+        fn dispose(&self) {
+            if let Some(label) = self.label.take() {
+                label.unparent();
+            }
+        }
+    }
+    impl WidgetImpl for Words {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            self.parent_snapshot(snapshot);
+            let (label, signs) = (self.label.borrow(), self.signs.borrow());
+            let Some(label) = label.as_ref().filter(|_| !signs.is_empty()) else {
+                return;
+            };
+            let (x, y) = label.layout_offsets();
+            let start = gtk::graphene::Point::new(x as f32, y as f32);
+            if let Some(start) = label.compute_point(&*self.obj(), &start) {
+                snapshot.save();
+                snapshot.translate(&start);
+                presentation::draw_signs(snapshot, &label.layout(), &signs);
+                snapshot.restore();
+            }
+        }
+    }
+
+    #[derive(Default)]
     pub struct Picture {
         pub texture: RefCell<Option<gdk::Texture>>,
         pub size: Cell<(i32, i32)>,
@@ -47,7 +86,7 @@ mod imp {
     impl ObjectImpl for Picture {}
     impl PaintableImpl for Picture {
         fn flags(&self) -> gdk::PaintableFlags {
-            gdk::PaintableFlags::STATIC_SIZE | gdk::PaintableFlags::STATIC_CONTENTS
+            gdk::PaintableFlags::STATIC_CONTENTS
         }
         fn intrinsic_width(&self) -> i32 {
             self.size.get().0
@@ -73,6 +112,37 @@ impl Picture {
         picture.imp().size.set(size);
         picture.imp().texture.replace(Some(texture));
         picture
+    }
+    /// Whether it has another size than before.
+    pub fn resize(&self, size: (i32, i32)) -> bool {
+        let changed = self.imp().size.replace(size) != size;
+        if changed {
+            self.invalidate_size();
+        }
+        changed
+    }
+}
+
+glib::wrapper! {
+    /// A label with pictures of formulas among its words.
+    pub struct Words(ObjectSubclass<imp::Words>)
+        @extends gtk::Widget,
+        @implements gtk::Buildable, gtk::ConstraintTarget;
+}
+impl Words {
+    pub fn new(label: &gtk::Label) -> Self {
+        let words: Self = glib::Object::new();
+        label.set_parent(&words);
+        words.imp().label.replace(Some(label.clone()));
+        words
+    }
+    pub(crate) fn show(&self, markup: &str, signs: presentation::Signs) {
+        if let Some(label) = &*self.imp().label.borrow() {
+            label.set_attributes(Some(&presentation::sign_rooms(&signs)));
+            label.set_markup(markup);
+        }
+        self.imp().signs.replace(signs);
+        self.queue_draw();
     }
 }
 

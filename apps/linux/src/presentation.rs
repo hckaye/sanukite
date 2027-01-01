@@ -967,14 +967,38 @@ pub(crate) const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5"
 // A table keeps the order and the alignment of its columns. A wide one scrolls by itself.
 /// The text of a cell for Pango. A link is a span of this colour, or one that a label follows.
 pub(crate) fn cell_markup(cell: &markdown::Cell, link: Option<&str>, dark: bool) -> String {
+    cell_words(cell, link, dark, &mut |_| None).0
+}
+
+/// The formulas in the text of a cell: the byte of the letter that keeps the room, and the picture.
+pub(crate) type Signs = Vec<(u32, Drawing)>;
+pub(crate) const SIGN: &str = "\u{fffc}";
+
+/// The same with the letter of a picture for each formula that is drawn already.
+pub(crate) fn cell_words(
+    cell: &markdown::Cell,
+    link: Option<&str>,
+    dark: bool,
+    formula: &mut dyn FnMut(&str) -> Option<Drawing>,
+) -> (String, Signs) {
     let safe = |text: &str| glib::markup_escape_text(text).to_string();
     if cell.pieces.is_empty() {
-        return safe(cell.text.trim());
+        return (safe(cell.text.trim()), vec![]);
     }
-    let mut out = String::new();
+    let (mut out, mut signs, mut at) = (String::new(), vec![], 0);
     for (index, piece) in cell.pieces.iter().enumerate() {
-        let mut text = safe(&piece.text);
+        let drawn = piece.look.contains(&"math").then(|| formula(&piece.text));
+        let drawn = drawn.flatten();
+        let words = if drawn.is_some() { SIGN } else { &piece.text };
+        let mut text = safe(words);
+        if let Some(page) = drawn.clone() {
+            signs.push((at as u32, page));
+        }
+        at += words.len();
         for look in &piece.look {
+            if *look == "math" || drawn.is_some() && *look == "code" {
+                continue;
+            }
             if *look == "mark" {
                 text = format!("<span background=\"{}\">{text}</span>", embed::marker(dark));
                 continue;
@@ -998,7 +1022,52 @@ pub(crate) fn cell_markup(cell: &markdown::Cell, link: Option<&str>, dark: bool)
         }
         out.push_str(&text);
     }
-    out
+    (out, signs)
+}
+
+/// Keeps the room of each formula in the words.
+pub(crate) fn sign_rooms(signs: &Signs) -> gtk::pango::AttrList {
+    let list = gtk::pango::AttrList::new();
+    let units = |n: f64| (n * f64::from(gtk::pango::SCALE)).round() as i32;
+    for (byte, page) in signs {
+        let (up, side) = (page.height - page.depth, page.width + 2.);
+        let area = gtk::pango::Rectangle::new(0, -units(up), units(side), units(page.height));
+        let mut room = gtk::pango::AttrShape::new(&area, &area);
+        room.set_start_index(*byte);
+        room.set_end_index(*byte + SIGN.len() as u32);
+        list.insert(room);
+    }
+    list
+}
+
+/// Draws the formulas at their places in the words.
+pub(crate) fn draw_signs(to: &gtk::Snapshot, layout: &gtk::pango::Layout, signs: &Signs) {
+    let pixels = |n: i32| n as f32 / gtk::pango::SCALE as f32;
+    for (byte, page) in signs {
+        let mut line = layout.iter();
+        while line
+            .line_readonly()
+            .is_some_and(|line| line.start_index() + line.length() <= *byte as i32)
+            && line.next_line()
+        {}
+        let x = pixels(layout.index_to_pos(*byte as i32).x()) + 1.;
+        let y = pixels(line.baseline()) - (page.height - page.depth) as f32;
+        let (width, height) = (page.width as f32, page.height as f32);
+        let area = gtk::graphene::Rect::new(x, y, width, height);
+        to.append_texture(&page.texture, &area);
+    }
+}
+
+/// A formula in a cell as the core takes it.
+pub(crate) fn cell_formula(tex: &str) -> markdown::Formula {
+    markdown::Formula {
+        start: 0,
+        end: 0,
+        display: false,
+        alone: false,
+        heading: 0,
+        tex: tex.to_owned(),
+    }
 }
 
 /// A quote or a block of code below the text of a list item: whole lines, and how deep the item is.
@@ -1090,6 +1159,7 @@ fn grid(
     table: &markdown::Table,
     source: &str,
     frames: &mut Vec<Frame>,
+    words: &mut Vec<(canvas::Words, usize, usize)>,
     dark: bool,
     follow: impl Fn(Way) + Clone + 'static,
 ) -> gtk::Widget {
@@ -1128,6 +1198,12 @@ fn grid(
                     asked,
                     label,
                 });
+            }
+            if cell.pieces.iter().any(|piece| piece.look.contains(&"math")) {
+                let holder = canvas::Words::new(&label);
+                grid.attach(&holder, x as i32, y as i32, 1, 1);
+                words.push((holder, y, x));
+                continue;
             }
             grid.attach(&label, x as i32, y as i32, 1, 1);
         }
@@ -2527,8 +2603,9 @@ impl Ui {
             buffer.insert(&mut start, letter.encode_utf8(&mut [0; 4]));
         }
         let mut cells = 0;
-        let mut frames = vec![];
-        for ((start, end, table), (source, _)) in view.tables.iter().zip(&view.grids) {
+        let (mut frames, mut words) = (vec![], vec![]);
+        let tables = view.tables.iter().zip(&view.grids).enumerate();
+        for (index, ((start, end, table), (source, _))) in tables {
             cells += table.rows.len() * table.align.len();
             if cells > 3000 {
                 // The rest of a very large note keeps its source.
@@ -2536,16 +2613,50 @@ impl Ui {
             }
             let ui = self.clone();
             let dark = self.palette.get().dark();
-            let block = grid(table, source, &mut frames, dark, move |way| {
+            let mut own = vec![];
+            let block = grid(table, source, &mut frames, &mut own, dark, move |way| {
                 ui.go_along(way)
             });
+            words.extend(own.into_iter().map(|(cell, y, x)| (cell, index, y, x)));
             cover(&buffer, *start, *end, |at| {
                 let anchor = buffer.create_child_anchor(at);
                 self.reader.add_child_at_anchor(&block, &anchor);
             });
         }
         self.frames.replace(frames);
+        self.words.replace(words);
+        self.fill_words(view);
         self.size_note_previews();
+    }
+
+    /// Shows the cells with formulas, and returns the formulas that are not drawn yet.
+    fn fill_words(&self, view: &Presentation) -> Vec<(Value, String)> {
+        let (look, mut wanted) = (self.formula_look(), vec![]);
+        let dark = self.palette.get().dark();
+        for (words, table, y, x) in self.words.borrow().iter() {
+            let table = view.tables.get(*table).map(|(_, _, table)| table);
+            let Some(cell) = table.and_then(|table| table.rows.get(*y)?.get(*x)) else {
+                continue;
+            };
+            let (markup, signs) = cell_words(cell, None, dark, &mut |tex| {
+                let (item, key) = formula_key(&cell_formula(tex), &look);
+                let known = known_formula(&key);
+                if known.is_none() {
+                    wanted.push((item, key));
+                }
+                known.flatten()
+            });
+            if !signs.is_empty() {
+                // The columns were measured with the TeX in them.
+                let mut next = words.parent().and_then(|grid| grid.first_child());
+                while let Some(cell) = next {
+                    cell.set_size_request(-1, -1);
+                    next = cell.next_sibling();
+                }
+            }
+            words.show(&markup, signs);
+        }
+        wanted
     }
 
     /// Puts a picture in the cells of tables that wait for it.
@@ -2603,7 +2714,7 @@ impl Ui {
         let view = self.display.borrow();
         if self.mode.get().shows_reader()
             && view.generation == self.generation.get()
-            && !view.math.is_empty()
+            && !(view.math.is_empty() && self.words.borrow().is_empty())
         {
             self.render_reader(self.snapshot().as_str());
             drop(view);
@@ -2623,6 +2734,8 @@ impl Ui {
     }
 
     pub fn size_note_previews(&self) {
+        let ui = self.clone();
+        glib::idle_add_local_once(move || ui.size_photos());
         let widest = self.widest_formula.get();
         if let Some(room) = self.formula_room()
             && widest.min(room) != widest.min(self.shown_room.get())
@@ -2659,7 +2772,25 @@ impl Ui {
         }
     }
 
-    fn formula_look(&self) -> Look {
+    /// Pictures are as wide as the page lets them.
+    fn size_photos(&self) {
+        let Some(room) = self.formula_room() else {
+            return;
+        };
+        let buffer = self.reader.buffer();
+        for (photo, whole, mark) in self.photos.borrow().iter() {
+            if photo.resize(shrunk(*whole, room)) && !mark.is_deleted() {
+                // The line is measured again when it gets a tag or loses it.
+                let at = buffer.iter_at_mark(mark);
+                let mut next = at;
+                next.forward_char();
+                buffer.remove_tag_by_name("covered", &at, &next);
+                buffer.apply_tag_by_name("covered", &at, &next);
+            }
+        }
+    }
+
+    pub(crate) fn formula_look(&self) -> Look {
         let color = self.reader.style_context().color();
         let byte = |value: f32| (value * 255.).round() as u8;
         let color = format!(
@@ -2701,7 +2832,10 @@ impl Ui {
     // The read-only buffer shares tags with SourceView, not its undo stack.
     fn render_reader(&self, source: &str) {
         let buffer = self.reader.buffer();
-        let place = self.spot(true);
+        // A page that is on its way to a place goes on to it.
+        let place = (!self.keeps_going(true))
+            .then(|| self.place_of(true))
+            .flatten();
         buffer.set_text(source);
         let generation = self.generation.get();
         let view = self.display.borrow();
@@ -2709,6 +2843,9 @@ impl Ui {
             return;
         }
         self.widest_formula.set(0);
+        for (_, _, mark) in self.photos.take() {
+            buffer.delete_mark(&mark);
+        }
         crate::reader::Reader::show_callouts(&self.reader, view.callouts.clone());
         self.show_blocks(&view);
         self.show_folds(true);
@@ -2742,9 +2879,11 @@ impl Ui {
                     self.place_formula((*start, *end, m.alone), &page, room.unwrap_or_default())
                 }
                 Some(None) => (),
-                _ => formulas.push(((*start, *end, m.alone), item, key)),
+                _ => formulas.push((Some((*start, *end, m.alone)), item, key)),
             }
         }
+        let cells = self.fill_words(&view).into_iter().take(1000);
+        formulas.extend(cells.map(|(item, key)| (None, item, key)));
         if images.is_empty() && notes.is_empty() && formulas.is_empty() {
             return;
         }
@@ -2786,9 +2925,14 @@ impl Ui {
                 for ((place, _, key), picture) in
                     part.iter().zip(pictures.as_array().into_iter().flatten())
                 {
-                    if let Some(page) = &keep_formula(key, picture, *zoom, room) {
-                        ui.place_formula(*place, page, room);
+                    let page = keep_formula(key, picture, *zoom, room);
+                    if let (Some(place), Some(page)) = (place, page) {
+                        ui.place_formula(*place, &page, room);
                     }
+                }
+                if part.iter().any(|(place, ..)| place.is_none()) {
+                    ui.fill_words(&ui.display.borrow());
+                    ui.size_note_previews();
                 }
             }
             if !notes.is_empty() {
@@ -2849,8 +2993,8 @@ impl Ui {
                 let Some(kind) = data["type"].as_str().and_then(loader_for) else {
                     continue;
                 };
-                let sides = ui.reader.left_margin() + ui.reader.right_margin();
-                let room = (ui.reader.width() - sides).clamp(180, 720);
+                // The window can get wider while the picture is shown.
+                let room = WIDEST;
                 let wanted = image.width.map(|width| width.min(room));
                 let scale = ui.reader.scale_factor();
                 let Ok(Some((texture, size))) =
@@ -2870,8 +3014,11 @@ impl Ui {
                     ui.size_note_previews();
                     continue;
                 }
-                let picture = canvas::Picture::new(texture, size);
+                let now = ui.formula_room().unwrap_or(WIDEST);
+                let picture = canvas::Picture::new(texture, shrunk(size, now));
                 image.preview(&buffer, |at| buffer.insert_paintable(at, &picture));
+                let mark = buffer.create_mark(None, &buffer.iter_at_offset(image.start), true);
+                ui.photos.borrow_mut().push((picture, size, mark));
             }
             Ok(())
         });
@@ -2942,6 +3089,15 @@ fn formula(picture: &Value, zoom: i32, room: i32) -> Option<Drawing> {
         texture,
     })
 }
+/// The width of a picture that fills its page.
+const WIDEST: i32 = 720;
+/// The size of a picture on a page with this much room.
+fn shrunk((width, height): (i32, i32), room: i32) -> (i32, i32) {
+    let shown = width.min(room.clamp(180, WIDEST)).max(1);
+    let height = f64::from(height) * f64::from(shown) / f64::from(width.max(1));
+    (shown, (height.round() as i32).max(1))
+}
+
 fn show_formula(
     buffer: &gtk::TextBuffer,
     (start, end, alone): (i32, i32, bool),
@@ -3515,6 +3671,32 @@ mod tests {
         assert_eq!(cell_size((100, 50), None), (100, 50));
     }
 
+    #[test]
+    fn a_picture_follows_the_width_of_the_page() {
+        assert_eq!(shrunk((720, 480), 900), (720, 480));
+        assert_eq!(shrunk((720, 480), 360), (360, 240));
+        assert_eq!(shrunk((200, 100), 360), (200, 100));
+        assert_eq!(shrunk((720, 480), 20), (180, 120));
+    }
+
+    #[test]
+    fn a_formula_in_a_cell_is_code_until_it_is_drawn() {
+        let source = "| a |\n|--|\n| 式 **$x$** と $\\pi$ |\n";
+        let view = Presentation::parse(source, "日記.md", 1);
+        let cell = &view.tables[0].2.rows[1][0];
+        assert_eq!(
+            cell_markup(cell, None, false),
+            "式 <tt><b>x</b></tt> と <tt>\\pi</tt>"
+        );
+        let mut asked = vec![];
+        let (_, signs) = cell_words(cell, None, false, &mut |tex| {
+            asked.push(tex.to_owned());
+            None
+        });
+        assert!(signs.is_empty());
+        assert_eq!(asked, ["x", "\\pi"]);
+    }
+
     #[gtk::test]
     #[ignore = "Requires a GTK display"]
     fn a_table_covers_its_source_and_fits_the_pane() {
@@ -3528,7 +3710,7 @@ mod tests {
         buffer.create_tag(Some("covered"), &[]);
         buffer.set_text(source);
         let (start, end, table) = &view.tables[0];
-        let block = grid(table, source, &mut vec![], false, |_| {});
+        let block = grid(table, source, &mut vec![], &mut vec![], false, |_| {});
         cover(&buffer, *start, *end, |at| {
             let anchor = buffer.create_child_anchor(at);
             reader.add_child_at_anchor(&block, &anchor);

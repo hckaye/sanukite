@@ -4,8 +4,8 @@
 use super::*;
 use crate::look::color;
 use crate::presentation::{
-    Drawing, Link, Look, cell_picture, cell_size, is_file, kind_of, loader_for, no_picture,
-    short_lines, thumbnail,
+    Drawing, Link, Look, SIGN, Signs, cell_formula, cell_picture, cell_size, cell_words,
+    draw_signs, is_file, kind_of, loader_for, no_picture, short_lines, sign_rooms, thumbnail,
 };
 use gtk::{graphene::Rect, pango};
 use sanukite::markdown::{Formula, Table};
@@ -92,6 +92,8 @@ pub(crate) struct Grid {
     columns: Vec<f32>,
     rows: Vec<f32>,
     cells: Vec<Vec<(pango::Layout, f32, Ways)>>,
+    /// The formulas in the text of cells: row and column.
+    signs: HashMap<(usize, usize), Signs>,
     /// Pictures that stand in the place of the text of their cells: row, column, size.
     pictures: Vec<(usize, usize, gdk::Texture, (f32, f32))>,
     /// Less than 1 where even the narrowest columns are too many for the page.
@@ -99,13 +101,16 @@ pub(crate) struct Grid {
 }
 
 /// The widths of the columns: what they ask for, and where that is too much, the widest ones wrap.
-fn share(wanted: &[f32], room: f32) -> Vec<f32> {
+/// None gets narrower than a formula in it.
+fn share(wanted: &[f32], least: &[f32], room: f32) -> Vec<f32> {
     let total = |limit: f32| wanted.iter().map(|w| w.min(limit)).sum::<f32>();
     let mut limit = wanted.iter().copied().fold(0., f32::max);
     while limit > NARROWEST && total(limit) > room {
         limit -= 4.;
     }
-    wanted.iter().map(|w| w.min(limit)).collect()
+    let least = least.iter().copied().chain(std::iter::repeat(0.));
+    let widths = wanted.iter().zip(least);
+    widths.map(|(w, least)| w.min(limit).max(least)).collect()
 }
 
 impl Grid {
@@ -116,23 +121,33 @@ impl Grid {
         link: &str,
         dark: bool,
         framed: Framed,
+        mut formula: impl FnMut(&str) -> Option<Drawing>,
     ) -> Self {
         let count = table.rows.iter().map(Vec::len).max().unwrap_or(0);
         let mut wanted = vec![0f32; count];
+        let mut least = vec![0f32; count];
+        let mut signs = HashMap::new();
         let mut cells = vec![];
         for (y, row) in table.rows.iter().enumerate() {
             let mut line = vec![];
             for (x, cell) in row.iter().enumerate() {
                 let layout = view.create_pango_layout(None);
-                let mut text = cell_markup(cell, Some(link), dark);
+                let (mut text, own) = cell_words(cell, Some(link), dark, &mut formula);
                 if y == 0 {
                     text = format!("<b>{text}</b>");
                 }
                 layout.set_markup(&text);
+                if !own.is_empty() {
+                    let looks = layout.attributes().unwrap_or_default();
+                    looks.splice(&sign_rooms(&own), 0, 0);
+                    layout.set_attributes(Some(&looks));
+                }
                 let mut ways = vec![];
                 let mut at = 0;
                 for piece in &cell.pieces {
-                    let end = at + piece.text.len() as i32;
+                    let drawn = own.iter().any(|(byte, _)| *byte as i32 == at);
+                    let long = if drawn { SIGN.len() } else { piece.text.len() };
+                    let end = at + long as i32;
                     ways.extend(Way::of(piece).map(|way| (at..end, way)));
                     at = end;
                 }
@@ -144,6 +159,12 @@ impl Grid {
                 });
                 let width = layout.pixel_size().0 as f32 + 2. * PAD.0 + 2.;
                 wanted[x] = wanted[x].max(width);
+                for (_, page) in &own {
+                    least[x] = least[x].max(page.width as f32 + 2. * PAD.0 + 4.);
+                }
+                if !own.is_empty() {
+                    signs.insert((y, x), own);
+                }
                 line.push((layout, ways));
             }
             cells.push(line);
@@ -151,7 +172,7 @@ impl Grid {
         for (_, x, _, (width, _)) in &framed {
             wanted[*x] = wanted[*x].max(*width as f32 + 2. * PAD.0 + 2.);
         }
-        let widths = share(&wanted, room - 1.);
+        let widths = share(&wanted, &least, room - 1.);
         let mut columns = vec![0.];
         for width in &widths {
             columns.push(columns.last().unwrap_or(&0.) + width.round());
@@ -191,6 +212,7 @@ impl Grid {
             columns,
             rows,
             cells,
+            signs,
             pictures,
             zoom: (room / whole).clamp(0.6, 1.),
         }
@@ -261,6 +283,9 @@ impl Grid {
                     top + self.inside(y, layout),
                 ));
                 to.append_layout(layout, &ink);
+                if let Some(signs) = self.signs.get(&(y, column)) {
+                    draw_signs(to, layout, signs);
+                }
                 to.restore();
             }
         }
@@ -531,14 +556,26 @@ impl Ui {
         }
         // A picture that is read again is another object.
         let came: Vec<_> = framed.iter().map(|f| (f.0, f.1, f.2.as_ptr())).collect();
-        let key = format!("{room} {font} {link} {came:?} {source}");
+        let look = self.formula_look();
+        let formulas = table.rows.iter().flatten().flat_map(|cell| &cell.pieces);
+        let formulas = formulas.filter(|piece| piece.look.contains(&"math"));
+        let mut drawn = HashMap::new();
+        for piece in formulas {
+            let math = cell_formula(&piece.text);
+            if let Some(Art::Formula(page, _)) = self.formula_art(&math, &look, wanted) {
+                drawn.insert(piece.text.clone(), page);
+            }
+        }
+        let signs = drawn.len();
+        let key = format!("{room} {font} {link} {look:?} {signs} {came:?} {source}");
         let mut known = self.live.tables.borrow_mut();
         if known.len() > 80 && !known.contains_key(&key) {
             known.clear();
         }
-        let grid = known
-            .entry(key)
-            .or_insert_with(|| Rc::new(Grid::new(view, table, room, link, dark, framed)));
+        let grid = known.entry(key).or_insert_with(|| {
+            let formula = |tex: &str| drawn.get(tex).cloned();
+            Rc::new(Grid::new(view, table, room, link, dark, framed, formula))
+        });
         Art::Table(grid.clone())
     }
 
@@ -872,12 +909,13 @@ mod tests {
 
     #[test]
     fn the_widest_columns_of_a_table_wrap_first() {
-        assert_eq!(share(&[80., 120.], 300.), [80., 120.]);
-        let widths = share(&[80., 500., 300.], 400.);
+        assert_eq!(share(&[80., 120.], &[], 300.), [80., 120.]);
+        assert_eq!(share(&[80., 400.], &[0., 250.], 200.)[1], 250.);
+        let widths = share(&[80., 500., 300.], &[], 400.);
         assert_eq!(widths[0], 80.);
         assert!(widths[1] == widths[2] && widths.iter().sum::<f32>() <= 400.);
         // More columns than fit keep a width that can be read.
-        assert_eq!(share(&[200.; 10], 300.), [NARROWEST; 10]);
+        assert_eq!(share(&[200.; 10], &[], 300.), [NARROWEST; 10]);
     }
 
     #[test]
@@ -886,6 +924,7 @@ mod tests {
             columns: vec![0., 50., 100.],
             rows: vec![0., 20., 40.],
             cells: vec![],
+            signs: HashMap::new(),
             pictures: vec![],
             zoom: 1.,
         };

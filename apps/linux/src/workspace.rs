@@ -108,6 +108,10 @@ pub(crate) struct Desktop {
     pub live: crate::live::Live,
     /// Cells of drawn tables in the reading view that wait for their pictures.
     pub frames: RefCell<Vec<presentation::Frame>>,
+    /// Cells of drawn tables in the reading view with formulas: table, row and column.
+    pub words: RefCell<Vec<(crate::canvas::Words, usize, usize, usize)>>,
+    /// Pictures in the reading view, the largest size of each and where it is.
+    pub photos: RefCell<Vec<(crate::canvas::Picture, (i32, i32), gtk::TextMark)>>,
     pub folding: crate::folds::Folds,
     /// The links of the open note that lead nowhere yet.
     pub missing: RefCell<std::collections::HashSet<String>>,
@@ -854,6 +858,8 @@ pub(crate) fn start(app: &gtk::Application) {
         missing: Default::default(),
         lost: Default::default(),
         frames: Default::default(),
+        words: Default::default(),
+        photos: Default::default(),
         merges: Default::default(),
         dirty: Default::default(),
         busy: Default::default(),

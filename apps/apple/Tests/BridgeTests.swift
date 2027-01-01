@@ -543,6 +543,74 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testChangesToDifferentLinesAreJoinedWhenTheNoteIsSaved() async throws {
+        let suite = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let desk = Desk(defaults: defaults)
+        defer {
+            desk.changed()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        // No save of its own comes in between.
+        defaults.set(2000, forKey: "saveDelay")
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "旅.md", "text": "一\n二\n三\n四\n五\n", "version": ""])
+        desk.ready = true
+        desk.go("旅.md")
+        try await waitForDesk(desk)
+        let view = UITextView(usingTextLayoutManager: true), editor = Editor.Coordinator(desk, preview: false)
+        view.text = desk.source
+        editor.view = view
+        editor.document = desk.document
+        editor.buffer.observe(view.textStorage)
+        desk.editor = editor
+        let page = desk.document, file = root.appendingPathComponent("旅.md")
+        func type(_ words: String, before line: String) {
+            view.textStorage.replaceCharacters(in: NSRange(location: view.textStorage.mutableString.range(of: line).location, length: 0), with: words)
+            view.selectedRange = view.textStorage.mutableString.range(of: line)
+            editor.textViewDidChange(view)
+        }
+        func written() throws -> String { try String(contentsOf: file, encoding: .utf8) }
+        // Another program wrote a line at the top.
+        try "零\n一\n二\n三\n四\n五\n".write(to: file, atomically: true, encoding: .utf8)
+        type("第", before: "五")
+        try await desk.flush()
+        XCTAssertEqual(try written(), "零\n一\n二\n三\n四\n第五\n")
+        XCTAssertEqual(view.text, try written())
+        XCTAssertEqual(desk.note.text, view.text)
+        XCTAssertFalse(desk.dirty)
+        XCTAssertFalse(desk.saveFailed)
+        XCTAssertEqual((view.text as NSString).substring(with: view.selectedRange), "五")
+        // The page is the same one, so its steps can still be taken back.
+        XCTAssertEqual(desk.document, page)
+
+        // The next words come while the save is on its way.
+        try "零\n壱\n二\n三\n四\n第五\n".write(to: file, atomically: true, encoding: .utf8)
+        type("の", before: "五")
+        let save = Task { try await desk.flush() }
+        while desk.status != "Saving" { await Task.yield() }
+        type("行", before: "五")
+        try await save.value
+        XCTAssertTrue(desk.dirty)
+        XCTAssertTrue(view.text.contains("第の行五"))
+        try await desk.flush()
+        XCTAssertEqual(try written(), "零\n壱\n二\n三\n四\n第の行五\n")
+        XCTAssertEqual(view.text, try written())
+        XCTAssertFalse(desk.dirty)
+
+        // Two texts for the same line are for the person to decide about.
+        try "零\n壱\n二\n三\n四\n伍\n".write(to: file, atomically: true, encoding: .utf8)
+        type("目", before: "五")
+        do { try await desk.flush(); XCTFail("The newer line was replaced") } catch {}
+        XCTAssertTrue(desk.saveFailed)
+        XCTAssertTrue(desk.dirty)
+        XCTAssertTrue(view.text.contains("第の行目五"))
+        XCTAssertEqual(try written(), "零\n壱\n二\n三\n四\n伍\n")
+    }
+
+    @MainActor
     func testANoteThatCannotBeSavedDoesNotHoldThePersonBack() async throws {
         let suite = UUID().uuidString
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)

@@ -1243,9 +1243,16 @@ extension EditorLink {
             : ["path": path, "text": text, "version": note.version]
         status = "Saving"
         do {
-            let result = try await current.get(Note.self, created ? "saveNew" : "save", fields)
+            let base = note.text
+            let answer = try await created ? (note: current.get(Note.self, "saveNew", fields), joined: false)
+                : Self.write(fields, over: base, in: current)
+            let result = answer.note
             try Task.checkCancellation()
             guard current.root == core.root && path == note.path else { throw CancellationError() }
+            if answer.joined {
+                takeJoined(result, saved: text, at: rev)
+                return
+            }
             if result.version.isEmpty {
                 saveWorked()
                 if revision == rev {
@@ -1277,6 +1284,31 @@ extension EditorLink {
             saveTroubles = [error.localizedDescription, tr("Could not save: {0}", error.localizedDescription)]
             throw error
         }
+    }
+    /// Writes a text over the one that it came from. Where another program, device or window wrote other lines
+    /// meanwhile, the file and the answer have both changes. Otherwise the person is asked.
+    private static func write(_ fields: [String: Any], over base: String, in core: Core) async throws -> (note: Note, joined: Bool) {
+        do { return (try await core.get(Note.self, "save", fields), false) }
+        catch {
+            var both = fields
+            both["base"] = base
+            guard !(error is CancellationError), let note = try? await core.get(Note.self, "saveMerged", both) else { throw error }
+            return (note, true)
+        }
+    }
+    /// The file has the saved text and what others wrote. The page gets their part as a change from outside.
+    private func takeJoined(_ latest: Note, saved text: String, at rev: Int) {
+        saveWorked()
+        if revision == rev, !composing {
+            dirty = false
+            renew(latest, keepPanel: true)
+        } else {
+            // What was typed since belongs to the text that was saved. With its old version, the next save joins it
+            // with the file in the same way.
+            note = Note(path: note.path, text: text, version: note.version)
+        }
+        refresh()
+        if linked { sync() }
     }
     private struct Reading {
         let parsed: Markdown

@@ -90,4 +90,31 @@ public sealed partial class Workspace
         Notice.IsOpen = false;
         SelectMode(mode);
     }
+
+    // A note of 3,000 lines with many looks in each of them.
+    private async Task CheckLongPage(Action<bool, string> check)
+    {
+        string mode = prefs.Mode;
+        string text = string.Concat(Enumerable.Range(0, 3000).Select(i => $"海辺の町で**強い**と*斜体*、[外](https://example.com/{i})、==印==。\n")) + "**終わり**";
+        SelectMode("read");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await Open((await vault.Save(new("長い紙.md", text, ""))).Path);
+        await UntilRead("Reading view of a long note", 90);
+        Preview.UpdateLayout();
+        check(Preview.Blocks[^1] is Paragraph end && end.Inlines[^1] is Run { Text: "終わり" }, $"A long note is read to its end without Markdown ({clock.ElapsedMilliseconds} ms, {pageTook:F0} ms for its words)");
+        int most = mostPieces;
+        mostPieces = 20;
+        try
+        {
+            const string brief = "**一**\n**二**\n**三**\n**四**\n**五**\n**六**\n**七**\n**八**\n**九**";
+            await Open((await vault.Save(new("短い紙.md", brief, ""))).Path);
+            await UntilRead("Reading view of a part");
+            string said = PageWords();
+            check(said.StartsWith("一\n二") && said.Contains("ここから先は Markdown のまま表示しています。\n**") && said.EndsWith("**九**"), "Where the looks end the page says so");
+        }
+        finally { mostPieces = most; }
+        await CloseTab("短い紙.md");
+        await CloseTab("長い紙.md");
+        SelectMode(mode);
+    }
 }

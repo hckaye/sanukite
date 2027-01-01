@@ -444,6 +444,8 @@ public sealed partial class Workspace
     }
     // What the last parse took, and the same with the drawing of the lines.
     private double parseTook, lookTook;
+    // What the last page of the reading view took until its words were there.
+    private double pageTook;
     private long parsingSince;
 
     // How long the looks wait after a key. In a note of usual size, up to about 100 KB, they follow at
@@ -454,7 +456,7 @@ public sealed partial class Workspace
         // The page of the split view is drawn as a whole, once the writing rests.
         if (prefs.Mode != "live" || sheetVisible)
         {
-            Schedule(syntax, 180);
+            Schedule(syntax, prefs.Mode == "split" ? (int)Math.Clamp(pageTook * 3, 180, 1000) : 180);
             return;
         }
         // Steady writing does not put them off.
@@ -1172,6 +1174,7 @@ public sealed partial class Workspace
         var state = (serial, Shell.ActualTheme, Editor.FontSize);
         if (previewState == state) return;
         previewState = state;
+        long started = Stopwatch.GetTimestamp();
         if (!previewSized)
         {
             previewSized = true;
@@ -1210,6 +1213,7 @@ public sealed partial class Workspace
             DrawAreas();
         }
         DrawAgain();
+        pageTook = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         bool Stale() => closed || page != previewPage;
         try
         {
@@ -1226,6 +1230,10 @@ public sealed partial class Workspace
         finally { if (!Stale()) previewDone = state; }
         MarkHeading();
     }
+
+    // After so many pieces the page takes too long to draw. A note of 3,000 lines with a bold word and
+    // some links in each of them has about 50,000.
+    private int mostPieces = 60_000;
 
     // Writes a text in the looks of the reading view. What is inside is a note in the open one: a note
     // inside of that stays a link, and its boxes tick nothing.
@@ -1320,8 +1328,10 @@ public sealed partial class Workspace
         }
 
         bool fresh = true, divided = false;
-        while (at < text.Length && pieces++ < 20_000)
+        // The last of many lines is still written to its end.
+        while (at < text.Length && (pieces < mostPieces || !fresh))
         {
+            ++pieces;
             while (next < layout.Length && layout[next].Start <= at) open.Add(layout[next++]);
             open.RemoveAll(s => s.End <= at);
             while (hidden < doc.Hidden.Length && doc.Hidden[hidden].End <= at) ++hidden;
@@ -1342,7 +1352,8 @@ public sealed partial class Workspace
                 while (words < text.Length && " \t>".Contains(text[words])) ++words;
                 List<Span> here = words == at ? open : [.. open, .. layout.Skip(next).TakeWhile(s => s.Start <= words).Where(s => s.Kind == "block")];
                 double left = inset + LineMargin(here);
-                if (left != margin || divided) { Flush(); Begin(left); }
+                // The layout of a paragraph with very many pieces is slow.
+                if (left != margin || divided || rich.Inlines.Count > 400) { Flush(); Begin(left); }
                 else waiting.Append('\n');
                 Trace(at, 0, waiting.Length);
                 fresh = divided = false;
@@ -1479,6 +1490,8 @@ public sealed partial class Workspace
         if (at < text.Length)
         {
             Flush();
+            Begin(inset);
+            rich.Inlines.Add(new Run { Text = Tr("From here on this note is shown as Markdown.") + "\n", Foreground = Themed("MutedBrush") });
             style = default;
             Plain(at, text.Length, default);
         }

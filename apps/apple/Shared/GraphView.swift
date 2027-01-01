@@ -61,7 +61,7 @@ struct GraphView: View {
                 .labelStyle(.iconOnly)
             }
             TextField(tr("Search Notes"), text: $query)
-                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                .modifier(SearchLook()).autocorrectionDisabled()
             Group {
                 if let graph, !graph.nodes.isEmpty {
                     if listing {

@@ -53,7 +53,7 @@ impl Vault {
                 Some(t("That name is already in use.").into())
             }
             Ok(_) => None,
-            Err(problem) => Some(format!("{problem:#}")),
+            Err(problem) => Some(crate::plain(problem).to_string()),
         }
     }
 }

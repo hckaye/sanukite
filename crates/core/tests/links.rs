@@ -61,6 +61,8 @@ fn resolve_aliases_and_rewrite_only_known_links() {
     ] {
         assert_eq!(problem(path, from), text, "{path}");
     }
+    let long = format!("{}.md", "a".repeat(300));
+    assert_eq!(problem(&long, ""), "This name is too long.");
     assert!(!root.join("予定").exists());
     assert_eq!(
         request(json!({"op":"resolve","target":"議事, 録#題"})),

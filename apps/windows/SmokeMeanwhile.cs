@@ -355,6 +355,10 @@ public sealed partial class Workspace
         string[] usual = ["ノートを削除…", "太字"], rows = ["行を削除", "列を削除"];
         check(CommandsFor(usual, rows, "削除", false).SequenceEqual(["ノートを削除…", "行を削除", "列を削除"]) && CommandsFor(usual, rows, "", false).SequenceEqual(usual) &&
             CommandsFor(usual, rows, "", true).Length == 4, "The commands for a table stand behind the others");
+        var also = Commands().Where(command => command.Also != null).ToDictionary(command => command.Title, command => command.Also!);
+        check(new[] { ("表を挿入", "表"), ("引用を挿入", "引用"), ("コードを挿入", "コードブロック"), ("線を挿入", "区切り線") }.All(pair =>
+            CommandsFor([.. also.Keys], [], pair.Item1, false, also).SequenceEqual([pair.Item2])) && CommandsFor([.. also.Keys], [], "挿入 表", false, also).SequenceEqual(["表"]),
+            "What is called insert elsewhere finds its command");
         check(InRow(text, At("1 |")) && InRow("  | a", 4) && InRow("> | a", 4) && InRow("> > | a", 7) && !InRow("> a | b", 4) && !InRow(text, At("一")) && !InRow("|\na", 2),
             "A row of a table begins with a bar, also in a quote");
         string open = current!.Path;

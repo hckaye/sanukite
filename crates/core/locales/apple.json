@@ -647,6 +647,7 @@
   "{0}, pinned": "{0}、固定",
   "{0}–{1}": "{0}–{1}件",
   "“Restore Deleted Notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
+  "“{0}” could not be attached. {1}": "「{0}」を添付できませんでした。{1}",
   "“{0}” could not be saved ({1}). Your text is kept in the scratchpad.": "「{0}」を保存できませんでした（{1}）。書いた文章は、一時ノートに残っています。",
   "“{0}” could not be saved ({1}). Your text is kept under “Drafts and History”.": "「{0}」を保存できませんでした（{1}）。書いた文章は残っています。「下書きと履歴」から戻せます。",
   "“{0}” is now “{1}”.": "「{0}」は「{1}」になりました。",

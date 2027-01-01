@@ -4296,13 +4296,19 @@ final class BridgeTests: XCTestCase {
         try await waitForDesk(desk, inventory: true)
         XCTAssertEqual(editor.edits.count, 1)
         XCTAssertTrue(editor.edits.first?.replacement.hasPrefix("![[" + folder) == true)
-        XCTAssertEqual(desk.problem, tr("Copy a note into the folder of the vault to open it here."))
+        // The word about the one that stays outside names it, and goes by itself.
+        XCTAssertEqual(desk.news?.text, tr("“{0}” could not be attached. {1}", "旅.md", tr("Copy a note into the folder of the vault to open it here.")))
+        XCTAssertEqual(desk.problem, "")
         // The core says why a file of another kind stays outside.
         let other = outside.appendingPathComponent("海.xyz")
         try Data("波".utf8).write(to: other)
-        desk.attach([.file(other)])
+        desk.attach([.file(other), .refused(name: "資料", reason: tr("Folders cannot be attached."))])
         try await waitForDesk(desk, inventory: true)
-        XCTAssertTrue(["This file type can’t be attached.", "この種類のファイルは添付できません。"].contains(desk.problem), desk.problem)
+        let words = try XCTUnwrap(desk.news?.text).components(separatedBy: "\n")
+        XCTAssertEqual(words.count, 2)
+        XCTAssertTrue(words[0].contains("海.xyz"), words[0])
+        XCTAssertTrue(["This file type can’t be attached.", "この種類のファイルは添付できません。"].contains { words[0].hasSuffix($0) }, words[0])
+        XCTAssertEqual(words.last, tr("“{0}” could not be attached. {1}", "資料", tr("Folders cannot be attached.")))
         XCTAssertEqual(editor.snippets.count, 2)
     }
 

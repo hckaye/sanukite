@@ -13,12 +13,15 @@ enum AttachmentSource {
     case file(URL, temporary: Bool = false)
     /// A picture without a name, such as one of the clipboard or the camera.
     case picture(() async throws -> Data?)
+    /// What another app offered and did not hand over.
+    case refused(name: String, reason: String)
 
     static let largest = 50 * 1024 * 1024
     var title: String {
         switch self {
         case .file(let file, _): return file.lastPathComponent
         case .picture: return tr("a picture")
+        case .refused(let name, _): return name
         }
     }
     /// The name and the content in the form that the core takes.
@@ -54,6 +57,7 @@ enum AttachmentSource {
             clock.locale = Locale(identifier: "en_US_POSIX")
             clock.dateFormat = "yyyy-MM-dd HHmmss"
             return (tr("Picture {0}", clock.string(from: now)) + "." + kind, data.base64EncodedString())
+        case .refused(_, let reason): throw Failure(reason)
         }
     }
     /// The ending for the content of a picture that every client can show.
@@ -103,22 +107,29 @@ enum AttachmentSource {
         let group = DispatchGroup(), found = Loaded()
         for (index, provider) in providers.enumerated() {
             let types = provider.registeredTypeIdentifiers
+            // The address of a folder would pass for a file.
+            if types.contains(where: { UTType($0)?.conforms(to: .directory) == true }) {
+                found.files[index] = .refused(name: provider.suggestedName ?? tr("Folder"), reason: tr("Folders cannot be attached."))
+                continue
+            }
             guard let type = types.first(where: { UTType($0)?.conforms(to: .image) == true })
                 ?? types.first(where: { UTType($0)?.conforms(to: .data) == true }) else { continue }
+            let name = provider.suggestedName ?? tr("File")
             group.enter()
-            provider.loadFileRepresentation(forTypeIdentifier: type) { file, _ in
-                let copy = file.flatMap(keep)
+            provider.loadFileRepresentation(forTypeIdentifier: type) { file, error in
+                let copy = file.flatMap(keep), reason = error?.localizedDescription ?? tr("Operation failed.")
                 DispatchQueue.main.async {
-                    if let copy { found.files[index] = copy }
+                    found.files[index] = copy.map { AttachmentSource.file($0, temporary: true) }
+                        ?? AttachmentSource.refused(name: name, reason: reason)
                     group.leave()
                 }
             }
         }
         group.notify(queue: .main) {
-            Task { @MainActor in then(found.files.sorted { $0.key < $1.key }.map { .file($0.value, temporary: true) }) }
+            Task { @MainActor in then(found.files.sorted { $0.key < $1.key }.map { $0.value }) }
         }
     }
-    private final class Loaded { var files: [Int: URL] = [:] }
+    private final class Loaded { var files: [Int: AttachmentSource] = [:] }
     /// The system takes its file away as soon as it was handed over.
     private static func keep(_ file: URL) -> URL? {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -133,26 +144,34 @@ enum AttachmentSource {
 }
 
 extension Desk {
-    /// Copies each into the folder for attachments and shows it at the caret, or where it was dropped.
+    /// Copies each into the folder for attachments and shows it at the caret, or where it was dropped. One that is
+    /// refused does not keep the others back.
     func attach(_ sources: [AttachmentSource], at place: Int? = nil) {
         guard !sources.isEmpty, mode != .read else { return }
+        takeWord()
+        let before = source
         transition {
             defer { self.progress = nil }
-            var links: [String] = [], failure: Error?
+            var links: [String] = [], refused: [String] = []
             for source in sources {
                 self.progress = tr("Attaching {0}…", source.title)
-                do { links.append(try await self.store(source)) } catch { failure = error }
+                do { links.append(try await self.store(source)) }
+                catch is CancellationError { throw CancellationError() }
+                catch { refused.append(tr("“{0}” could not be attached. {1}", source.title, error.localizedDescription)) }
             }
             // The text takes no insertion while the desk is busy, and nothing is left to wait for.
             self.busy = false
             let text = links.joined(separator: "\n")
             if let place, !text.isEmpty {
-                self.editor?.replace(NoteEdit(range: NSRange(location: place, length: 0), replacement: text,
-                                              selection: NSRange(location: place + text.utf16.count, length: 0)))
+                // The save before this can have brought lines of another device.
+                let there = min(TextMove(from: before, to: self.source)?.place(place) ?? place, self.source.utf16.count)
+                self.editor?.replace(NoteEdit(range: NSRange(location: there, length: 0), replacement: text,
+                                              selection: NSRange(location: there + text.utf16.count, length: 0)))
             } else if !text.isEmpty { self.editor?.insert(text, completion: false) }
             self.refreshLibrary(index: false)
             if !text.isEmpty { self.panel = nil }
-            if let failure { throw failure }
+            // More than three lines would cover the page.
+            if !refused.isEmpty { self.inform(refused.prefix(3).joined(separator: "\n") + (refused.count > 3 ? "\n…" : "")) }
         }
     }
     private func store(_ source: AttachmentSource) async throws -> String {

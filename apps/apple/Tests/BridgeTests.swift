@@ -3910,6 +3910,45 @@ final class BridgeTests: XCTestCase {
         for inside in [0, 2, 8] { lands("---\n¦## 題", "---\ntags", inside) }
     }
 
+    func testADropKeepsToBlankLinesAndGoesBesideLinksInTheSourceToo() async throws {
+        let source = "海\n\n[![図](a.png)](https://example.com) と https://example.org/a です\n[遠い\n島](島.md)\n\n終わり"
+        let markdown = try await parsed(source), text = source as NSString
+        let blank = text.range(of: "\n\n").location + 1
+        XCTAssertEqual(markdown.opening(at: blank, in: text), blank)
+        XCTAssertEqual(markdown.besideLink(blank), blank)
+        XCTAssertEqual(Markdown.besideLink(blank, in: text), blank)
+        // The end of a line and that of the note.
+        for place in [1, text.length] {
+            XCTAssertEqual(markdown.opening(at: place, in: text), place)
+            XCTAssertEqual(Markdown.besideLink(place, in: text), place)
+        }
+        let link = text.range(of: "[![図](a.png)](https://example.com)"), address = text.range(of: "https://example.org/a")
+        for (whole, near, edge) in [(link, link.location + 4, link.location), (link, NSMaxRange(link) - 3, NSMaxRange(link)),
+                                    (address, address.location + 2, address.location), (address, NSMaxRange(address) - 1, NSMaxRange(address))] {
+            XCTAssertTrue(NSLocationInRange(near, whole))
+            XCTAssertEqual(markdown.opening(at: near, in: text), edge)
+            XCTAssertEqual(markdown.besideLink(near), edge)
+            XCTAssertEqual(Markdown.besideLink(near, in: text), edge)
+        }
+        // A link over two lines.
+        let long = text.range(of: "[遠い\n島](島.md)")
+        XCTAssertEqual(markdown.opening(at: NSMaxRange(long) - 2, in: text), NSMaxRange(long))
+        XCTAssertEqual(markdown.opening(at: long.location + 3, in: text), long.location)
+        XCTAssertEqual(markdown.opening(at: text.range(of: "島]").location, in: text), long.location)
+        XCTAssertEqual(Markdown.besideLink(3, in: "a [[海|うみ]]" as NSString), 2)
+        XCTAssertEqual(Markdown.besideLink(4, in: "- [ ] 海" as NSString), 4)
+    }
+
+    @MainActor
+    func testAPlaceBelowTheLastLineIsToldFromOneInTheText() throws {
+        for words in ["海\n\n山", "海\n山\n"] {
+            let page = LongPage(words), last = try XCTUnwrap(page.place(of: page.text.length))
+            XCTAssertFalse(page.isBelowText(CGPoint(x: 5, y: page.textTop + 2)))
+            XCTAssertFalse(page.isBelowText(CGPoint(x: 5, y: last.top + last.height / 2)))
+            XCTAssertTrue(page.isBelowText(CGPoint(x: 5, y: last.top + last.height + 40)))
+        }
+    }
+
     @MainActor
     func testATickLeavesTheReadingViewWithOtherNotesWhereItIs() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

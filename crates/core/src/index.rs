@@ -72,13 +72,16 @@ CREATE INDEX IF NOT EXISTS targets ON links(target);
 ";
 impl Vault {
     pub(crate) fn index_db(&self) -> Result<Connection> {
-        let index = db(&self.state.join("search.sqlite"), 5, |db, found| {
+        let index = db(&self.state.join("search.sqlite"), 6, |db, found| {
             if found < 1 {
                 db.execute_batch(SCHEMA)?;
             }
             // When each path came and went, to tell a note that was moved from its copies.
-            db.execute_batch("CREATE TABLE IF NOT EXISTS known(path TEXT PRIMARY KEY, came INTEGER, gone INTEGER, version TEXT);
-                INSERT OR IGNORE INTO known SELECT path,0,NULL,'' FROM files;")?;
+            db.execute_batch(
+                "DROP TABLE IF EXISTS known;
+                CREATE TABLE known(path TEXT PRIMARY KEY, came INTEGER, gone INTEGER, version TEXT);
+                INSERT OR IGNORE INTO known SELECT path,0,NULL,'' FROM files;",
+            )?;
             // Re-index the old link keys without touching drafts, pending edits or Markdown.
             db.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
                 CREATE INDEX IF NOT EXISTS alias_keys ON aliases(target);

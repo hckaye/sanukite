@@ -199,6 +199,11 @@ impl Flow {
                         .map(|web| Rc::new(Target::Web(web.clone()))),
                     ..style.clone()
                 };
+                if has("math")
+                    && let Ok(formula) = math::set(&piece.text, false)
+                {
+                    return Piece::Object(Object::Formula(Rc::new(formula), size), style);
+                }
                 Piece::Text(piece.text.clone(), style)
             };
             cell.pieces.iter().map(piece).collect()

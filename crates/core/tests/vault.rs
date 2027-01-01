@@ -1303,3 +1303,21 @@ fn an_unnamed_note_of_an_app_that_ended_gets_its_name_later() {
     assert_eq!(one.call(json!({"op":"list"})), json!(["途中の一行.md"]));
     assert_eq!(one.call(json!({"op":"drafts"})), json!([]));
 }
+
+#[test]
+fn a_note_that_cannot_be_written_leaves_no_drafts_behind() {
+    let temp = tempfile::tempdir().unwrap();
+    let call = |mut r: Value| {
+        r["root"] = json!(temp.path().join("vault"));
+        r["stateDir"] = json!(temp.path().join("state"));
+        execute(&r)
+    };
+    fs::create_dir(temp.path().join("vault")).unwrap();
+    // No system can store a name of this length.
+    let path = format!("{}.md", "a".repeat(300));
+    for _ in 0..3 {
+        assert!(call(json!({"op":"save","path":path,"version":"","text":"x"})).is_err());
+    }
+    assert_eq!(call(json!({"op":"drafts"})).unwrap(), json!([]));
+    assert_eq!(fs::read_dir(temp.path().join("vault")).unwrap().count(), 0);
+}

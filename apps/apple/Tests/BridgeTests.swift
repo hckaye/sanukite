@@ -1874,6 +1874,7 @@ final class BridgeTests: XCTestCase {
         XCTAssertLessThan(small.room, 200)
         paint(300, width: 300)
         let row = try XCTUnwrap(storage.attribute(.drawing, at: text.range(of: "| `").location, effectiveRange: nil) as? LineDrawing)
+        XCTAssertFalse(markdown.math.contains { storage.attribute(.formula, at: $0.start, effectiveRange: nil) != nil })
         let cell = try XCTUnwrap(row.pieces.first)
         let place = second - text.range(of: "`$x$`").location
         let attachment = try XCTUnwrap(cell.text.attribute(.attachment, at: place, effectiveRange: nil) as? NSTextAttachment)

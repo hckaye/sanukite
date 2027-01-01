@@ -1,5 +1,8 @@
 package app.sanukite
 
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
 /* Styles, pictures and tables change the height of lines after the text is there. So the place of a line is looked
  * up again with every frame until it stays, instead of being computed once. */
 
@@ -33,6 +36,11 @@ internal fun Aim.place(below: Int, line: Int, page: Int, free: Int): Int {
         Aim.Caret -> below.coerceIn(highest, lowest)
     }
 }
+
+/** The speed with which the page goes on when a finger leaves it that went [down] so fast, in pixels a second. None for a
+ *  finger slower than [least], for one that [moved] no page, and for one that took the [caret] along. */
+internal fun flick(down: Float, least: Int, moved: Int, caret: Boolean): Int =
+    if (moved == 0 || caret || abs(down) < least) 0 else -down.roundToInt()
 
 /** A line on its way to its place. It is there once nothing moved for a while. */
 internal class Hold(val line: Int, var aim: Aim) {

@@ -939,6 +939,50 @@ class DeskTest {
         }
     }
 
+    /** A finger comes down at the first of these heights, is at the next ones 10 ms apart, and leaves. */
+    private fun NativeEditor.finger(across: Float, heights: List<Float>) {
+        val down = SystemClock.uptimeMillis()
+        fun send(action: Int, step: Int) {
+            val touch = MotionEvent.obtain(down, down + 10L * step, action, across, heights[step.coerceAtMost(heights.lastIndex)], 0)
+            dispatchTouchEvent(touch)
+            touch.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN, 0)
+        for (step in 1..heights.lastIndex) send(MotionEvent.ACTION_MOVE, step)
+        send(MotionEvent.ACTION_UP, heights.size)
+    }
+
+    @Test fun aFlickCarriesThePageOnUntilAFingerStopsIt() {
+        val text = (1..600).joinToString("\n") { "行 $it" }
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            try {
+                for (next in listOf(Mode.LIVE, Mode.READ)) {
+                    onMain { desk.mode = next; desk.jump(0) }
+                    // Until then the editor holds the place that it jumped to.
+                    Thread.sleep(1500)
+                    val (width, height) = onMain { editor.width to editor.height }
+                    val way = List(11) { height * (.7f - .03f * it) }
+                    val start = onMain { editor.scrollY }
+                    val dragged = onMain { editor.finger(width / 2f, way + List(20) { way.last() }); editor.scrollY }
+                    assertTrue("The page follows the finger in $next", dragged > start)
+                    Thread.sleep(500)
+                    assertEquals("A finger that rests before it leaves throws nothing in $next", dragged, onMain { editor.scrollY })
+                    val left = onMain { editor.finger(width / 2f, way); editor.scrollY }
+                    until("a page that goes further than the finger in $next", 5) { onMain { editor.scrollY > left + height / 3 } }
+                    val stopped = onMain { editor.finger(width / 2f, listOf(height / 2f, height / 2f)); editor.scrollY }
+                    Thread.sleep(500)
+                    assertEquals("A finger stops it in $next", stopped, onMain { editor.scrollY })
+                    onMain { editor.finger(width / 2f, way); desk.jump(0) }
+                    Thread.sleep(1500)
+                    assertTrue("A jump ends it in $next", onMain { editor.scrollY < height / 3 })
+                }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
     @Test fun theSourceAndTheReadingViewBesideItLeadEachOther() {
         val text = (1..200).joinToString("\n") { if (it % 9 == 0) "## 見出し $it" else "本文 $it の **太字**" }
         withNote(text) { desk, editor, _ ->

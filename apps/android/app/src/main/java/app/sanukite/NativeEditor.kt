@@ -20,6 +20,7 @@ import android.view.ContextMenu
 import android.view.DragEvent
 import android.view.Gravity
 import android.view.GestureDetector
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
@@ -34,6 +35,7 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.OverScroller
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -171,6 +173,16 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var finger = false
     /** The finger leaves the text just now. The caret goes to where it was. */
     private var lifting = false
+    /** The text control of Android only follows a finger. This carries the page on after a flick. It counts the way from
+     *  where the finger left, since the heights above the page can change meanwhile. */
+    private val flight = OverScroller(context)
+    private var flies = false
+    private var flown = 0
+    private val glide = Runnable { fly() }
+    /** The speed that the finger gives the page as it leaves. */
+    private var flung = 0
+    /** The finger came down on a page that was still on its way. */
+    private var caught = false
     /** Since the last frame a person or a command moved the caret. */
     private var caretMoved = false
     /** What live preview shows of the source: the lines of the selection, the marker that the caret touches, and the
@@ -218,6 +230,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             mode = showing
             y = scrollY
             return true
+        }
+        override fun onFling(first: MotionEvent?, last: MotionEvent, across: Float, down: Float): Boolean {
+            // A mouse marks words, and so does a finger that waited, which never gets here.
+            if (!last.isFromSource(InputDevice.SOURCE_MOUSE)) flung = flick(down, ViewConfiguration.get(context).scaledMinimumFlingVelocity,
+                scrollY - pressedScroll, selectionStart to selectionEnd != pressedCaret)
+            return false
         }
         override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
             val parsed = structure ?: return false
@@ -378,6 +396,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var pressedX = 0f
     private var pressedY = 0f
     private var pressedScroll = 0
+    private var pressedCaret = 0 to 0
     /** This tap was for a block. What is at its place by now has nothing to do with it. */
     private var blockTaken = false
     private fun blockUnder(across: Float, down: Float): Hit? {
@@ -400,13 +419,17 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val caret = start + hit.block.caretFor(row?.row, row?.columnAt(inside) ?: 0)
         return Hit(hit, text.getSpanStart(span), top - scrollY, caret.coerceIn(0, length()), row?.linkAt(inside, vertical - top))
     }
-    /** The block that the finger went down on and leaves again without having moved the page or waited. */
+    /** The finger leaves again without having moved the page or waited. */
+    private fun tapped(event: MotionEvent): Boolean {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        return event.actionMasked == MotionEvent.ACTION_UP && scrollY == pressedScroll &&
+            abs(event.x - pressedX) <= slop && abs(event.y - pressedY) <= slop &&
+            event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()
+    }
+    /** The block that the finger went down on and taps. */
     private fun tappedBlock(event: MotionEvent): Hit? {
         val pressed = pressedBlock ?: return null
-        val slop = ViewConfiguration.get(context).scaledTouchSlop
-        if (event.actionMasked != MotionEvent.ACTION_UP || scrollY != pressedScroll || hasSelection() ||
-            abs(event.x - pressedX) > slop || abs(event.y - pressedY) > slop ||
-            event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()) return null
+        if (!tapped(event) || hasSelection()) return null
         return blockUnder(event.x, event.y)?.takeIf { it.placed === pressed }
     }
     /** Opens what the drawing stands for. */
@@ -434,7 +457,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val leaves = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             finger = true
-            held = null
+            caught = flies
+            land()
+            takePage()
             leaveStop()
             pressedBox = drawnBoxUnder(event)
             pressedFold = if (paintMode == Mode.LIVE) foldUnder(event) else null
@@ -442,13 +467,18 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             pressedX = event.x
             pressedY = event.y
             pressedScroll = scrollY
+            pressedCaret = selectionStart to selectionEnd
             blockTaken = false
         }
         if (leaves) {
             finger = false
             lifting = true
         }
-        try { return touch(event) } finally { lifting = false }
+        flung = 0
+        try { return touch(event) } finally {
+            lifting = false
+            if (flung != 0) takeOff(flung)
+        }
     }
     private fun touch(event: MotionEvent): Boolean {
         pinch.onTouchEvent(event)
@@ -463,6 +493,15 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             cancel.recycle()
         }
         if (pinching) return true
+        if (caught && tapped(event)) {
+            // This tap stopped the page and does nothing else.
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            taps.onTouchEvent(cancel)
+            super.onTouchEvent(cancel)
+            cancel.recycle()
+            return true
+        }
         taps.onTouchEvent(event)
         val fold = pressedFold?.takeIf { foldUnder(event) == it && scrollY == pressedScroll }
         if (event.actionMasked == MotionEvent.ACTION_UP && (fold != null || pressedBox != null && drawnBoxUnder(event) == pressedBox) &&
@@ -502,7 +541,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private fun wheel(event: MotionEvent): Boolean {
         val turn = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
         // The person scrolls, so the page is theirs.
-        if (event.actionMasked == MotionEvent.ACTION_SCROLL) held = null
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) takePage()
         if (event.actionMasked != MotionEvent.ACTION_SCROLL || event.metaState and KeyEvent.META_CTRL_ON == 0 || turn == 0f)
             return super.onGenericMotionEvent(event)
         desk.resizeText(if (turn > 0) 1 else -1)
@@ -868,6 +907,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 // Each view draws in its own places.
                 leaveSource()
                 leaveStop()
+                halt()
                 paintMode = showing
                 // Android asks what can be selected only when this changes.
                 isCursorVisible = reads
@@ -933,11 +973,58 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** Keeps a line at its place while the heights around it change. With [soon], the first look waits for the next
      *  frame, since the text may be about to change. */
     private fun hold(next: Hold, soon: Boolean = false) {
+        halt()
         held = next
         removeCallbacks(steady)
         if (soon) postOnAnimation(steady) else step()
         // The page belongs to the finger that is on it.
         if (finger) held = null
+    }
+    /** The person moves the page, so nothing else does, in this view or the one beside it. */
+    private fun takePage() {
+        held = null
+        halt()
+        (writer ?: reader)?.halt()
+    }
+    private fun takeOff(speed: Int) {
+        // The end of the touch may have brought the caret along, and its line would stay where it is.
+        held = null
+        removeCallbacks(steady)
+        caretMoved = false
+        flies = true
+        flown = 0
+        flight.fling(0, 0, 0, speed, 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
+        postOnAnimation(glide)
+    }
+    private fun fly() {
+        val lines = layout
+        if (!flies || lines == null) return halt()
+        val goes = flight.computeScrollOffset()
+        val goal = scrollY + flight.currY - flown
+        flown = flight.currY
+        val place = goal.coerceIn(0, (lines.height - pageHeight).coerceAtLeast(0))
+        if (place != scrollY) handled { scrollTo(scrollX, place) }
+        if (goes && place == goal) postOnAnimation(glide) else land()
+    }
+    private fun halt() {
+        if (!flies) return
+        flies = false
+        flight.forceFinished(true)
+        removeCallbacks(glide)
+    }
+    /** Ends the way after a flick. Android brings the caret along after a drag, so that the next word goes where the
+     *  person looks. The same holds here. */
+    private fun land() {
+        if (!flies) return
+        halt()
+        if (!isFocused || !writing) return
+        val before = lifting
+        lifting = true
+        try { moveCursorToVisibleOffset() } finally { lifting = before }
+    }
+    override fun onDetachedFromWindow() {
+        halt()
+        super.onDetachedFromWindow()
     }
     private fun step() {
         val hold = held ?: return
@@ -973,19 +1060,24 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private fun footing() =
         if (writer == null && shown == desk.display && (held == null || held?.aim == Aim.Caret)) spot() else null
     private fun settleOn(place: Spot?) {
+        if (flies) {
+            if (place != null) keep(place)
+            return
+        }
         val hold = held
         if (hold == null) {
             if (place != null) hold(Hold(place))
             return
         }
         // A caret on its way through the text does not jump either when a block above it opens or closes.
-        val lines = layout
-        if (hold.aim == Aim.Caret && place != null && place.line == selectionEnd && lines != null) {
-            val top = lines.getLineTop(lines.getLineForOffset(place.line)) - place.below
-            val goal = top.coerceIn(0, (lines.height - pageHeight).coerceAtLeast(0))
-            if (goal != scrollY) scrollTo(scrollX, goal)
-        }
+        if (hold.aim == Aim.Caret && place != null && place.line == selectionEnd) keep(place)
         hold.again()
+    }
+    private fun keep(place: Spot) {
+        val lines = layout ?: return
+        val top = lines.getLineTop(lines.getLineForOffset(place.line)) - place.below
+        val goal = top.coerceIn(0, (lines.height - pageHeight).coerceAtLeast(0))
+        if (goal != scrollY) scrollTo(scrollX, goal)
     }
     /** Android calls this after every change of the text, also after one of its styles, and before a frame.
      *  Only a caret that moved takes the page along. */
@@ -1000,6 +1092,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     }
     /** Takes the text of the note once it was read, and only the part of it that differs. */
     private fun mirror() {
+        if (shown != desk.display) halt()
         shown = desk.display
         if (bufferRevision == desk.revision || !desk.annotationsReady) return
         loading = true
@@ -1040,6 +1133,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (finger) return
         val place = chosen?.takeIf { it.second == writer.scrollY }?.first
         if (place == null) {
+            if (flies) return
             lead(beside(writer) ?: return)
             chosen = null
         } else lead((own.getLineTop(own.getLineForOffset(place.line.coerceAtMost(length()))) - place.below)
@@ -1607,7 +1701,13 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             (lines.getLineTop(line) + from..lines.getLineBottom(line) + from).takeIf { it.last > 0 && it.first < height }
         }
     }
-    override fun onKeyDown(keyCode: Int, event: KeyEvent) = handled { press(keyCode, event) }
+    override fun onKeyDown(keyCode: Int, event: KeyEvent) = handled {
+        if (!KeyEvent.isModifierKey(keyCode)) {
+            land()
+            (writer ?: reader)?.halt()
+        }
+        press(keyCode, event)
+    }
     private fun press(keyCode: Int, event: KeyEvent): Boolean {
         if (event.hasNoModifiers() && desk.canComplete && !composing && linkSpot != null) {
             when (keyCode) {

@@ -86,6 +86,8 @@ tour() {
     # Return opens the first result.
     try script code 36
     sleep 1.5
+    # What was looked for is selected. The right arrow leaves only the caret.
+    try script code 124
     picture live
     try script command 3
     picture read

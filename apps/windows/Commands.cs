@@ -26,7 +26,7 @@ public sealed partial class Workspace
         public bool Writes { get; init; }
         // Changes the rows and columns of the table at the caret.
         public bool Table { get; init; }
-        // Works on the whole note, so an HTML page in front of it leaves the command out.
+        // Needs a note, so an HTML page in front of it leaves the command out.
         public bool Note { get; init; }
         // Other words that find it.
         public string? Also { get; init; }
@@ -48,16 +48,16 @@ public sealed partial class Workspace
         new("Add bookmark", () =>
         {
             if (current is { Version.Length: >0 } note && !sheetVisible) Guard(() => ToggleBookmark(note.Path));
-        }) { Known = "Toggle bookmark", Shown = BookmarkLabel(current?.Path ?? "") },
-        new("Insert template…", () => Guard(InsertTemplate)),
-        new("Properties    Ctrl+;", () => Guard(EditProperties), KeyChord.Semicolon),
+        }) { Known = "Toggle bookmark", Note = true, Shown = BookmarkLabel(current?.Path ?? "") },
+        new("Insert template…", () => Guard(InsertTemplate)) { Note = true },
+        new("Properties    Ctrl+;", () => Guard(EditProperties), KeyChord.Semicolon) { Note = true },
         new("Tags", () => Guard(ShowTags)),
         new("Graph    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
-        new("Unlinked mentions", ShowMentions),
-        new("Find in note    Ctrl+F", () => ShowFind(false), VirtualKey.F),
-        new("Replace    Ctrl+H", () => ShowFind(true), VirtualKey.H),
-        new("Next match    F3", () => { if (Finding) Locate(1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.None),
-        new("Previous match    Shift+F3", () => { if (Finding) Locate(-1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.Shift),
+        new("Unlinked mentions", ShowMentions) { Note = true },
+        new("Find in note    Ctrl+F", () => ShowFind(false), VirtualKey.F) { Note = true },
+        new("Replace    Ctrl+H", () => ShowFind(true), VirtualKey.H) { Note = true },
+        new("Next match    F3", () => { if (Finding) Locate(1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.None) { Note = true },
+        new("Previous match    Shift+F3", () => { if (Finding) Locate(-1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.Shift) { Note = true },
         Writing("Bold    Ctrl+B", "bold", VirtualKey.B),
         Writing("Italic    Ctrl+I", "italic", VirtualKey.I),
         Writing("Strikethrough    Ctrl+Shift+X", "strike", VirtualKey.X, CtrlShift),
@@ -75,18 +75,18 @@ public sealed partial class Workspace
         .. TableActions.Select(change => new ActionItem(change.Title, () => ChangeTable(change.Action)) { Early = true, Writes = true, Table = true }),
         Writing("Horizontal line", "rule") with { Also = Get("Insert line") },
         Writing("Web link    Ctrl+Shift+K", "weblink", VirtualKey.K, CtrlShift),
-        new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
-        new("Attach file…", () => Attach()),
+        new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K) { Note = true },
+        new("Attach file…", () => Attach()) { Note = true },
         new("Toggle task    Ctrl+L", () => TickLine(), VirtualKey.L) { Known = "Toggle task   Ctrl+Enter", Early = true, Writes = true },
         new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : () => SaveOrTell(finished: true)), VirtualKey.S),
         new("Rename…    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None) { Known = "Rename" },
-        new("Move to…", () => WithNote(ChooseDestination)),
-        new("Duplicate", () => WithNote(row => Duplicate(row.Path))),
-        new("Copy link", () => WithNote(row => CopyText(LinkFor(row)))),
-        new("Copy path", () => WithNote(row => CopyText(row.Path))),
-        new("Show in File Explorer", () => WithNote(row => ShowInExplorer(row))),
+        new("Move to…", () => WithNote(ChooseDestination)) { Note = true },
+        new("Duplicate", () => WithNote(row => Duplicate(row.Path))) { Note = true },
+        new("Copy link", () => WithNote(row => CopyText(LinkFor(row)))) { Note = true },
+        new("Copy path", () => WithNote(row => CopyText(row.Path))) { Note = true },
+        new("Show in File Explorer", () => WithNote(row => ShowInExplorer(row))) { Note = true },
         new("Export as PDF…", () => { if (!sheetVisible) Guard(() => ExportPdf()); }) { Note = true },
-        new("Delete…", () => WithNote(DeleteEntry)),
+        new("Delete…", () => WithNote(DeleteEntry)) { Note = true },
         new("Next tab    Ctrl+Tab", () => Guard(() => CycleTab(1)), VirtualKey.Tab),
         new("Previous tab    Ctrl+Shift+Tab", () => Guard(() => CycleTab(-1)), VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Move tab left    Ctrl+Shift+Page Up", () => MoveActiveTab(-1), VirtualKey.PageUp, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
@@ -101,10 +101,10 @@ public sealed partial class Workspace
         new("Reopen closed tab    Ctrl+Shift+T", () => Guard(ReopenTab), VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Back    Alt+←", () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
         new("Forward    Alt+→", () => GoForward(), VirtualKey.Right, VirtualKeyModifiers.Menu),
-        new("Live preview", () => SelectMode("live")),
-        new("Source", () => SelectMode("source")),
-        new("Split view    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E, CtrlShift),
-        new("Reading view", () => SelectMode("read")),
+        new("Live preview", () => SelectMode("live")) { Note = true },
+        new("Source", () => SelectMode("source")) { Note = true },
+        new("Split view    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E, CtrlShift) { Note = true },
+        new("Reading view", () => SelectMode("read")) { Note = true },
         new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Focus mode    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
         new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
@@ -124,8 +124,8 @@ public sealed partial class Workspace
         new("Restore deleted notes", () => Guard(MissingNotes)),
         new("Suggested changes", () => Guard(Changes)),
         new("Approval history", () => Guard(UndoApproval)),
-        new("Open tasks in selection", () => Guard(() => Transform("taskList"))),
-        new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))),
+        new("Open tasks in selection", () => Guard(() => Transform("taskList"))) { Note = true },
+        new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))) { Note = true },
         // Behind those for the note, so that the word finds "Move to…" first.
         Writing("Move line up    Alt+↑", "lineUp", VirtualKey.Up, VirtualKeyModifiers.Menu),
         Writing("Move line down    Alt+↓", "lineDown", VirtualKey.Down, VirtualKeyModifiers.Menu),
@@ -397,7 +397,7 @@ public sealed partial class Workspace
     private async Task Palette()
     {
         var commands = CommandsHere().ToList();
-        foreach (var plugin in session.Plugins.Values)
+        foreach (var plugin in session.Plugins.Values.Where(_ => !sheetVisible))
             foreach (var item in plugin.Commands)
                 commands.Add(new($"{plugin.Id}   /   {item.Title}", () => Guard(() => Transform(item.Id, plugin.Id))));
         string LabelFor(ActionItem command)
@@ -413,7 +413,18 @@ public sealed partial class Workspace
         string? selected = await FilterList(Tr("Commands"), Tr("Filter"), typed => CommandsFor(usual, table, typed, inside, also));
         commands.FirstOrDefault(c => LabelFor(c) == selected)?.Run();
     }
-    private IEnumerable<ActionItem> CommandsHere() => Commands().Where(command => !command.Note || !sheetVisible);
+    private IEnumerable<ActionItem> CommandsHere()
+    {
+        if (!sheetVisible) return Commands();
+        bool row = FocusedRow() is { Editable: true };
+        return Commands().Where(command => command.Id switch
+        {
+            // It also works on the row of the list that has the keyboard.
+            "Rename" => row,
+            "Toggle reading view" => sheet is { Html: true },
+            _ => !command.Note && !command.Writes
+        });
+    }
     private static string[] CommandsFor(string[] usual, string[] table, string typed, bool inside, Dictionary<string, string>? also = null) =>
         [.. Typed.Find(usual, label => (label, also?.GetValueOrDefault(label) ?? ""), typed), .. typed.Length > 0 || inside ? Typed.Find(table, null, typed) : []];
     private void PreferencesClick(object sender, RoutedEventArgs e) => Guard(Settings);

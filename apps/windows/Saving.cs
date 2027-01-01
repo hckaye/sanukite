@@ -9,14 +9,14 @@ namespace Sanukite.Desktop;
 public sealed partial class Workspace
 {
     // The timers and the Save command say why it failed and offer the way out. The timers say the same
-    // reason once.
+    // reason once, and nothing where the change of another program was told.
     private async Task SaveOrTell(bool finished, bool asked = true)
     {
         try { await Save(finished); }
         catch (Exception error) when (dirty && !composing)
         {
             SaveAgainSoon();
-            if (asked || error.Message != toldReason) Tell(Tr("Could not save: {0}", error.Message), error.Message, InfoBarSeverity.Error);
+            if (asked || waitingExternal == null && error.Message != toldReason) Tell(Tr("Could not save: {0}", error.Message), error.Message, InfoBarSeverity.Error);
         }
     }
     private void Tell(string words, string reason, InfoBarSeverity severity)

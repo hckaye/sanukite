@@ -953,19 +953,19 @@ public sealed partial class Workspace : UserControl
         if (composing || navigating || dialogOpen) { ScheduleCheck(); return; }
         if (dirty)
         {
-            string found = latest?.Version ?? "", reason = "";
+            string found = latest?.Version ?? "";
             // Once is enough for each change. The state goes on saying it.
             if (waitingExternal == found) return;
             // Changes to other lines are joined without a question.
             if (latest != null)
             {
                 try { await Save(finished: false); }
-                catch (Exception error) when (dirty) { reason = error.Message; }
+                catch (Exception) when (dirty) { }
                 if (current != note || !dirty || composing || navigating || dialogOpen) return;
             }
             waitingExternal = found;
             State.Text = Tr("Needs attention");
-            Tell(latest == null ? gone : Tr("Another program changed this note while you were writing. Both texts are kept."), reason, InfoBarSeverity.Warning);
+            Tell(latest == null ? gone : Tr("Another program changed this note while you were writing. Both texts are kept."), "", InfoBarSeverity.Warning);
             SaveAgainSoon();
             return;
         }

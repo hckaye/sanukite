@@ -1,0 +1,52 @@
+using System.Text;
+
+namespace Sanukite.Desktop;
+
+// A picture can be written into a note as "data:" and letters, which makes one line of millions of
+// them. Laying out such a line stops the window for seconds, and nobody reads it.
+internal static class LongLines
+{
+    // A longer line is shown as it is written, without looks.
+    internal const int Most = 20_000;
+    // A shorter address is no burden.
+    private const int ShortData = 200;
+
+    // The text with its data cut behind the kind of it, as in "data:image/png…".
+    internal static string Brief(string text)
+    {
+        if (Data(text, 0, text.Length) is null) return text;
+        var brief = new StringBuilder();
+        foreach (var (start, end, cut) in Parts(text, 0, text.Length))
+        {
+            brief.Append(text, start, end - start);
+            if (cut) brief.Append('…');
+        }
+        return brief.ToString();
+    }
+
+    // The pieces of a text that can be laid out. Behind a cut one stands data that is left out.
+    internal static IEnumerable<(int Start, int End, bool Cut)> Parts(string text, int start, int end)
+    {
+        while (Data(text, start, end) is var (at, kind, next))
+        {
+            yield return (start, kind, true);
+            start = next;
+        }
+        if (start < end) yield return (start, end, false);
+    }
+
+    // The next address with data: where it begins, where its kind ends, and where the address does.
+    internal static (int At, int Kind, int Next)? Data(string text, int start, int end)
+    {
+        while (end - start > ShortData)
+        {
+            int at = text.IndexOf("data:", start, end - start, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return null;
+            var rest = text.AsSpan(at, end - at);
+            int length = rest.IndexOfAny(" \t\n)>\"'") is >= 0 and var stop ? stop : rest.Length;
+            if (length > ShortData) return (at, at + Math.Max(5, rest[..ShortData].IndexOfAny(';', ',')), at + length);
+            start = at + 5;
+        }
+        return null;
+    }
+}

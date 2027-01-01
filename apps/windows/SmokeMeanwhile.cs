@@ -153,6 +153,31 @@ public sealed partial class Workspace
         await Save();
     }
 
+    // A line of very many letters, and a picture that is written into the note.
+    private async Task CheckLongLines(Action<bool, string> check)
+    {
+        string data = "data:image/png;base64," + new string('A', 90_000), many = string.Concat(Enumerable.Repeat("長い行", 20_000));
+        check(LongLines.Brief($"a ![]({data}) b") == "a ![](data:image/png…) b" && LongLines.Brief("data:text/plain,a") == "data:text/plain,a" &&
+            LongLines.Brief(data + "\n" + data) == "data:image/png…\ndata:image/png…", "Data in an address is cut behind its kind");
+        string text = $"**前**\n\n**{many}**\n\n![図]({data})\n\n![]({data})\n\n**後**";
+        string mode = prefs.Mode;
+        SelectMode("live");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await Open((await vault.Save(new("長い行.md", text, ""))).Path);
+        Editor.TextDocument.Selection.SetRange(1, 1);
+        await Until(async () => { await Render(); return parsedAt == serial; }, "Live preview of long lines");
+        check(!InlineStyles.Children.OfType<Grid>().Any(box => box.Tag is DrawnLine line && line.Text.Length > 8000), "A long line has no looks in live preview");
+        SelectMode("read");
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of long lines");
+        string said = string.Concat(Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().SelectMany(p => p.Inlines)
+            .OfType<Microsoft.UI.Xaml.Documents.Run>().Select(run => run.Text));
+        check(said.Contains("**" + many + "**") && said.Contains("data:image/png…") && !said.Contains("AAAA") && said.EndsWith("後"),
+            $"The reading view shows a long line as it is written, without the letters of a picture ({clock.ElapsedMilliseconds} ms)");
+        check(Snapshot() == text && !dirty, "The note keeps every letter");
+        SelectMode(mode);
+        await CloseTab(current!.Path);
+    }
+
     // Notes that other programs take away, and the tabs of notes and of pages beside each other.
     private async Task CheckPages(string folder, Action<bool, string> check)
     {

@@ -530,6 +530,7 @@ public sealed partial class Workspace
         await CheckAttachments(folder, check);
         await CheckMeanwhile(folder, check);
         await CheckRows(check);
+        await CheckLongLines(check);
         await CheckSorting(check);
         await Open(note.Path);
         var doc = Editor.TextDocument;

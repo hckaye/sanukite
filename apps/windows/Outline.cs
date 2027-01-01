@@ -37,7 +37,7 @@ public sealed partial class Workspace
         {
             chosenHeading = null;
             Row[] rows = [.. headings.Take(MostHeadings).Select((heading, index) => new Row(index.ToString(CultureInfo.InvariantCulture),
-                heading.Plain.Length > 0 ? heading.Plain : heading.Title, "", heading.Level - 1))];
+                Short(heading.Plain.Length > 0 ? heading.Plain : heading.Title), "", heading.Level - 1))];
             if (Math.Abs(rows.Length - outlineRows.Count) > 64) outlineRows.ResetTo(rows);
             for (int i = 0; i < rows.Length; ++i)
             {
@@ -49,6 +49,8 @@ public sealed partial class Workspace
         OutlineEmpty.Visibility = Visible(headings.Length == 0);
         MarkHeading();
     }
+
+    private static string Short(string title) => title.Length <= 300 ? title : title[..(char.IsHighSurrogate(title[299]) ? 299 : 300)] + "…";
 
     // The targets that stand in the list, and all that were asked about.
     private string[]? listedTargets, askedTargets;

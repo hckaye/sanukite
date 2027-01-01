@@ -603,7 +603,7 @@ public sealed partial class Workspace
         var doc = Editor.TextDocument;
         double width = page.Width;
         var pieces = LivePieces(text, near, start, end, formula => FittingFormula(formula, width, page) != null, absent);
-        if (pieces.Count == 0) return false;
+        if (pieces.Count == 0 || pieces.Any(piece => LongLines.Data(piece.Text, 0, piece.Text.Length) != null)) return false;
         doc.GetRange(start, start + 1).GetRect(OnPage, out var top, out _);
         doc.GetRange(end - 1, end).GetRect(OnPage, out var bottom, out _);
         doc.GetRange(pieces[0].Start, pieces[0].Start + 1).GetRect(OnPage, out var head, out _);
@@ -763,7 +763,7 @@ public sealed partial class Workspace
             // An embedded note or picture stands as its name.
             if (!table && parsed.Embeds.FirstOrDefault(e => e.Start == at && e.End <= end) is { } embed)
             {
-                pieces.Add(new(at, text[embed.Name.Start..embed.Name.End], look with { Accent = true }, true, false, Skip: embed.Name.Start - at));
+                pieces.Add(new(at, EmbedName(text, embed), look with { Accent = true }, true, false, Skip: embed.Name.Start - at));
                 if (absent != null && parsed.Links.FirstOrDefault(l => l.Start == at) is { } lost && absent.Contains(lost.Target))
                     pieces.Add(new(embed.End, "  " + Tr("Image not found."), new Look() with { Muted = true }, false, false, Added: true));
                 at = embed.End;
@@ -785,6 +785,15 @@ public sealed partial class Workspace
         // The marks of a quote and the fences of code are hidden also where nothing else stands.
         if (pieces.Count == 0 && (quote || block || properties)) pieces.Add(new(start, "", default, false, false));
         return properties && hidden.Length == 0 && pieces.All(p => p.Look == default && p.Text != "•") ? [] : pieces;
+    }
+
+    // A picture that is written into the note itself has no file. Its kind is its name.
+    private static string EmbedName(string text, Embed embed)
+    {
+        int address = text.IndexOf("](data:", embed.Start, embed.End - embed.Start, StringComparison.OrdinalIgnoreCase) + 7;
+        if (address < 7 || embed.Name.Start < address) return text[embed.Name.Start..embed.Name.End];
+        int kind = text.AsSpan(address, embed.End - address).IndexOfAny(";,)");
+        return kind > 0 ? text[address..(address + Math.Min(kind, 60))] : "data";
     }
 
     private Run LiveRun(Piece piece, Link[] links)
@@ -1184,7 +1193,7 @@ public sealed partial class Workspace
         var accent = Themed("JadeBrush");
         var links = doc.Links.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Target);
         var web = doc.Web.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Address);
-        var names = doc.Embeds.DistinctBy(e => e.Start).ToDictionary(e => e.Start, e => text[e.Name.Start..e.Name.End]);
+        var names = doc.Embeds.DistinctBy(e => e.Start).ToDictionary(e => e.Start, e => EmbedName(text, e));
         // Comments and the lines of closed callouts are left out. Every callout of an embedded note is open.
         var titles = embeds == null ? [] : FoldsOf(text, doc);
         if (embeds != null) previewFolds = titles;
@@ -1258,6 +1267,16 @@ public sealed partial class Workspace
             return result.ToString();
         }
 
+        // Words without looks, and without the letters of a picture among them.
+        void Plain(int from, int to, Look look)
+        {
+            foreach (var (start, end, cut) in LongLines.Parts(text, from, to))
+            {
+                Write(start, text.AsSpan(start, end - start), look);
+                if (cut) Write(end, "…", look);
+            }
+        }
+
         bool fresh = true, divided = false;
         while (at < text.Length && pieces++ < 20_000)
         {
@@ -1272,6 +1291,7 @@ public sealed partial class Workspace
                 at = gone[skipped].End;
                 continue;
             }
+            bool begins = fresh;
             if (fresh)
             {
                 double left = inset + LineMargin(open);
@@ -1285,9 +1305,16 @@ public sealed partial class Workspace
                     else previewAreas[callouts[span]] = previewAreas[callouts[span]] with { Last = rich };
                 }
             }
+            if (begins && LineEnd(text, at) is var stop && stop - at > LongLines.Most)
+            {
+                Plain(at, stop, default);
+                at = stop;
+                continue;
+            }
             var look = Look.Of(open);
             marking = look.Mark;
             if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
+                !found.Rows.Any(row => row.Any(cell => cell.Text.Length > LongLines.Most)) &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
                 Place(at, new InlineUIContainer { Child = TableView(found) });
@@ -1392,11 +1419,12 @@ public sealed partial class Workspace
             if (skipped < gone.Length) end = Math.Min(end, gone[skipped].Start);
             // The name of a kind that stands as a title.
             bool capital = open.Any(s => s.Kind == "titlecase" && s.Start == position);
-            Write(at, capital ? Capital(text[at..end]) : text.AsSpan(at, end - at), look);
+            if (capital) Write(at, Capital(text[at..end]), look);
+            else Plain(at, end, look);
             at = end;
         }
         if (margin < 0) Begin(inset);
-        if (at < text.Length) { Flush(); style = default; Write(at, text.AsSpan(at), default); }
+        if (at < text.Length) { Flush(); style = default; Plain(at, text.Length, default); }
         Flush();
         return page;
     }

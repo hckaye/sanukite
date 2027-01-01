@@ -223,9 +223,15 @@ struct NoteLink: Decodable {
 }
 /// A table of the note. A cell keeps the place of its content between the bars.
 struct NoteTable: Decodable {
+    struct Piece: Decodable {
+        let text: String
+        let look: [String]
+    }
     struct Cell: Decodable {
         let text: String
         var start, end: Int
+        /// Only where a part of the text has a look of its own.
+        var pieces: [Piece]?
     }
     var start, end: Int
     let align: [String]
@@ -406,6 +412,7 @@ struct Markdown: Decodable {
             math.removeAll { item in lines.contains { $0.location <= item.start && item.start < NSMaxRange($0) } }
             entities.removeAll { name in lines.contains { $0.location <= name.start && name.start < NSMaxRange($0) } }
         }
+        findCellFormulas(in: text)
         let targets = Dictionary(links.map { ($0.start, $0.target) }, uniquingKeysWith: { first, _ in first })
         names = embeds.compactMap { embed in
             guard let start = mapping[embed.start], let end = mapping[embed.end], let a = mapping[embed.name.start],
@@ -424,6 +431,13 @@ struct Markdown: Decodable {
         buildPaintIndex(length: units)
         findCallouts(bodies, in: source as NSString)
         findBlocks(in: source as NSString)
+    }
+    /// The formulas in tables join the others. The core tells them in the cells alone.
+    private mutating func findCellFormulas(in text: NSString) {
+        let cells = tables.flatMap { $0.rows.joined() }.filter(\.hasFormula)
+        guard !cells.isEmpty else { return }
+        let codes = spans.filter { $0.kind == "code" }.map { NSRange(location: $0.start, length: $0.end - $0.start) }
+        for cell in cells { math += cell.formulas(in: text, codes: codes) }
     }
     /// The kind of a picture that is written into the note and has no other name, like `image/png`.
     private static func kind(of name: NSRange, from start: Int, in text: NSString) -> NSRange? {

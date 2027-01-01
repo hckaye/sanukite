@@ -1824,6 +1824,57 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testFormulasInCellsCountForTheWidthsOfTheirColumns() async throws {
+        let source = "| $v$ | b |\n|--|--|\n| `$x$` $x$ と $a \\| b$ | $$ y $$ |\n"
+        let markdown = try await parsed(source), storage = NSTextStorage(string: source), text = source as NSString
+        let all = NSRange(location: 0, length: storage.length), typography = NoteTypography()
+        XCTAssertEqual(markdown.math.map(\.tex), ["v", "x", "a | b", "y"])
+        XCTAssertEqual(markdown.math.map { text.substring(with: NSRange(location: $0.start, length: $0.end - $0.start)) },
+                       ["$v$", "$x$", "$a \\| b$", "$$ y $$"])
+        XCTAssertEqual(markdown.math.map(\.display), [false, false, false, true])
+        // The caret opens the table as a whole.
+        XCTAssertEqual(markdown.blocks.map(\.range), [NSRange(location: markdown.tables[0].start, length: markdown.tables[0].end - markdown.tables[0].start)])
+        let second = NSMaxRange(text.range(of: "`$x$` ")), bar = text.range(of: "$a").location
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }
+        func paint(_ breadth: CGFloat?, reading: Bool = false, width: CGFloat = 600) {
+            let picture = breadth.map { FormulaPicture(image: image, size: CGSize(width: $0, height: 20), depth: 4, whole: $0, room: 600) }
+            _ = typography.apply(to: storage, in: all, markdown: markdown, reading: reading, live: reading ? nil : .nothing, width: width,
+                                 formula: { _, _, _ in picture })
+            XCTAssertEqual(storage.string, source)
+        }
+        func font(_ place: Int) -> UIFont? { storage.attribute(.font, at: place, effectiveRange: nil) as? UIFont }
+        for reading in [true, false] {
+            // Code without its signs until the picture is there.
+            paint(nil, reading: reading)
+            XCTAssertEqual(font(second + 1), typography.codeFont)
+            XCTAssertLessThan(try XCTUnwrap(font(second)).pointSize, 1)
+            paint(30, reading: reading)
+            let drawn = markdown.math.filter { storage.attribute(.formula, at: $0.start, effectiveRange: nil) is PlacedFormula }
+            XCTAssertEqual(drawn.count, 4)
+            XCTAssertNil(storage.attribute(.formula, at: text.range(of: "$x$").location, effectiveRange: nil))
+            XCTAssertLessThan(try XCTUnwrap(font(bar + 1)).pointSize, 1)
+        }
+        func edge() throws -> CGFloat {
+            try XCTUnwrap(storage.attribute(.folded, at: 0, effectiveRange: nil) as? FoldedBlock).columns[1]
+        }
+        paint(30)
+        let narrow = try edge()
+        paint(90)
+        XCTAssertEqual(try edge() - narrow, 120, accuracy: 2)
+        // A table that a page cannot hold shows it smaller, in the reading view with all of its words.
+        paint(200, reading: true, width: 500)
+        let small = try XCTUnwrap(storage.attribute(.formula, at: second, effectiveRange: nil) as? PlacedFormula)
+        XCTAssertLessThan(small.room, 200)
+        paint(300, width: 300)
+        let row = try XCTUnwrap(storage.attribute(.drawing, at: text.range(of: "| `").location, effectiveRange: nil) as? LineDrawing)
+        let cell = try XCTUnwrap(row.pieces.first)
+        let place = second - text.range(of: "`$x$`").location
+        let attachment = try XCTUnwrap(cell.text.attribute(.attachment, at: place, effectiveRange: nil) as? NSTextAttachment)
+        XCTAssertLessThanOrEqual(attachment.bounds.width, cell.area.width)
+        XCTAssertEqual(row.attachment.accessibilityLabel, "$x$ x と a | b y")
+    }
+
+    @MainActor
     func testADeletedAttachmentComesBackWithTheNotice() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

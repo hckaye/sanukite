@@ -22,9 +22,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -113,13 +116,15 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
             creating || entry.path == d.note.path && d.note.version.isEmpty() -> ""
             else -> entry.title
         }
-        mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length)))
+        // The ending of a file stays, so it is not among what the first letter replaces.
+        val chosen = if (creating || !entry.attachment) initial else initial.substringBeforeLast('.')
+        mutableStateOf(TextFieldValue(initial, TextRange(0, chosen.length)))
     }
     val field = remember { FocusRequester() }
     LaunchedEffect(Unit) { field.requestFocus() }
     val name = input.text.trim()
     val folder = if (creating) action == FileAction.FOLDER else entry.folder
-    val path = childPath(parent, name).let { if (folder) it else notePath(it) }
+    val path = childPath(parent, name).let { if (folder) it else if (creating) notePath(it) else filePath(it, entry.path) }
     // The answer of the core belongs to the path that it was asked for.
     var answer by remember { mutableStateOf<Pair<String, String?>?>(null) }
     LaunchedEffect(path) {
@@ -133,7 +138,7 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
     var sent by remember { mutableStateOf(false) }
     val problem = if (name.isEmpty()) "" else now?.second ?: failure
     val valid = name.isNotEmpty() && now != null && now.first == path && now.second == null && !d.busy && !sent &&
-        (creating || name != entry.title)
+        (creating || path != entry.path)
     // Enter can come before the answer.
     var waiting by remember { mutableStateOf<String?>(null) }
     fun submit() {
@@ -177,15 +182,20 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
 private fun DeleteDialog(d: Desk, entry: Entry, close: () -> Unit) {
     var links by remember(entry.path) { mutableIntStateOf(0) }
     LaunchedEffect(entry.path) { if (!entry.folder) links = d.linkingNotes(entry.path) }
-    AlertDialog(onDismissRequest = close, title = { Text(tr("Delete “{0}”?", entry.title)) }, text = {
+    AlertDialog(onDismissRequest = close, title = {
+        Text(if (entry.attachment) tr("Delete attachment?") else tr("Delete “{0}”?", entry.title))
+    }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (entry.attachment) Text(entry.title, fontWeight = FontWeight.Medium)
             if (entry.parent.isNotEmpty()) Text(entry.parent, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall)
             if (entry.folder) Text(tr("Only empty folders can be deleted."))
             else {
                 if (links == 1) Text(tr("1 note links to it."))
                 else if (links > 1) Text(tr("{0} notes link to it.", links))
-                if (d.linked) Text(tr("This note will also be deleted on synced devices."))
+                if (d.linked) Text(if (entry.attachment) tr("This file will also be deleted on synced devices.")
+                    else tr("This note will also be deleted on synced devices."))
+                if (d.external) Text(tr("The file in the opened folder is deleted as well."))
                 Text(tr("“Restore deleted notes” brings it back."))
             }
         }
@@ -208,7 +218,7 @@ internal fun Modifier.takesEnter(): Modifier {
 internal fun Context.copyText(label: String, value: String) {
     getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, value))
 }
-internal fun linkTo(path: String) = "[[./" + path.dropLast(3) + "]]"
+internal fun linkTo(path: String) = if (isAttachment(path)) "![[$path]]" else "[[./" + path.dropLast(3) + "]]"
 
 /** A right click, the menu key and Shift+F10 open what a long press opens. */
 internal fun Modifier.opensMenu(key: Any, open: () -> Unit) = onPreviewKeyEvent {
@@ -235,35 +245,34 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
                      request: (FileAction) -> Unit) {
     val context = LocalContext.current
     fun copy(value: String) { close(); context.copyText(entry.title, value) }
-    @Composable fun action(which: FileAction, enabled: Boolean = true) {
+    @Composable fun action(which: FileAction) {
         DropdownMenuItem(text = {
-            val color = if (enabled && which == FileAction.DELETE) MaterialTheme.colorScheme.error else LocalContentColor.current
+            val color = if (which == FileAction.DELETE) MaterialTheme.colorScheme.error else LocalContentColor.current
             Text(tr(which.menu), color = color)
-        }, onClick = { close(); request(which) }, enabled = enabled)
+        }, onClick = { close(); request(which) })
     }
     DropdownMenu(expanded, onDismissRequest = close) {
         if (entry.folder) {
             action(FileAction.NOTE)
-            action(FileAction.FOLDER, !d.external)
+            action(FileAction.FOLDER)
         } else {
             DropdownMenuItem(text = { Text(tr("Open")) }, onClick = { close(); open() })
-            DropdownMenuItem(text = { Text(d.bookmarkAction(entry.path)) },
-                onClick = { close(); d.toggleBookmark(entry.path) })
-            DropdownMenuItem(text = { Text(tr("Duplicate")) }, onClick = { close(); d.duplicate(entry.path) })
-            DropdownMenuItem(text = { Text(tr("Export as PDF…")) }, onClick = { close(); d.exportPdf(entry.path) })
-            DropdownMenuItem(text = { Text(tr("Share text…")) }, onClick = { close(); d.shareText(entry.path) })
-            DropdownMenuItem(text = { Text(tr("Share file…")) }, onClick = { close(); d.shareFile(entry.path) })
+            if (!entry.attachment) {
+                DropdownMenuItem(text = { Text(d.bookmarkAction(entry.path)) },
+                    onClick = { close(); d.toggleBookmark(entry.path) })
+                DropdownMenuItem(text = { Text(tr("Duplicate")) }, onClick = { close(); d.duplicate(entry.path) })
+                DropdownMenuItem(text = { Text(tr("Export as PDF…")) }, onClick = { close(); d.exportPdf(entry.path) })
+                DropdownMenuItem(text = { Text(tr("Share text…")) }, onClick = { close(); d.shareText(entry.path) })
+                DropdownMenuItem(text = { Text(tr("Share file…")) }, onClick = { close(); d.shareFile(entry.path) })
+            }
             DropdownMenuItem(text = { Text(tr("Copy link")) },
                 onClick = { copy(linkTo(entry.path)) })
         }
         DropdownMenuItem(text = { Text(tr("Copy path")) }, onClick = { copy(entry.path) })
         HorizontalDivider()
-        action(FileAction.RENAME, !d.external)
-        action(FileAction.MOVE, !d.external)
-        action(FileAction.DELETE, !d.external)
-        if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
-            Modifier.widthIn(max = 260.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        action(FileAction.RENAME)
+        action(FileAction.MOVE)
+        action(FileAction.DELETE)
     }
 }
 
@@ -271,6 +280,18 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
 private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boolean, moving: Boolean, target: Boolean,
                      open: () -> Unit, request: (FileAction) -> Unit) {
     val color = MaterialTheme.colorScheme
+    if (entry.hidden > 0) {
+        // Says that a folder is not as empty as it looks.
+        Row(Modifier.fillMaxWidth()
+            .background(if (suggested) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
+            .clickable(onClickLabel = tr("Show attachments"), onClick = open)
+            .heightIn(min = 48.dp).padding(start = ((entry.path.count { it == '/' }.coerceAtMost(5)) * 14).dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.attach), null, Modifier.size(22.dp).padding(2.dp), tint = color.onSurfaceVariant)
+            Text(entry.title, Modifier.padding(start = 7.dp), color = color.onSurfaceVariant)
+        }
+        return
+    }
     val selected = suggested || !searching && !entry.folder && d.note.path == entry.path
     val collapsed = entry.path in d.collapsedFolders
     val depth = if (searching) 0 else entry.path.count { it == '/' }.coerceAtMost(5)
@@ -293,7 +314,11 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boole
             }, verticalAlignment = Alignment.CenterVertically) {
             if (entry.folder) Icon(if (collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Default.KeyboardArrowDown,
                 null, Modifier.size(22.dp), tint = color.primary)
-            else Icon(painterResource(R.drawable.note), null, Modifier.size(22.dp).padding(2.dp),
+            else Icon(painterResource(when {
+                !entry.attachment -> R.drawable.note
+                mediaType(endingOf(entry.path))?.startsWith("image/") == true -> R.drawable.picture
+                else -> R.drawable.attach
+            }), null, Modifier.size(22.dp).padding(2.dp),
                 tint = if (selected) color.primary else color.onSurfaceVariant)
             Column(Modifier.weight(1f).padding(start = 7.dp, top = 8.dp, bottom = 8.dp)) {
                 Text(entry.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -317,15 +342,18 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boole
 
 /** A note or a folder on its way to another folder of the list. */
 private class Moving(val entry: Entry) {
-    /** The height of the pointer in the list. */
+    /** The height of the pointer in the list, and how far it is from its left edge. */
     var at by mutableFloatStateOf(0f)
+    var across by mutableFloatStateOf(0f)
+    /** It is over the text, where it becomes a link. */
+    var inText by mutableStateOf(false)
     /** Where it goes when the pointer lets go now. Null leaves it where it is. */
     var folder by mutableStateOf<String?>(null)
 }
 
 /** A long press and then a movement, or a mouse alone, takes a row of the list along. A finger that moves at once
  *  scrolls, and one that only presses opens the menu. */
-private fun Modifier.movesRows(list: LazyListState, take: (Int) -> Boolean, move: (Float) -> Unit, drop: (Boolean) -> Unit) = pointerInput(list) {
+private fun Modifier.movesRows(list: LazyListState, take: (Int) -> Boolean, move: (Offset) -> Unit, drop: (Boolean) -> Unit) = pointerInput(list) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         val row = list.rowAt(down.position.y) ?: return@awaitEachGesture
@@ -350,7 +378,7 @@ private fun Modifier.movesRows(list: LazyListState, take: (Int) -> Boolean, move
                     moving = true
                 }
                 // Neither the list nor the row takes this for a gesture of its own.
-                if (moving) { change.consume(); move(change.position.y) }
+                if (moving) { change.consume(); move(change.position) }
                 if (!change.pressed) { dropped = moving; break }
             }
         } finally { if (moving) drop(dropped) }
@@ -398,7 +426,7 @@ internal fun ResultField(label: String, value: String, change: (String) -> Unit,
 }
 
 @Composable
-internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, SearchPosition) -> Unit) {
+internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, editor: NativeEditor, open: (String, SearchPosition) -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(sheet, d.focusSearch, d.panel) {
         if (d.focusSearch && sheet == (d.panel == Panel.NOTES)) {
@@ -413,7 +441,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             Icon(Icons.Default.ArrowDropDown, tr("Switch vault…"))
         }
         Action(tr("New note"), Icons.Default.Edit) { d.asking = root to FileAction.NOTE }
-        if (!d.external) IconButton({ d.asking = root to FileAction.FOLDER }) {
+        IconButton({ d.asking = root to FileAction.FOLDER }) {
             Icon(painterResource(R.drawable.new_folder), tr("New folder"))
         }
         var expanded by remember { mutableStateOf(false) }
@@ -433,6 +461,9 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
                     onClick = { expanded = false; d.sortBy(order) },
                     trailingIcon = { if (order == d.order) Icon(Icons.Default.Check, tr("Selected")) })
                 HorizontalDivider()
+                DropdownMenuItem(text = { Text(tr("Show attachments")) },
+                    onClick = { expanded = false; d.showAttachments(!d.attachmentsShown) },
+                    trailingIcon = { if (d.attachmentsShown) Icon(Icons.Default.Check, tr("Selected")) })
                 val collapse = d.collapsedFolders.isEmpty()
                 DropdownMenuItem(text = { Text(if (collapse) tr("Collapse all") else tr("Expand all")) },
                     onClick = { expanded = false; d.collapseAll(collapse) })
@@ -451,9 +482,10 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     val collapsed = d.collapsedFolders
     // The whole list stays ready behind a search.
     val whole = key(d.vaultName) {
-        val notes = d.allNotes
-        val library by produceState<Library?>(null, notes, folders) {
-            value = withContext(Dispatchers.Default) { Library(notes, folders) }
+        val files = d.entries
+        val attachments = d.attachmentsShown
+        val library by produceState<Library?>(null, files, folders, attachments) {
+            value = withContext(Dispatchers.Default) { Library(files, folders, attachments) }
         }
         val visible by produceState<List<Entry>>(emptyList(), library, collapsed) {
             val current = library ?: return@produceState
@@ -527,6 +559,8 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     fun choose(row: Entry) {
         if (!searching) selected = -1
         if (row.folder) { d.toggleFolder(row.path); return }
+        if (row.hidden > 0) { d.showAttachments(true); return }
+        if (row.attachment) { d.openAttachment(row.path); return }
         val top = list.firstVisibleItemIndex
         open(row.path, SearchPosition(query, page, top, list.firstVisibleItemScrollOffset, sheet,
             rows.getOrNull(top)?.path))
@@ -540,7 +574,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             val row = rows.getOrNull(selected) ?: return@LaunchedEffect
             choose(row)
             // The keys go on in the text.
-            if (!row.folder) d.focusText()
+            if (!row.folder && row.hidden == 0 && !row.attachment) d.focusText()
         }
     }
     if (!searching && d.emptyVault) EmptyVault(d)
@@ -548,9 +582,20 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     // The gesture below keeps its first look at this, so it stays the same one for every vault.
     var moving by remember { mutableStateOf<Moving?>(null) }
     val shown by rememberUpdatedState(rows)
-    val still by rememberUpdatedState(searching || d.external)
+    val still by rememberUpdatedState(searching)
+    // The list beside the text lies in the same window. Dragged into the text, a file becomes a link there.
+    var corner by remember { mutableStateOf(Offset.Zero) }
+    fun overText(load: Moving): Offset? {
+        if (sheet || load.entry.folder || d.mode == Mode.READ || !editor.isAttachedToWindow || !editor.isEnabled) return null
+        val place = IntArray(2)
+        editor.getLocationInWindow(place)
+        val at = Offset(corner.x + load.across - place[0], corner.y + load.at - place[1])
+        return at.takeIf { it.x >= 0 && it.y >= 0 && it.x < editor.width && it.y < editor.height }
+    }
     /** The folder under the pointer, or the one that the note under it is in. Below the list it is the vault itself. */
     fun aim(load: Moving) {
+        load.inText = overText(load) != null
+        if (load.inText) { load.folder = null; return }
         val under = list.rowAt(load.at)?.let { shown.getOrNull(it) }
         val folder = if (under == null) "" else if (under.folder) under.path else under.parent
         load.folder = folder.takeIf { movable(load.entry, it) }
@@ -561,19 +606,21 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
         // Near an edge the list goes on by itself.
         while (true) {
             withFrameNanos { }
-            val step = if (load.at < edge) -edge / 6 else if (load.at > list.layoutInfo.viewportSize.height - edge) edge / 6 else 0f
+            val step = if (load.inText) 0f else if (load.at < edge) -edge / 6 else if (load.at > list.layoutInfo.viewportSize.height - edge) edge / 6 else 0f
             if (step != 0f && list.scrollBy(step) != 0f) aim(load)
         }
     }
-    Box(Modifier.fillMaxSize().padding(top = 8.dp)) {
+    Box(Modifier.fillMaxSize().padding(top = 8.dp).onGloballyPositioned { corner = it.positionInWindow() }) {
         LazyColumn(Modifier.fillMaxSize().movesRows(list, take = { index ->
             val entry = shown.getOrNull(index)
-            if (still || d.busy || entry == null) false else { moving = Moving(entry); true }
-        }, move = { y -> moving?.let { it.at = y; aim(it) } }, drop = { dropped ->
+            if (still || d.busy || entry == null || entry.hidden > 0) false else { moving = Moving(entry); true }
+        }, move = { at -> moving?.let { it.at = at.y; it.across = at.x; aim(it) } }, drop = { dropped ->
             val load = moving
             moving = null
+            val place = if (dropped && load != null) overText(load) else null
             val folder = load?.folder
-            if (dropped && folder != null) d.rename(childPath(folder, load.entry.name), load.entry.path, load.entry.folder)
+            if (place != null && load != null) editor.drop(linkTo(load.entry.path), place.x, place.y)
+            else if (dropped && folder != null) d.rename(childPath(folder, load.entry.name), load.entry.path, load.entry.folder)
         }), state = list) {
             items(rows, key = { it.path }) { row ->
                 EntryRow(d, row, searching, suggested = rows.getOrNull(selected) == row,
@@ -586,7 +633,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             val folder = load.folder
             Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp), shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.primary) {
-                Text(if (folder == null) load.entry.title else tr("Move to {0}", folder.ifEmpty { tr("Vault root") }),
+                Text(if (load.inText) tr("Insert link") else if (folder == null) load.entry.title else tr("Move to {0}", folder.ifEmpty { tr("Vault root") }),
                     Modifier.padding(horizontal = 14.dp, vertical = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -712,7 +759,7 @@ private fun TabMenu(d: Desk, path: String, close: () -> Unit) {
         HorizontalDivider()
         item(if (path in d.pinned) tr("Unpin tab") else tr("Pin tab")) { d.pinTab(path) }
         item(tr("Copy link")) { context.copyText(noteName(path), linkTo(path)) }
-        item(tr("Rename…"), !d.external) { d.asking = Entry(path) to FileAction.RENAME }
+        item(tr("Rename…")) { d.asking = Entry(path) to FileAction.RENAME }
     }
 }
 

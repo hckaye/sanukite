@@ -276,6 +276,11 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             opened.getJSONArray("missing").length() + opened.getJSONArray("blocked").length(),
             opened.getBoolean("scripts"))
     }
+    /** The version of an attachment, which the core asks for before it takes the file away. */
+    internal fun attachmentVersion(path: String): String = obj("attachmentFile", "path" to "./$path", "version" to true).let {
+        check(!it.isNull("version")) { tr("Files over 50 MiB cannot be renamed, moved or deleted here.") }
+        it.getString("version")
+    }
     /** False once a file of the page differs from the copy on display. */
     fun pageCurrent(page: HtmlPage) = obj("appStatus", "session" to page.session).getBoolean("current")
     /** One file of the copy on display, under the policy that runs no script. [path] is still escaped. */

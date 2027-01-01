@@ -320,6 +320,41 @@ class DeskTest {
         }
     }
 
+    @Test fun anAttachmentIsRenamedMovedAndDeletedLikeANote() {
+        val folder = "添付-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            fun rows(shown: Boolean) = onMain { Library(desk.entries, desk.folderPaths, shown) }.visible(emptySet())
+                .filter { it.path.startsWith(folder) }.map { it.path }
+            action { desk.createFolder(folder) }
+            File(files, "$folder/浜辺.pdf").writeText("%PDF-1.4")
+            onMain { desk.refreshLibrary() }
+            until("the list") { rows(true) == listOf(folder, "$folder/浜辺.pdf") }
+            assertEquals(listOf(folder, "$folder/"), rows(false))
+            action { desk.rename("$folder/海", "$folder/浜辺.pdf") }
+            assertTrue(File(files, "$folder/海.pdf").isFile && !File(files, "$folder/浜辺.pdf").exists())
+            undo()
+            assertTrue(File(files, "$folder/浜辺.pdf").isFile)
+            action { desk.openAttachment("$folder/浜辺.pdf") }
+            until("the preview") { onMain { desk.attachment?.path == "$folder/浜辺.pdf" } }
+            onMain { desk.closePanel() }
+            action { desk.trash("$folder/浜辺.pdf") }
+            assertFalse(File(files, "$folder/浜辺.pdf").exists())
+            assertTrue("$folder/浜辺.pdf" in runBlocking { desk.missingNotes() })
+            assertEquals(8L, runBlocking { desk.missingNote("$folder/浜辺.pdf") }.second)
+            undo()
+            assertEquals("%PDF-1.4", File(files, "$folder/浜辺.pdf").readText())
+            action { desk.trash("$folder/浜辺.pdf") }
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
     @Test fun openTabsAndPinsSurviveARestart() {
         val first = "固定-" + UUID.randomUUID() + ".md"
         val second = "作業-" + UUID.randomUUID() + ".md"
@@ -1124,7 +1159,7 @@ class DeskTest {
             assertTrue(onMain { desk.note.path != path })
             val preview = runBlocking {
                 assertTrue(path in desk.missingNotes())
-                desk.missingNote(path)
+                desk.missingNote(path).first
             }
             assertEquals("# 本文\n", preview.text)
             onMain { desk.restoreMissing(preview) }

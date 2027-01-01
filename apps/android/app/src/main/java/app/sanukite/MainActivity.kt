@@ -254,9 +254,8 @@ private fun perform(desk: Desk, editor: NativeEditor, shortcut: Shortcut): Boole
         }
         Shortcut.NEXT_MATCH -> desk.findNext(1)
         Shortcut.PREVIOUS_MATCH -> desk.findNext(-1)
-        Shortcut.RENAME -> if (desk.external) desk.tellExternal() else desk.asking = Entry(desk.note.path) to FileAction.RENAME
-        Shortcut.NEW_FOLDER -> if (desk.external) desk.tellExternal()
-            else desk.asking = Entry("", folder = true) to FileAction.FOLDER
+        Shortcut.RENAME -> desk.asking = Entry(desk.note.path) to FileAction.RENAME
+        Shortcut.NEW_FOLDER -> desk.asking = Entry("", folder = true) to FileAction.FOLDER
         Shortcut.TAB_LEFT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) - 1)
         Shortcut.TAB_RIGHT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) + 1)
         Shortcut.SAVE -> desk.saveNow()
@@ -448,7 +447,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     SidebarTheme(d.strong) {
                         Surface(Modifier.width(300.dp).fillMaxHeight()) {
                             Column(Modifier.padding(14.dp)) {
-                                Notes(d, sidebarList, false) { path, from -> checked { d.go(path, from) } }
+                                Notes(d, sidebarList, false, editor) { path, from -> checked { d.go(path, from) } }
                             }
                         }
                     }
@@ -462,7 +461,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                                 d.focused = false
                             } else checked { d.showNotes(search = false) }
                         }
-                        Column(Modifier.weight(1f).clickable(onClickLabel = if (d.external) null else tr("Rename")) {
+                        Column(Modifier.weight(1f).clickable(onClickLabel = tr("Rename")) {
                             checked { perform(d, editor, Shortcut.RENAME) }
                         }.heightIn(min = 48.dp), verticalArrangement = Arrangement.Center) {
                             // The first line names the note when it is finished.
@@ -590,7 +589,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 .fillMaxHeight(.87f).imePadding().padding(horizontal = 20.dp)) {
                 Column(Modifier.fillMaxSize()) {
                     Problems(d)
-                    if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
+                    if (d.panel == Panel.NOTES) Notes(d, list, true, editor) { path, from -> d.go(path, from) }
                     else if (d.panel == Panel.OPEN) OpenNote(d)
                     else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
                     else if (d.panel == Panel.TAGS) Tags(d)
@@ -756,7 +755,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
     command(tr("New note")) { d.go() }
     command(tr("New tab")) { d.go() }
-    command(tr("New folder"), !d.external) { action = FileAction.FOLDER }
+    command(tr("New folder")) { action = FileAction.FOLDER }
     command(tr("Open note")) { d.panel = Panel.OPEN }
     command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
     command(tr("Open today’s note")) { d.openDailyNote() }
@@ -794,9 +793,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     }
 
     keyed(Shortcut.SAVE)
-    command(tr("Rename…"), !d.external) { action = FileAction.RENAME }
+    command(tr("Rename…")) { action = FileAction.RENAME }
     if (saved) {
-        command(tr("Move to…"), !d.external) { action = FileAction.MOVE }
+        command(tr("Move to…")) { action = FileAction.MOVE }
         command(tr("Duplicate")) { d.duplicate(path) }
         command(tr("Copy link")) { context.copyText(noteName(path), linkTo(path)); d.closePanel() }
         command(tr("Copy path")) { context.copyText(path, path); d.closePanel() }
@@ -804,7 +803,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.source.isNotBlank()) command(tr("Share text…")) { d.shareText() }
     if (saved) command(tr("Share file…")) { d.shareFile() }
     command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
-    if (saved) command(tr("Delete…"), !d.external) { action = FileAction.DELETE }
+    if (saved) command(tr("Delete…")) { action = FileAction.DELETE }
 
     if (d.tabs.any { it != path }) {
         keyed(Shortcut.NEXT_TAB)
@@ -896,9 +895,6 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }
     }
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
-        Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (commands.isEmpty()) EmptyPlace(tr("No results"), Modifier.weight(1f).fillMaxWidth())
     else LazyColumn(Modifier.weight(1f), state = list) {
         itemsIndexed(commands) { i, item ->
@@ -981,7 +977,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     Text(d.title() + " · " + tr(d.connection))
     if (d.linked && d.syncFailure.isNotEmpty()) Text(d.syncFailure)
     if (d.external) {
-        Text(tr("To rename, move or delete files here, or to add a folder, use a file manager. This app keeps its copy, and Compare entire folder lists the difference under Needs attention."),
+        Text(tr("When another app moves or deletes a file of this folder, this app keeps its copy. Compare entire folder lists it under Needs attention."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val reconnect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
             if (it != null) d.scanFolder(it)

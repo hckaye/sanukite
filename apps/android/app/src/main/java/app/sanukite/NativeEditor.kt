@@ -1568,6 +1568,13 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         snapshot(immediate = false)
         return true
     }
+    /** Writes a link at a place of the view, where someone let go of a file from the list. */
+    fun drop(link: String, x: Float, y: Float) {
+        if (showing == Mode.READ || !isEnabled) return
+        settle()
+        setSelection(getOffsetForPosition(x, y).coerceIn(0, length()))
+        replace(link)
+    }
     /** Whether the rows and the columns around the caret can be changed. */
     val inTable get() = showing != Mode.READ && selectionEnd >= 0 && desk.annotationsReady && structure?.inTable(selectionEnd) == true
     private fun addTableCommands(menu: Menu) {

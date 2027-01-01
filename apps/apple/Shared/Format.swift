@@ -65,10 +65,12 @@ struct NoteLines: Decodable, Equatable {
     }
     var fields: [String: String] { ["before": before, "selected": selected, "after": after] }
     /// Enter has a meaning of its own only behind one of these marks. The core is not asked about other lines.
+    /// It writes over what is selected, except in a row of a table, where Tab selects the cells.
     var mayContinue: Bool {
-        guard let first = before.split(separator: "\n", omittingEmptySubsequences: false).last?
-            .first(where: { $0 != " " && $0 != "\t" }) else { return false }
-        return "-*+>|0123456789".contains(first)
+        let above = before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let line = String(above.last ?? "") + selected
+        guard let first = line.first(where: { $0 != " " && $0 != "\t" }) else { return false }
+        return selected.isEmpty ? "-*+>|0123456789".contains(first) : first == "|" && !selected.contains(where: \.isNewline)
     }
 }
 
@@ -200,6 +202,19 @@ extension Desk {
     var inTable: Bool {
         editable && annotationsReady && structure.tables.contains { $0.start <= selection.location && NSMaxRange(selection) <= $0.end }
     }
+    /// Whether there is something that a step could do. The heading row and the only column of a table stay.
+    func offers(_ step: TableStep) -> Bool {
+        guard inTable, let table = structure.tables.first(where: { $0.start <= selection.location && selection.location <= $0.end }) else { return false }
+        switch step {
+        case .rowDelete:
+            let text = source as NSString
+            let heading = text.lineRange(for: NSRange(location: table.start, length: 0))
+            let dashes = text.lineRange(for: NSRange(location: NSMaxRange(heading), length: 0))
+            return table.rows.count > 1 && selection.location >= NSMaxRange(dashes)
+        case .columnDelete: return table.align.count > 1
+        default: return true
+        }
+    }
     /// A command of a menu.
     @discardableResult
     func format(_ action: String) -> Bool {
@@ -211,7 +226,7 @@ extension Desk {
     /// key keeps its own meaning.
     func format(_ action: String, at place: NSRange, in text: NSString) -> Bool {
         guard editable, !composing, let editor, let found = NoteLines.at(place, in: text, reach: NoteLines.Reach(action)),
-              action != "enter" || (place.length == 0 && found.lines.mayContinue && writing.continuesLists),
+              action != "enter" || (found.lines.mayContinue && writing.continuesLists),
               let answer = try? core.decoded(NoteLines?.self, "edit",
                   ["action": action, "lines": found.lines.fields, "tab": writing.indent]),
               let edit = NoteEdit.change(found.lines, to: answer, at: found.place.location) else { return false }

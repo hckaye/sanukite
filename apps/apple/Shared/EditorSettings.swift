@@ -240,6 +240,15 @@ struct NoteTypography: Equatable, Codable {
         }
         for item in markdown?.names(in: window) ?? [] where reading || inside(tables, item.range) { nameOnly(item) }
         for block in drawn { if let item = markdown?.name(at: block.start) { nameOnly(item) } }
+        // The character that a name like `&amp;` stands for, and the rest of the name takes no room.
+        if let markdown, reading || marks != nil {
+            for item in markdown.entities(in: window)
+            where item.end <= storage.length && !inside(kept, item.range) && marks?.reveal.shows(item.range) != true {
+                let length = item.text.utf16.count
+                storage.addAttribute(.glyph, value: item.text, range: NSRange(location: item.start, length: length))
+                storage.addAttributes(hidden(foreground), range: NSRange(location: item.start + length, length: item.end - item.start - length))
+            }
+        }
         // Muted words after the name of a picture that is not there.
         func tellMissing(_ item: EmbedName) {
             guard !card, NSMaxRange(item.name) < item.end else { return }

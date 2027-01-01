@@ -80,7 +80,7 @@ public sealed partial class Workspace
     {
         if (e.OriginalSource is Control control && Keeps(control)) lastFocus = control;
     };
-    private bool Keeps(Control control) => control != EarlyKeys &&
+    private bool Keeps(Control control) => control != EarlyKeys && control != KeyRest &&
         control is not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase { FocusState: FocusState.Pointer };
     // The event about the keyboard comes a little after it moved, so the window is asked first.
     private Control? HoldsKeys() =>

@@ -24,7 +24,9 @@ internal fun readingEmbeds(d: Desk): Drawn<NoteEmbed> =
 internal class Excerpt(val text: String, val marks: List<Span>, val tables: List<NoteTable>)
 
 internal fun excerpt(text: String, parsed: Structure): Excerpt {
+    // Each part that goes, and the letters that stand there instead.
     val cuts = ArrayList<Pair<Int, Int>>()
+    val letters = HashMap<Int, String>()
     // The end of a line whose only words go. Its break goes with it.
     fun after(end: Int) = if (end < text.length) end + 1 else end
     for (mark in parsed.reading) when (mark.kind) {
@@ -34,6 +36,10 @@ internal fun excerpt(text: String, parsed: Structure): Excerpt {
         "tail" -> cuts.add(mark.start to mark.end)
         "hidden" -> cuts.add(mark.start to
             if (mark.start == text.lineStart(mark.start) && mark.end == text.lineEnd(mark.end)) after(mark.end) else mark.end)
+        else -> lettersOf(mark.kind)?.let {
+            cuts.add(mark.start to mark.end)
+            letters[mark.start] = it
+        }
     }
     val kept = StringBuilder()
     // Where every kept part began, and how many letters went before it.
@@ -42,6 +48,7 @@ internal fun excerpt(text: String, parsed: Structure): Excerpt {
     var at = 0
     for ((start, end) in cuts.sortedBy { it.first }) {
         if (start > at) { from.add(at); gone.add(at - kept.length); kept.append(text, at, start) }
+        if (end > at) letters[start]?.let { kept.append(it) }
         at = maxOf(at, end)
     }
     from.add(at)
@@ -57,7 +64,7 @@ internal fun excerpt(text: String, parsed: Structure): Excerpt {
         return (minOf(old - gone[part], next) - first).coerceIn(0, words.length)
     }
     return Excerpt(words, parsed.reading.mapNotNull { mark ->
-        if (mark.kind in setOf("hidden", "tail", "gone", "properties")) null
+        if (mark.kind in setOf("hidden", "tail", "gone", "properties") || lettersOf(mark.kind) != null) null
         else Span(mark.kind, place(mark.start), place(mark.end)).takeIf { it.start < it.end }
     }, parsed.tables.map { NoteTable(place(it.start), place(it.end), it.align, it.rows) }.filter { it.start < it.end })
 }

@@ -644,5 +644,6 @@
   "“Restore Deleted Notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
   "“{0}” could not be saved ({1}). Your text is kept in the scratchpad.": "「{0}」を保存できませんでした（{1}）。書いた文章は、一時ノートに残っています。",
   "“{0}” could not be saved ({1}). Your text is kept under “Drafts and History”.": "「{0}」を保存できませんでした（{1}）。書いた文章は残っています。「下書きと履歴」から戻せます。",
+  "“{0}” is now “{1}”.": "「{0}」は「{1}」になりました。",
   "“{0}” was deleted.": "「{0}」は削除されました。"
 }

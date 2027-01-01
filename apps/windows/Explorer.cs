@@ -671,7 +671,7 @@ public sealed partial class Workspace
         foreach (var tab in closed) recentlyClosed.Push(tab);
         session.AttachmentFolder = Map(session.AttachmentFolder);
         if (previewNote != null) previewNote = Map(previewNote);
-        foreach (var place in landings) place.Note = Map(place.Note);
+        foreach (var place in landings.Where(OfVault)) (place.Note, place.Folder) = (Map(place.Note), Map(place.Folder));
         foreach (var history in new[] { back, forward })
         {
             var entries = history.Reverse().ToArray();

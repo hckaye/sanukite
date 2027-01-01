@@ -181,6 +181,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
         snapshot()
     }
+    /** Nobody is writing any more. */
+    fun rest() {
+        if (!isFocused) return
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+        clearFocus()
+    }
     /** The menus that Android shows at the caret and at a selection offer the commands for tables inside of one. */
     private val tableMenu = object : ActionMode.Callback {
         override fun onCreateActionMode(mode: ActionMode, menu: Menu) = true
@@ -311,13 +317,29 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private fun openPiece(link: CellPiece) {
         if (link.target != null) desk.resolve(link.target) else link.web?.let(desk::openWeb)
     }
+    /** What [activate] was asked for before the text was read, and for which text and caret. */
+    private class Wish(val revision: Long, val caret: Int, val links: Boolean)
+    private var wish: Wish? = null
+    private fun grantWish() {
+        val asked = wish ?: return
+        if (desk.annotationsReady && structure !== desk.structure) return
+        if (!desk.annotationsReady && asked.revision == desk.revision) return
+        wish = null
+        if (asked.revision == desk.revision && asked.caret == selectionStart && shown == desk.display) activate(asked.links)
+    }
     /** Follows the link at the caret, folds the callout whose title it is in, or ticks the task in its line. Without [links],
      *  the task comes first. */
     fun activate(links: Boolean = true): Boolean {
         settle()
-        val parsed = structure ?: return false
         val caret = selectionStart
-        if (caret < 0 || !isEnabled || !desk.annotationsReady || parsed !== desk.structure) return false
+        if (caret < 0 || !isEnabled) return false
+        val parsed = structure
+        if (parsed == null || !desk.annotationsReady || parsed !== desk.structure) {
+            // The last keys were not read yet. What they made of the line is known in a moment.
+            snapshot()
+            wish = Wish(desk.revision, caret, links)
+            return true
+        }
         val (start, line) = touchedLines(text, caret, caret)
         val task = parsed.taskIn(text, start, start + line.all.length)
         if (links || task == null) {
@@ -626,11 +648,13 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     }
     /** The words of a part of the reading view, without the marks and lines that it leaves out. */
     private fun shownText(from: Int, to: Int): String {
-        val gaps = text.getSpans(from, to, HiddenSpan::class.java).toList<Any>() + text.getSpans(from, to, GoneSpan::class.java)
+        val gaps = text.getSpans(from, to, HiddenSpan::class.java).toList<Any>() + text.getSpans(from, to, GoneSpan::class.java) +
+            text.getSpans(from, to, LetterSpan::class.java)
         val shown = StringBuilder()
         var at = from
-        for ((start, end) in gaps.map { text.getSpanStart(it) to text.getSpanEnd(it) }.sortedBy { it.first }) {
+        for ((gap, start, end) in gaps.map { Triple(it, text.getSpanStart(it), text.getSpanEnd(it)) }.sortedBy { it.second }) {
             if (start > at) shown.append(text, at, minOf(start, to))
+            if (gap is LetterSpan && end > at) shown.append(gap.letters)
             at = maxOf(at, end)
         }
         if (at < to) shown.append(text, at, to)
@@ -851,6 +875,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (changed) locateSection()
         // A page or a source file over the window takes the keys.
         isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
+        if (wish != null) post(::grantWish)
     }
     /** The line to come back to: the one with the caret when it can be seen on a page of this height, or else the top one. */
     internal fun spot(page: Int = pageHeight): Spot? {
@@ -1048,11 +1073,14 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
      *  be undone, and the steps before it stay. Looks and drawings move with their words until the new text was read. */
     private fun takeOver() {
         clearMatch()
+        val composed = composing
         clearComposingText()
         embedded = null
         pictured = null
         val change = propertyEdit(text.toString(), desk.source)
         text.replace(change.start, change.end, change.value)
+        // A keyboard would go on with the word as it was.
+        if (composed) context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
     }
     /** Takes every drawing out of the text, so that its source shows. */
     private fun leaveSource() {
@@ -1197,7 +1225,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         "hidden", "tail", "capital", "rule", "footnote" -> mark.end <= start || mark.start >= end
         "bullet", "checked", "unchecked" -> mark.start != marker
         "lead" -> mark.end != marker
-        else -> true
+        else -> lettersOf(mark.kind) == null || mark.end <= start || mark.start >= end
     }
     /** Live preview looks for blocks in the part that can be seen, a page above it and one below. */
     private fun misses(): Boolean {
@@ -1544,11 +1572,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** After Esc, Tab moves the focus. A keyboard alone could not reach the bars around the text otherwise. */
     private var tabLeaves = false
     private fun continueList(): Boolean {
-        if (!desk.preferences.smartLists || !isEnabled || hasSelection() || selectionStart <= 0 ||
+        if (!desk.preferences.smartLists || !isEnabled || selectionStart < 0 ||
             composing || showing == Mode.READ || desk.panel != Panel.CLOSED) return false
-        val start = text.lastIndexOf('\n', selectionStart - 1) + 1
-        return selectionStart - start <= 4096 &&
-            startsWithMarker(TextUtils.substring(text, start, selectionStart)) && format("enter")
+        return enterAsks(text, minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd)) && format("enter")
     }
     /** Runs one of the commands of the core on the lines of the selection. False where the key keeps its own meaning. */
     fun format(action: String): Boolean {
@@ -1576,15 +1602,20 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         replace(link)
     }
     /** Whether the rows and the columns around the caret can be changed. */
-    val inTable get() = showing != Mode.READ && selectionEnd >= 0 && desk.annotationsReady && structure?.inTable(selectionEnd) == true
+    val inTable get() = showing != Mode.READ && selectionEnd >= 0 &&
+        if (desk.annotationsReady) desk.structure.inTable(selectionEnd) else inTable(text, selectionEnd)
     private fun addTableCommands(menu: Menu) {
         for (edit in TableEdit.entries) menu.add(R.id.table_commands, edit.ordinal + 1, 50 + edit.ordinal, tr(edit.label))
     }
     private fun runTable(item: MenuItem): Boolean {
         if (item.groupId != R.id.table_commands) return false
         val edit = TableEdit.entries.getOrNull(item.itemId - 1) ?: return false
-        format(edit.action)
+        changeTable(edit)
         return true
+    }
+    /** Changes the rows or the columns around the caret, and says why when nothing would be left. */
+    internal fun changeTable(edit: TableEdit) {
+        if (!format(edit.action) && edit.refusal != null && inTable) desk.news = Notice(tr(edit.refusal))
     }
     /** A mouse opens this menu. Android asks for it before every other menu as well, and only then has no items of its own. */
     override fun onCreateContextMenu(menu: ContextMenu) {
@@ -1601,7 +1632,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (showing == Mode.READ || !isEnabled) return
         val start = minOf(selectionStart, selectionEnd)
         val end = maxOf(selectionStart, selectionEnd)
-        val selected = TextUtils.substring(text, start, end)
+        val selected = linkWords(text, start, end)
         val linked = start >= 2 && end + 2 <= length() && TextUtils.substring(text, start - 2, start) == "[[" &&
             TextUtils.substring(text, end, end + 2) == "]]"
         requestFocus()

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml.Controls;
 
 namespace Sanukite.Desktop;
 
@@ -112,7 +113,9 @@ public sealed partial class Workspace
         var tick = serial;
         var selection = Editor.TextDocument.Selection;
         int start = selection.StartPosition, end = selection.EndPosition;
-        bool Valid() => owner == vault && tick == serial && current?.Path == original.Path && CanEdit && !closed;
+        // A new note can get its name meanwhile.
+        bool Valid() => owner == vault && tick == serial && current?.Path == Settled(original.Path) && CanEdit && !closed;
+        void Lost() => Message(Tr("The note changed since then."), InfoBarSeverity.Warning);
         var choices = await owner.Call<string[]>("templateList");
         var options = await owner.Call<NoteOptions>("noteOptions");
         if (!Valid()) return;
@@ -124,16 +127,18 @@ public sealed partial class Workspace
         }
         if (choices.Length == 0) { Message(Tr("No templates yet. A note in the folder “Templates” becomes one.")); return; }
         var path = await Pick(Tr("Insert template…"), choices, NoteRow);
-        if (path == null || !Valid()) return;
+        if (path == null) return;
+        if (!Valid()) { Lost(); return; }
         var now = DateTime.Now;
         var template = await owner.Call<JsonElement>("templateText", new JsonObject
         {
             ["path"] = path,
             // The provisional name of a new note says nothing.
-            ["title"] = original.Version.Length == 0 ? "" : Path.GetFileNameWithoutExtension(original.Path),
+            ["title"] = current!.Version.Length == 0 ? "" : Path.GetFileNameWithoutExtension(current.Path),
             ["date"] = CalendarDate(now), ["time"] = ClockTime(now)
         });
-        if (!Valid() || template.GetProperty("text").GetString() is not { Length: >0 } text) return;
+        if (template.GetProperty("text").GetString() is not { Length: >0 } text) return;
+        if (!Valid()) { Lost(); return; }
         selection.SetRange(start, end);
         Insert(text);
     }

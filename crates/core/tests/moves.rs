@@ -158,6 +158,8 @@ fn a_note_that_another_program_moved_is_found() {
     fs::rename(d.root.join("波.md"), d.root.join("浜/潮.md")).unwrap();
     fs::write(d.root.join("他.md"), "海\n崖\n").unwrap();
     assert_eq!(d.call(ask.clone()), "浜/潮.md");
+    d.call(json!({"op":"save","path":"控え.md","version":"","text":"海\n岸\n"}));
+    assert_eq!(d.call(ask.clone()), "浜/潮.md");
     fs::copy(d.root.join("浜/潮.md"), d.root.join("写し.md")).unwrap();
     assert_eq!(d.call(ask), Value::Null);
 }

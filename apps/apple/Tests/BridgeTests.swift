@@ -218,6 +218,13 @@ final class BridgeTests: XCTestCase {
             "AI Panel", "AI Settings", "Settings", "Keyboard Shortcuts", "Manual", "About Sanukite",
         ])
         for command in commands { XCTAssertNotNil(AppLanguage.japanese[command.id], command.id) }
+        // Commands of a table stand behind the others, also where more of their name was typed.
+        XCTAssertEqual(commands.filter(\.ofTable).map(\.id), TableStep.allCases.map(\.name))
+        let found = CommandFilter("delete").commands(commands).map(\.id)
+        XCTAssertEqual(found, ["Delete…", "Restore Deleted Notes", "Delete Row", "Delete Column"])
+        XCTAssertEqual(CommandFilter("insert").commands(commands).map(\.id),
+                       ["Insert Template…", "Insert Task", "Insert Link", "Insert Row Above", "Insert Row Below",
+                        "Insert Column Before", "Insert Column After"])
         func run(_ name: String) throws { try XCTUnwrap(list().first { $0.id == name && $0.enabled }, name).perform() }
         try run("Open Folder…")
         try run("Export Vault…")
@@ -284,6 +291,12 @@ final class BridgeTests: XCTestCase {
         XCTAssertNil(enter("本文"))
         XCTAssertNil(enter("2026年の海"))
         XCTAssertFalse(NoteLines(before: "本文 - ", selected: "", after: "").mayContinue)
+        XCTAssertFalse(NoteLines(before: "- 海\n", selected: "", after: "").mayContinue)
+        // Enter writes over what is selected, but not over a cell.
+        XCTAssertFalse(NoteLines(before: "- ", selected: "海", after: "").mayContinue)
+        XCTAssertTrue(NoteLines(before: "| a |\n  | ", selected: "海", after: " |").mayContinue)
+        XCTAssertTrue(NoteLines(before: "", selected: "| 海", after: " |").mayContinue)
+        XCTAssertFalse(NoteLines(before: "| ", selected: "海 |\n| 波", after: " |").mayContinue)
     }
 
     @MainActor
@@ -303,6 +316,11 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(next.replacement, "")
         XCTAssertEqual(next.selection, text.range(of: "1"))
         XCTAssertEqual(try tab("海", "outdent").selection, text.range(of: "数"))
+        // Tab selects a cell, and Enter goes on from there in the same way.
+        editor.edits = []
+        XCTAssertTrue(desk.format("enter", at: text.range(of: "名"), in: text))
+        XCTAssertEqual(editor.edits.first?.replacement, "")
+        XCTAssertEqual(editor.edits.first?.selection, text.range(of: "海"))
         let row = try tab("1")
         XCTAssertEqual(text.replacingCharacters(in: row.range, with: row.replacement),
                        "前🌙\n\n| 名 | 数 |\n|--|--|\n| 海 | 1 |\n|  |  |\n\n後")
@@ -363,7 +381,15 @@ final class BridgeTests: XCTestCase {
         for (word, inside) in [("前", false), ("名", true), ("海 | 1", true), ("数 |\n|--|--|\n| 海 | 1 |\n\n-", false), ("後", false)] {
             desk.selection = source.range(of: word)
             XCTAssertEqual(desk.inTable, inside, word)
+            XCTAssertEqual(desk.offers(.rowBelow), inside, word)
         }
+        // The heading and the dashes below it stay.
+        for (word, goes) in [("名", false), ("--|--|", false), ("海 | 1", true), ("後", false)] {
+            desk.selection = source.range(of: word)
+            XCTAssertEqual(desk.offers(.rowDelete), goes, word)
+        }
+        desk.selection = source.range(of: "名")
+        XCTAssertTrue(desk.offers(.columnDelete))
         // The key for a task alone leaves the link on its line where it is.
         desk.selection = NSRange(location: source.range(of: "旅").location, length: 0)
         view.selectedRange = desk.selection
@@ -1139,7 +1165,9 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual((desk.source as NSString).substring(with: desk.selection), "本文")
         XCTAssertFalse(desk.dirty)
         XCTAssertFalse(desk.takesKeyboard)
-        // And then took the note away, and brought another one.
+        // And then took the note away, and brought another one. What is typed on goes into none of them.
+        let editor = InsertRecorder()
+        desk.editor = editor
         try FileManager.default.removeItem(at: root.appendingPathComponent("昼.md"))
         try "本文".write(to: root.appendingPathComponent("外.md"), atomically: true, encoding: .utf8)
         desk.folderChanged(["昼.md", "外.md"])
@@ -1148,11 +1176,82 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.tabs, ["朝.md", "夜.md"])
         XCTAssertEqual(desk.news?.text, tr("“{0}” was deleted.", "昼"))
         XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(editor.released, 1)
+        XCTAssertTrue(desk.leavesKeyboard)
         try await settle { desk.tree.contains("外.md") }
-        for name in ["朝.md", "夜.md"] { try FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
+        // The notice brings it back to its place, although only another program had written this text.
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.note.path, "昼.md")
+        XCTAssertEqual(desk.note.text, "見出し\n一行目\n本文\n")
+        XCTAssertEqual((desk.source as NSString).substring(with: desk.selection), "本文")
+        XCTAssertEqual(desk.tabs, ["朝.md", "昼.md", "夜.md"])
+        XCTAssertFalse(desk.leavesKeyboard)
+        for name in ["朝.md", "昼.md", "夜.md"] { try FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
         desk.folderChanged(nil)
         try await settle { desk.note.version.isEmpty }
         XCTAssertTrue(desk.tabs.isEmpty)
+    }
+
+    @MainActor
+    func testANoteThatAnotherProgramMovedIsFollowed() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite), files = FileManager.default
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? files.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), editor = InsertRecorder()
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        func settle(_ line: UInt = #line, _ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), line: line)
+        }
+        func place(_ name: String) -> URL { root.appendingPathComponent(name) }
+        for name in ["夜.md", "朝.md"] {
+            try await desk.core.run("save", ["path": name, "text": name + "\n本文\n", "version": ""])
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        desk.editor = editor
+        desk.selection = NSRange(location: 5, length: 2)
+        let page = desk.document
+        try files.createDirectory(at: place("旅"), withIntermediateDirectories: true)
+        try files.moveItem(at: place("朝.md"), to: place("旅/朝.md"))
+        desk.folderChanged(["朝.md", "旅/朝.md"])
+        try await settle { desk.note.path == "旅/朝.md" }
+        XCTAssertEqual(desk.news?.text, tr("“{0}” is now “{1}”.", "朝", "旅/朝"))
+        XCTAssertEqual(desk.tabs, ["夜.md", "旅/朝.md"])
+
+        // A file that is gone for a moment only changes nothing.
+        desk.news = nil
+        try files.moveItem(at: place("旅/朝.md"), to: place("外.txt"))
+        desk.folderChanged(["旅/朝.md"])
+        try await settle { desk.missed != nil }
+        try files.moveItem(at: place("外.txt"), to: place("旅/朝.md"))
+        try await settle { desk.missed == nil }
+        XCTAssertEqual(desk.note.path, "旅/朝.md")
+        XCTAssertNil(desk.news)
+
+        // What is typed meanwhile goes along.
+        try files.moveItem(at: place("旅/朝.md"), to: place("昼.md"))
+        desk.folderChanged(["旅/朝.md", "昼.md"])
+        try await settle { desk.missed != nil }
+        desk.changed()
+        desk.snapshot("朝.md\n本文\n続き\n", marked: false)
+        try await settle { desk.note.path == "昼.md" && !desk.dirty }
+        XCTAssertEqual(desk.news?.text, tr("“{0}” is now “{1}”.", "朝", "昼"))
+        XCTAssertEqual(try String(contentsOf: place("昼.md"), encoding: .utf8), "朝.md\n本文\n続き\n")
+        XCTAssertTrue(desk.core.lacks("旅/朝.md"))
+        let drafts = try await desk.core.get([Version].self, "drafts")
+        XCTAssertEqual(drafts.count, 0)
+        XCTAssertEqual(desk.document, page)
+        XCTAssertEqual(desk.selection, NSRange(location: 5, length: 2))
+        XCTAssertEqual(editor.released, 0)
+        XCTAssertEqual(desk.problem, "")
     }
 
     @MainActor
@@ -1337,6 +1436,49 @@ final class BridgeTests: XCTestCase {
         desk.go()
         try await waitForDesk(desk)
         XCTAssertEqual(desk.mode, .live)
+    }
+
+    @MainActor
+    func testTheNameOfACharacterShowsTheCharacter() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let core = Core(root: root, external: false)
+        let source = "🌙 &amp; 山 &copy;\n`&amp;` \\&amp; &#10;\n\n| &lt;b&gt; | `&amp;` |\n|--|--|\n| 海 | &#x1F30A; |\n"
+        let markdown = try core.parse(source, path: "a.md"), text = source as NSString
+        XCTAssertEqual(markdown.entities.map { text.substring(with: $0.range) + $0.text },
+                       ["&amp;&", "&copy;©", "&lt;<", "&gt;>", "&#x1F30A;🌊"])
+        let storage = NSTextStorage(string: source), all = NSRange(location: 0, length: storage.length)
+        func paint(reading: Bool, live: LiveReveal? = nil) {
+            _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: reading, live: live, width: 600)
+            XCTAssertEqual(storage.string, source)
+        }
+        func glyph(_ part: String) -> String? {
+            storage.attribute(.glyph, at: text.range(of: part).location, effectiveRange: nil) as? String
+        }
+        func points(_ part: String, _ inside: Int) -> CGFloat? {
+            (storage.attribute(.font, at: text.range(of: part).location + inside, effectiveRange: nil) as? UIFont)?.pointSize
+        }
+        for reading in [true, false] {
+            paint(reading: reading, live: reading ? nil : .nothing)
+            XCTAssertEqual(glyph("&amp; 山"), "&")
+            XCTAssertEqual(glyph("&copy;"), "©")
+            XCTAssertNil(glyph("&amp;`"))
+            XCTAssertNil(glyph("&#10;"))
+            XCTAssertGreaterThan(points("&copy;", 0) ?? 0, 9)
+            XCTAssertLessThan(points("&copy;", 1) ?? 9, 1)
+            XCTAssertEqual(ReadingLayout.words(of: text.range(of: "&lt;b&gt;"), in: storage).string, "<lt;b>gt;")
+            XCTAssertEqual(ReadingLayout.words(of: text.range(of: "&#x1F30A;"), in: storage).string, "🌊x1F30A;")
+        }
+        // The line with the caret is as it is written.
+        paint(reading: false, live: LiveReveal(NSRange(location: 0, length: 0), in: text, of: markdown))
+        XCTAssertNil(glyph("&copy;"))
+        XCTAssertEqual(glyph("&lt;"), "<")
+        XCTAssertEqual(markdown.opening(at: text.range(of: "copy;").location, in: text), text.range(of: "&copy;").location)
+
+        let link = "![[旅]]\n終", near = link as NSString, parsed = try core.parse(link, path: "a.md")
+        var trip = NoteEmbed(target: "旅", path: "旅.md", text: "一 &lt; 二", truncated: false)
+        trip.looks = try core.parse(trip.text, path: trip.path)
+        let page = try XCTUnwrap(EmbeddedReading(source: near, parsed: parsed, links: parsed.embedLinks(in: near), previews: [trip]))
+        XCTAssertEqual(page.markdown.entities.map { (page.text as NSString).substring(with: $0.range) + $0.text }, ["&lt;<"])
     }
 
     @MainActor
@@ -3285,12 +3427,24 @@ final class BridgeTests: XCTestCase {
         await desk.loadEmbeds()
         let page = try XCTUnwrap(desk.reading)
         XCTAssertTrue(page.text.contains("海の記録"))
+        let reader = UITextView(usingTextLayoutManager: true), shown = Editor.Coordinator(desk, preview: false)
+        reader.text = page.text
+        shown.view = reader
+        shown.document = desk.document
+        shown.mode = .read
         let box = try XCTUnwrap(desk.structure.box(onLineOf: (source as NSString).range(of: "二つ").location, in: source as NSString))
         XCTAssertTrue(desk.toggleTask(at: box))
         // The box is ticked at once, and the other note stays between the lines.
         let ticked = page.text.replacingOccurrences(of: "- [ ] 二つ", with: "- [x] 二つ")
         XCTAssertEqual(desk.reading?.text, ticked)
         XCTAssertNil(desk.embedRequest)
+        // The looks of the page are there before those of the new text.
+        XCTAssertFalse(desk.looksReady)
+        shown.reading = desk.reading
+        reader.textStorage.become(ticked)
+        shown.decorate()
+        let mark = (ticked as NSString).range(of: "[x]").location
+        XCTAssertEqual(reader.textStorage.attribute(.glyph, at: mark, effectiveRange: nil) as? String, "☑")
         await desk.loadEmbeds()
         XCTAssertEqual(desk.reading?.text, ticked)
         try await settle { desk.embedRequest?.indexing == false }
@@ -3364,6 +3518,63 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(restored.text, source)
     }
 
+    @MainActor
+    func testOtherNotesStayBesideTheTextWhileSomebodyWrites() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = Desk(), editor = InsertRecorder()
+        desk.core = Core(root: root, external: false)
+        for (name, text) in [("海.md", "海の記録\n"), ("旅.md", "![[海]]\n")] {
+            try await desk.core.run("save", ["path": name, "text": text, "version": ""])
+        }
+        try await desk.core.run("index")
+        desk.ready = true
+        desk.go("旅.md")
+        try await waitForDesk(desk)
+        desk.editor = editor
+        desk.mode = .live
+        desk.splitPreview = true
+        func settle(_ line: UInt = #line, _ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), line: line)
+        }
+        func write(_ text: String) {
+            desk.changed()
+            desk.snapshot(text, marked: false)
+        }
+        try await settle { desk.embedRequest?.indexing == false }
+        await desk.loadEmbeds()
+        let page = try XCTUnwrap(desk.reading)
+        XCTAssertTrue(page.text.contains("海の記録"))
+        // The old page stays until the next one is ready.
+        desk.changed()
+        XCTAssertNil(desk.embedRequest)
+        await desk.loadEmbeds()
+        XCTAssertEqual(desk.reading?.id, page.id)
+        desk.snapshot("![[海]]\n続き\n", marked: false)
+        try await settle { desk.embedRequest?.indexing == false }
+        XCTAssertEqual(desk.reading?.id, page.id)
+        XCTAssertFalse(desk.pageIsCurrent)
+        await desk.loadEmbeds()
+        XCTAssertTrue(desk.pageIsCurrent)
+        XCTAssertEqual(desk.reading?.text.contains("海の記録\n続き"), true)
+        desk.mode = .read
+        XCTAssertNotNil(desk.reading)
+        desk.mode = .live
+        // Alone on the screen, an old page would be taken for the note.
+        write("![[海]]\n続き\nまた\n")
+        XCTAssertNotNil(desk.reading)
+        desk.mode = .read
+        XCTAssertNil(desk.reading)
+        desk.mode = .live
+        try await settle { desk.embedRequest?.indexing == false }
+        await desk.loadEmbeds()
+        XCTAssertNotNil(desk.reading)
+        write("続き\n")
+        try await settle { desk.reading == nil }
+    }
+
     func testLinkCandidatesCoverNotesAliasesAndHeadings() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -3431,6 +3642,12 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(completed("[[う¦ [[山]]"), "[[旅/海]] [[山]]")
         XCTAssertEqual(completed("[[う¦\n山]]"), "[[旅/海]]\n山]]")
         XCTAssertNil(completed("本文¦"))
+        // In a row of a table, the bar of a link has a backslash.
+        XCTAssertEqual(completed("| [[う¦ | 1 |", "[[旅/海\\|別の名]]"), "| [[旅/海\\|別の名]] | 1 |")
+        XCTAssertEqual(completed("  | [[う¦み\\|あの海]] |", "[[旅/海\\|別の名]]"), "  | [[旅/海\\|あの海]] |")
+        XCTAssertEqual(completed("| [[うみ¦#朝\\|あの海]] |"), "| [[旅/海#朝\\|あの海]] |")
+        XCTAssertEqual(Markdown.rowSafe("海|波\\|岸"), "海\\|波\\|岸")
+        XCTAssertFalse(Markdown.isRow(4, in: "| 海\n本文"))
         XCTAssertEqual(Markdown.attachmentType("資料/報告.pdf#page=2"), "pdf")
         XCTAssertEqual(Markdown.attachmentType("撮影.HEIC|200"), "heic")
         XCTAssertEqual(Markdown.attachmentType("./添付/動き.gif"), "gif")
@@ -3528,6 +3745,13 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(editor.edits.count, 1)
         XCTAssertTrue(editor.edits.first?.replacement.hasPrefix("![[" + folder) == true)
         XCTAssertEqual(desk.problem, tr("Copy a note into the folder of the vault to open it here."))
+        // The core says why a file of another kind stays outside.
+        let other = outside.appendingPathComponent("海.xyz")
+        try Data("波".utf8).write(to: other)
+        desk.attach([.file(other)])
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertTrue(["This file type can’t be attached.", "この種類のファイルは添付できません。"].contains(desk.problem), desk.problem)
+        XCTAssertEqual(editor.snippets.count, 2)
     }
 
     func testWordsAndCharactersAreCountedAsPeopleSeeThem() throws {
@@ -3885,6 +4109,8 @@ private final class InsertRecorder: EditorLink {
     func redo() {}
     private(set) var focused = 0
     func focus() { focused += 1 }
+    private(set) var released = 0
+    func letGo() { released += 1 }
     func find(replace: Bool) {}
     func findMatch(_ step: Int) {}
     func line(at offset: Int) -> CGRect? { CGRect(x: offset * 10, y: 0, width: 1, height: 20) }

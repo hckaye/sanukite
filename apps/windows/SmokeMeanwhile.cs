@@ -93,10 +93,43 @@ public sealed partial class Workspace
         await Open(note.Path);
         found.SetResult([new("待った.pdf", outside)]);
         await attaching;
-        check(landings.Count == 1 && !Source().Contains("待った"), "The link waits for its note");
+        check(!Copying && !Source().Contains("待った") && (await vault.Read("待つ.md")).Text.StartsWith($"頭![[{session.AttachmentFolder}/待った.pdf]]前"), "A note that was left gets its link in the file");
         await Open("待つ.md");
-        await Until(() => Task.FromResult(landings.Count == 0 && Source().StartsWith("頭![[")), "It is written when the note comes back");
+        check(Source().StartsWith("頭![[") && !dirty, "It is there when the note comes back");
+        string provisional = Blank().Path;
+        LoadNote(new(provisional, "", ""));
+        found = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        attaching = AttachAll(() => found.Task);
+        await Open("待つ.md");
+        found.SetResult([new("待った.pdf", outside)]);
+        await attaching;
+        check(!Copying, "The link is written");
+        await Until(async () =>
+        {
+            await vault.Run("index");
+            return (await vault.Call<string[]>("backlinks", new() { ["path"] = $"{session.AttachmentFolder}/待った.pdf" })).Length == 2;
+        }, "A new note that was left without words begins with its file");
+
+        // A new note gets its name while someone fills in a property.
+        LoadNote(Blank());
+        Insert("名前の来る紙");
+        await Task.Yield();
+        provisional = current!.Path;
+        var adding = EditProperties();
+        var form = await Opened("プロパティを追加");
         await Save();
+        check(current!.Path == "名前の来る紙.md" && current.Path != provisional, "The note gets its name behind the dialog");
+        TextBox Field(string name) => Inside(form).OfType<TextBox>().Single(box => box.Header as string == Tr(name));
+        Field("Property name").Text = "季節";
+        Field("Value").Text = "冬";
+        var keep = Inside(form).OfType<Button>().Single(button => button.Content as string == "保存");
+        await Until(() => Task.FromResult(keep.IsEnabled), "A property with a name");
+        ((IInvokeProvider)new ButtonAutomationPeer(keep)).Invoke();
+        await adding;
+        check(Snapshot() == "---\n季節: \"冬\"\n---\n名前の来る紙", "The property reaches the note under its new name");
+        await Task.Yield();
+        await Save();
+        await Open("待つ.md");
 
         // The names belong to the letters that stand before the caret when the key comes.
         doc.Selection.SetRange(0, 0);
@@ -109,7 +142,74 @@ public sealed partial class Workspace
         check(Source().StartsWith("[[合わせる]]"), "Enter takes the name for the letters that stand there");
         while (doc.CanUndo()) doc.Undo();
         await Task.Yield();
+        doc.Selection.SetRange(0, 0);
+        Insert("[[合");
+        await Task.Yield();
+        string rest = Source()[3..];
+        var naming = CompleteNewest(VirtualKey.Enter);
+        var again = CompleteNewest(VirtualKey.Enter);
+        Insert("と書く");
+        await Task.Yield();
+        await naming;
+        await again;
+        check(Source() == "[[合わせる]]\nと書く" + rest && doc.Selection.StartPosition == 12, "What is written before the names come stays behind the name, and no key is lost");
+        check(Finish("[[合", "[[合う", 2, 3, 4, "合わせる") == (2, 4, "合わせる]]う", 8, 9) && Finish("[[合|別]] 後", "[[合う|別]] 後", 2, 3, 4, "合わせる") == (2, 8, "合わせる|別]]う", 10, 11) &&
+            Finish("[[合", "[[", 2, 3, 2, "合わせる") == null, "A late name takes its own letters and no others");
+        while (doc.CanUndo()) doc.Undo();
+        await Task.Yield();
         await Save();
+    }
+
+    // Another program takes the open note away for a moment, gives it another name or deletes it.
+    private async Task CheckVanished(Action<bool, string> check)
+    {
+        const string first = "流れる紙.md", second = "岸/着いた紙.md";
+        string At(string path) => Path.Combine(vault.Root, path);
+        check(NextPause(0, 100) == 5000 && NextPause(5000, 100) == 10_000 && NextPause(40_000, 100) == 60_000 && NextPause(60_000, 100_000) == 0,
+            "A folder that reports no changes is asked again later each time");
+        SelectMode("live");
+        await Open((await vault.Save(new("隣の紙.md", "隣", ""))).Path);
+        await Open((await vault.Save(new(first, "一枚の紙が流れる\n終わり", ""))).Path);
+        var doc = Editor.TextDocument;
+        int tab = session.Tabs.IndexOf(first);
+        doc.Selection.SetRange(3, 5);
+        if (Notice != null) Notice.IsOpen = false;
+        byte[] bytes = await File.ReadAllBytesAsync(At(first));
+        File.Delete(At(first));
+        var looking = CheckExternal();
+        await Task.Delay(300);
+        await File.WriteAllBytesAsync(At(first), bytes);
+        await looking;
+        check(current?.Path == first && session.Tabs.IndexOf(first) == tab && Notice is not { IsOpen: true }, "A note that was away for a moment stays open");
+
+        Directory.CreateDirectory(At("岸"));
+        File.Move(At(first), At(second));
+        await CheckExternal();
+        check(current?.Path == second && session.Active == second && session.Tabs.IndexOf(second) == tab && !session.Tabs.Contains(first) &&
+            doc.Selection.StartPosition == 3 && doc.Selection.EndPosition == 5 && Notice is { IsOpen: true, Message: "「流れる紙」は「着いた紙」になりました。" },
+            "A note that another program moved is followed, and the selection stays");
+        File.Move(At(second), At(first));
+        doc.Selection.SetRange(Source().Length, Source().Length);
+        Insert("、そして続く");
+        await Task.Yield();
+        await SaveOrTell(finished: false);
+        check(dirty && blockedReason != null, "What is written here waits for its note");
+        await CheckExternal();
+        string text = Source();
+        check(!dirty && current?.Path == first && text.EndsWith("続く") && (await vault.Read(first)).Text == text &&
+            !(await vault.Call<Revision[]>("drafts")).Any(draft => draft.Path is first or second), "It is saved where the note is now, and no draft stays");
+
+        doc.Selection.SetRange(4, 4);
+        FocusEditor();
+        File.Delete(At(first));
+        await CheckExternal();
+        check(current?.Path != first && !session.Tabs.Contains(first) && !HasFocus(Editor) && Notice is { IsOpen: true, Message: "「流れる紙」は削除されました。" },
+            "The note beside a deleted one opens without the keyboard");
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice!.ActionButton)).Invoke();
+        await Until(() => Task.FromResult(!navigating && current?.Path == first), "Undo brings a deleted note back");
+        check(Source() == text && doc.Selection.StartPosition == 4 && session.Tabs.IndexOf(first) == tab && (await vault.Read(first)).Text == text,
+            "It opens at its place again");
+        Notice.IsOpen = false;
     }
 
     // Rows and columns of a table, lines that change places, and the keys for them.
@@ -137,8 +237,23 @@ public sealed partial class Workspace
         check(OneMore("a\nb\nc", 2, 3) == (0, 5) && OneMore("a", 0, 1) == (0, 1) && OneMore("a\n", 0, 1) == (0, 2), "The line above and the one below come along");
         doc.Selection.SetRange(0, 0);
         check(!InTable() && !Format("rowBelow") && !Format("lineUp") && Snapshot() == text, "Outside of a table and at the edge of the note nothing happens");
+        doc.Selection.SetRange(At("1 |"), At("1 |") + 1);
+        check(ContinueList() && Snapshot() == text.Replace("| 1 | 2 |", "| 1 | 2 |\n|  |  |"), "Enter on a selected cell goes to the next row and keeps its words");
+        doc.Undo();
+        doc.Selection.SetRange(At("前"), At("1 |") + 1);
+        check(!ContinueList() && Snapshot() == text, "Enter keeps its meaning for a selection of several lines");
+        bool Can(string title) => TableMenu(() => { }).Items.OfType<MenuFlyoutItem>().Single(item => item.Text == title).IsEnabled;
+        doc.Selection.SetRange(At("a |"), At("a |"));
+        check(!Can("行を削除") && Can("列を削除") && Can("下に行を挿入"), "The heading row cannot be deleted from the menu");
+        ChangeTable("rowDelete");
+        check(Notice is { IsOpen: true, Message: "見出しの行は削除できません。" } && Snapshot() == text, "The command says why");
+        Notice!.IsOpen = false;
         doc.Selection.SetRange(At("1 |"), At("1 |"));
-        check(InTable(), "The caret is in a table");
+        check(InTable() && Can("行を削除"), "The caret is in a table");
+        string[] usual = ["ノートを削除…", "太字"], rows = ["行を削除", "列を削除"];
+        check(CommandsFor(usual, rows, "削除", false).SequenceEqual(["ノートを削除…", "行を削除", "列を削除"]) && CommandsFor(usual, rows, "", false).SequenceEqual(usual) &&
+            CommandsFor(usual, rows, "", true).Length == 4, "The commands for a table stand behind the others");
+        check(InRow(text, At("1 |")) && InRow("  | a", 4) && !InRow(text, At("一")) && !InRow("|\na", 2), "A row of a table begins with a bar");
         var menu = (TextCommandBarFlyout)Editor.ContextFlyout;
         menu.ShowAt(Editor);
         await Until(() => Task.FromResult(menu.SecondaryCommands.OfType<AppBarButton>().Any(item => item is { Label: "表", Flyout: MenuFlyout { Items.Count: 11 } })),
@@ -160,7 +275,10 @@ public sealed partial class Workspace
     {
         string data = "data:image/png;base64," + new string('A', 90_000), many = string.Concat(Enumerable.Repeat("長い行", 20_000));
         check(LongLines.Brief($"a ![]({data}) b") == "a ![](data:image/png…) b" && LongLines.Brief("data:text/plain,a") == "data:text/plain,a" &&
-            LongLines.Brief(data + "\n" + data) == "data:image/png…\ndata:image/png…", "Data in an address is cut behind its kind");
+            LongLines.Brief($"<{data}>\n[a]: {data}\n<img src=\"{data}\">") == "<data:image/png…>\n[a]: data:image/png…\n<img src=\"data:image/png…\">", "Data in an address is cut behind its kind");
+        string prose = "data:" + many[..600], listed = "data:a/b," + new string('あ', 600);
+        check(LongLines.Brief(prose) == prose && LongLines.Brief($"[a]({prose})") == $"[a]({prose})" && LongLines.Brief(listed) == listed && LongLines.Brief($"（{data}）") == $"（{data}）",
+            "Words after \"data:\" that are no address stay");
         string text = $"**前**\n\n**{many}**\n\n![図]({data})\n\n![]({data})\n\n**後**";
         string mode = prefs.Mode;
         SelectMode("live");

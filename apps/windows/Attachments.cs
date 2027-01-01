@@ -79,15 +79,22 @@ public sealed partial class Workspace
 
     // Where the links to files will stand that are still being copied: the caret or the selection of
     // the moment when they came. It goes along with what is written meanwhile.
-    private sealed class Landing(Vault owner, string note, string text, int start, int end)
+    private sealed class Landing(Vault owner, string note, bool unnamed, string folder, string text, int start, int end)
     {
         private string text = text;
         private readonly string taken = text[start..end];
         public readonly Vault Owner = owner;
         public string Note = note;
+        // A new note that has no file yet.
+        public bool Unnamed = unnamed;
+        // Where the files go.
+        public string Folder = folder;
         public int Start = start, End = end;
         // What will stand there, once the files are copied.
         public string? Links;
+        // They could not be written. They wait until their note is opened.
+        public bool Stuck;
+        public string Filled => string.Concat(text.AsSpan(0, Start), Links, text.AsSpan(End));
 
         public void Follow(string now)
         {
@@ -101,20 +108,26 @@ public sealed partial class Workspace
         }
     }
     private readonly List<Landing> landings = [];
-    private bool Lands(Landing place) => place.Owner == vault && Settled(place.Note) == current?.Path;
+    // How many are being written into the files of notes.
+    private int writingLinks;
+    private bool Copying => writingLinks > 0 || landings.Any(place => !place.Stuck);
+    // A vault that was left and opened again is the same.
+    private bool OfVault(Landing place) => place.Owner.Root == vault.Root;
+    private bool Lands(Landing place) => OfVault(place) && place.Note == current?.Path;
     private void FollowLandings()
     {
         string? now = null;
         foreach (var place in landings) if (Lands(place)) place.Follow(now ??= Source());
     }
-    // Writes the links of the files that are copied. Those for a note that was left wait for it.
+    // Writes the links of the files that are copied, into the open note or into the file of one that was left.
     private async Task LandLinks()
     {
-        while (!closed && (composing || navigating || dialogOpen || Editor.IsReadOnly)) await Task.Delay(50);
-        if (closed || !ready) return;
-        foreach (var place in landings.Where(place => place.Links != null && Lands(place)).ToArray())
+        while (!closed && landings.FirstOrDefault(place => place.Links != null && (!place.Stuck || Lands(place))) is { } place)
         {
+            bool open = Lands(place);
+            if (!ready || navigating || open && (composing || dialogOpen || Editor.IsReadOnly)) { await Task.Delay(50); continue; }
             landings.Remove(place);
+            if (!open) { await WriteLinks(place); continue; }
             if (prefs.Mode == "read" && !sheetVisible) ToggleReading();
             place.Follow(Snapshot());
             var (doc, links, tick) = (Editor.TextDocument, place.Links!, serial);
@@ -127,6 +140,33 @@ public sealed partial class Workspace
             if (from <= place.End && to >= place.Start) Keep(false, new(0, Aim.Caret));
         }
     }
+    private async Task WriteLinks(Landing place)
+    {
+        ++writingLinks;
+        try
+        {
+            // A new note that was left without words begins with its files.
+            if (place.Unnamed) await place.Owner.SaveNew(new(place.Note, place.Filled, ""));
+            else
+            {
+                var note = await place.Owner.Read(place.Note);
+                place.Follow(note.Text);
+                await SaveOrJoin(place.Owner, note, note with { Text = place.Filled });
+            }
+            if (closed || !OfVault(place)) return;
+            // It can have been opened meanwhile.
+            ScheduleCheck();
+            ScheduleSync();
+            Guard(Refresh);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            place.Stuck = true;
+            landings.Add(place);
+            Message($"{NoteTitle(place.Note)}: {error.Message}", InfoBarSeverity.Error);
+        }
+        finally { --writingLinks; }
+    }
 
     private Task AttachAll(List<Incoming> sources) => AttachAll(() => Task.FromResult(sources));
     // Copies each into the folder for attachments and shows it where the caret was.
@@ -135,7 +175,7 @@ public sealed partial class Workspace
         if (!CanEdit) return;
         var (text, chosen) = (Snapshot(), Editor.TextDocument.Selection);
         int start = Math.Min(chosen.StartPosition, text.Length);
-        var place = new Landing(vault, current!.Path, text, start, Math.Clamp(chosen.EndPosition, start, text.Length));
+        var place = new Landing(vault, current!.Path, current.Version.Length == 0, session.AttachmentFolder, text, start, Math.Clamp(chosen.EndPosition, start, text.Length));
         landings.Add(place);
         try { await CopyAll(await find(), place); }
         finally { if (place.Links == null) landings.Remove(place); }
@@ -150,18 +190,18 @@ public sealed partial class Workspace
         string? problem = null;
         foreach (var source in sources)
         {
-            State.Text = Tr("Attaching {0}…", source.Name);
-            try { links.Add(await AttachOne(owner, source, types)); }
+            if (OfVault(place)) State.Text = Tr("Attaching {0}…", source.Name);
+            try { links.Add(await AttachOne(owner, source, types, place)); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { problem = $"{source.Name}: {error.Message}"; }
         }
-        if (closed || owner != vault) return;
-        State.Text = blockedReason != null ? Tr("Cannot save") : dirty ? Tr("Editing") : syncLabel;
+        if (closed) return;
+        if (OfVault(place)) State.Text = blockedReason != null ? Tr("Cannot save") : dirty ? Tr("Editing") : syncLabel;
         if (links.Count > 0) place.Links = string.Join("\n", links);
         if (problem != null) Message(problem, InfoBarSeverity.Error);
-        if (links.Count > 0) Guard(Refresh);
+        if (links.Count > 0 && OfVault(place)) Guard(Refresh);
     }
 
-    private async Task<string> AttachOne(Vault owner, Incoming source, string[] types)
+    private async Task<string> AttachOne(Vault owner, Incoming source, string[] types, Landing landing)
     {
         if (source.Place is { } place)
         {
@@ -182,7 +222,7 @@ public sealed partial class Workspace
         });
         // Another file of the same name gets a number, and the same file is used again.
         var saved = await owner.Call<Attached>("attach", new()
-            { ["path"] = JoinPath(session.AttachmentFolder, source.Name), ["base64"] = body, ["number"] = true });
+            { ["path"] = JoinPath(landing.Folder, source.Name), ["base64"] = body, ["number"] = true });
         return $"![[{saved.Path}]]";
     }
 

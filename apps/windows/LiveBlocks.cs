@@ -50,8 +50,9 @@ public sealed partial class Workspace
             foreach (var (item, from, length) in Parts)
             {
                 if (offset > item.ContentEnd.Offset) continue;
-                // A formula, a raised number and marks alone are one piece, so the caret goes behind them.
-                return Start + from + (item is Run { Text.Length: > 0 } ? Math.Clamp(offset - item.ContentStart.Offset, 0, length) : length);
+                // A formula, a raised number, a character with a name and marks alone are one piece, so the caret goes behind them.
+                return Start + from + (item is Run { Text.Length: > 0 } run && (run.Text.Length == length || offset <= item.ContentStart.Offset)
+                    ? Math.Clamp(offset - item.ContentStart.Offset, 0, length) : length);
             }
             return End;
         }

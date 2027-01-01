@@ -1509,7 +1509,7 @@ impl Ui {
                         // A cell that Tab chose is no text to replace with a line break.
                         ui.complete(None) || (continues || ui.in_table()) && ui.format("enter")
                     }
-                    gdk::Key::Escape => ui.hide_suggestions(),
+                    gdk::Key::Escape => ui.decline_suggestions(),
                     _ => false,
                 };
                 if handled {

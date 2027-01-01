@@ -1972,6 +1972,13 @@ impl Ui {
         self.spawn(|ui| async move { ui.check_links().await });
         self.suggest(generation).await
     }
+    /// Escape closes the list for as long as the same link or tag is typed.
+    pub fn decline_suggestions(&self) -> bool {
+        let begins = |choices: &Completion| choices.caret - choices.typed;
+        let begins = self.completion.borrow().as_ref().map(begins);
+        self.declined.set(begins);
+        self.hide_suggestions()
+    }
     pub fn hide_suggestions(&self) -> bool {
         self.candidates.popdown();
         clear(&self.suggestions);
@@ -1990,32 +1997,64 @@ impl Ui {
         line.set_line_offset(0);
         while matches!(line.char(), ' ' | '>') && line.forward_char() {}
         let table = line.char() == '|' || self.in_table();
-        let Some((_, value)) = prefix.rsplit_once("[[") else {
+        let words = prefix.rsplit('\n').next().unwrap_or_default();
+        let link = (words.rsplit_once("[["))
+            .filter(|(_, value)| !value.contains([']', '[', '|']))
+            .map(|(_, value)| value);
+        let next = self.text().iter_at_offset(caret).char();
+        let tag = words
+            .rsplit_once('#')
+            .map(|(_, value)| value)
+            .filter(|tag| {
+                let inside = next.is_alphanumeric() || matches!(next, '_' | '-' | '/');
+                link.is_none() && !inside && !tag.is_empty() && !tag.contains(char::is_whitespace)
+            });
+        let Some(value) = link.or(tag) else {
+            self.declined.take();
             self.hide_suggestions();
             return Ok(());
         };
-        if self.mode.get() == Mode::Read
+        let begins = caret - value.chars().count() as i32;
+        let declined = self.declined.get() == Some(begins);
+        if !declined {
+            self.declined.take();
+        }
+        if declined
+            || self.mode.get() == Mode::Read
             || self.text().has_selection()
             || self.in_code()
-            || begins_code(prefix.rsplit('\n').next().unwrap_or_default())
-            || value.contains([']', '[', '\n', '|'])
+            || begins_code(words)
         {
             self.hide_suggestions();
             return Ok(());
         }
-        let source = self.snapshot();
-        let mut request =
-            json!({"query":value,"path":self.page.borrow().path,"limit":8,"table":table});
-        // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
-        if source.len() <= 600_000 {
-            request["text"] = json!(source.as_str());
-        }
-        let found = self.call("linkCandidates", request).await?;
+        let path = self.page.borrow().path.clone();
+        let found = if link.is_some() {
+            let source = self.snapshot();
+            let mut request = json!({"query":value,"path":path,"limit":8,"table":table});
+            // Headings of the edited note come from unsaved text. A very long note uses its saved
+            // copy.
+            if source.len() <= 600_000 {
+                request["text"] = json!(source.as_str());
+            }
+            self.call("linkCandidates", request).await?
+        } else {
+            let request = json!({"line":words,"path":path,"limit":8});
+            let found = self.call("tagCandidates", request).await?;
+            let tags = found["tags"].as_array().into_iter().flatten();
+            let row = |found: &Value| {
+                let tag = found["tag"].as_str()?;
+                let count = found["count"].as_i64()?.to_string();
+                Some(json!({"insert":tag,"label":format!("#{tag}"),"detail":count}))
+            };
+            tags.filter_map(row).collect()
+        };
         if self.generation.get() != generation
             || self.text().cursor_position() != caret
             || self.composing.get()
             || self.text().has_selection()
             || self.mode.get() == Mode::Read
+            || self.declined.get() == Some(begins)
         {
             // Another key asks again.
             return Ok(());
@@ -2025,13 +2064,14 @@ impl Ui {
         let mut choices = Completion {
             generation,
             caret,
-            typed: value.chars().count() as i32,
+            typed: caret - begins,
+            link: link.is_some(),
             entries: Vec::new(),
             selected: 0,
         };
         let mut found: Vec<Value> = serde_json::from_value(found)?;
         let typed = value.trim();
-        if found.is_empty() && !typed.is_empty() && !typed.contains('#') {
+        if link.is_some() && found.is_empty() && !typed.is_empty() && !typed.contains('#') {
             // A link can come before its note. A click on it makes the note.
             let label = tr!("Link to a new note: {0}", typed);
             found.push(json!({"insert":typed, "label":label}));
@@ -2042,8 +2082,9 @@ impl Ui {
                 continue;
             };
             let index = choices.entries.len();
-            let b = button("", insert);
-            speak_as(&b, insert);
+            let spoken = if link.is_some() { insert } else { label };
+            let b = button("", spoken);
+            speak_as(&b, spoken);
             b.set_focusable(false);
             let row = gtk::Box::new(Horizontal, 14);
             let name = caption(label);
@@ -2137,7 +2178,7 @@ impl Ui {
         }
         let insert = &choice.entries[index.unwrap_or(choice.selected)].1;
         let mut end = self.text().iter_at_offset(choice.caret);
-        let suffix = if matches!(end.char(), '|' | '#') {
+        let suffix = if !choice.link || matches!(end.char(), '|' | '#') {
             ""
         } else {
             for _ in 0..2 {
@@ -2160,6 +2201,8 @@ pub(crate) struct Completion {
     generation: u64,
     caret: i32,
     typed: i32,
+    /// Names after brackets, which close behind the name. The others are tags.
+    link: bool,
     entries: Vec<(gtk::Button, String)>,
     selected: usize,
 }

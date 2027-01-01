@@ -343,6 +343,10 @@ public sealed partial class Workspace
             var limitWidth = Named<ToggleSwitch>("Limit line width");
             check(limitWidth.IsOn == !english && (english ? double.IsPositiveInfinity(Editor.MaxWidth) : Editor.MaxWidth == 880),
                 "Editor starts at full width and honors the optional line length limit");
+            var names = Named<ListView>("Settings sections");
+            bool Whole(object item) => item is ListViewItem { Content: StackPanel { Children: [_, TextBlock { ActualWidth: > 0 } name] } } &&
+                name.TransformToVisual(names).TransformPoint(new(name.ActualWidth, 0)).X <= names.ActualWidth - 4;
+            check(names.Items.All(Whole), "The names of the sections of the settings are not cut");
             check(Named<ListView>("Settings sections").Items.Cast<ListViewItem>().Select(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName)
                 .SequenceEqual(new[] { "Appearance", "Editor", "Files and links", "Daily notes and templates", "Sync", "AI", "Keyboard shortcuts", "Help" }
                     .Select(key => Tr(key))), "The settings have the groups of the other clients");
@@ -1112,12 +1116,12 @@ public sealed partial class Workspace
         await Open(small.Path);
         doc.Selection.SetRange(8, 8);
         await Until(async () => { await Render(); return parsedAt == serial && InlineStyles.Children.OfType<Grid>().Any(box => box.Tag is DrawnLine); }, "Live preview of a short note");
-        check(ActiveStyles is { Children.Count: > 0 } && !doc.CanUndo() && Source() == styled, "The line with the caret keeps its bold words and its source");
+        check(activeViews.Count > 0 && !doc.CanUndo() && Source() == styled, "The line with the caret keeps its bold words and its source");
         Insert("字");
         syntax.Stop();
         FollowEdit();
         syntax.Stop();
-        check(ActiveStyles.Children.Count > 0 && InlineStyles.Children.OfType<Grid>().Select(box => box.Tag).OfType<DrawnLine>().Single().Start ==
+        check(activeViews.Count > 0 && InlineStyles.Children.OfType<Grid>().Select(box => box.Tag).OfType<DrawnLine>().Single().Start ==
             Source().IndexOf("- [ ]", StringComparison.Ordinal), "The lines keep their look while someone writes");
         doc.Selection.SetRange(Source().Length, Source().Length);
         await Until(async () => { await Render(); return parsedAt == serial; }, "The parse of the changed line");
@@ -1203,10 +1207,11 @@ public sealed partial class Workspace
         SelectMode("read");
         await Open(note.Path);
         await Until(async () => { await Render(); return previewDone.Serial == serial && previewTables.Count == 1; }, "Reading view of the table");
-        var cells = previewTables[0].Grid.Children.OfType<Border>().Select(b => (TextBlock)b.Child).ToArray();
+        var cells = previewTables[0].Grid.Children.OfType<Border>().Select(b => (TextBlock)(b.Child is Grid pair ? pair.Children[^1] : b.Child)).ToArray();
         check(cells[2].Inlines is [Microsoft.UI.Xaml.Documents.Run { Text: "北", FontWeight.Weight: 700 }] &&
             cells[3].Inlines[0] is Microsoft.UI.Xaml.Documents.Hyperlink && cells[3].Inlines[1] is Microsoft.UI.Xaml.Documents.Run { Text: "と " } &&
             cells[3].Inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Count() == 1, "In a cell only the linked words are a link, and bold words stay bold");
+        check(cells[3].Parent is Grid { Children: [Canvas { Children: [Border { ActualWidth: > 4 } code] }, _] } && code.Background == Themed(CodePen), "Code in a cell has its ground");
         while (prefs.FontSize < size) ResizeText(1);
         Notice.IsOpen = false;
         SelectMode(mode);

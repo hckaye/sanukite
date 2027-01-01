@@ -27,6 +27,8 @@ public sealed partial class Workspace
         }
         try
         {
+            Check(Preferences.Home.StartsWith(Path.Combine(Path.GetTempPath(), "sanukite-settings-"), StringComparison.Ordinal) && WebData.StartsWith(Preferences.Home, StringComparison.Ordinal),
+                "The test has settings of its own");
             // The window is hidden during the test. Its size follows the same limits as on the screen.
             Check(AppWindow.Size.Width == opened.Width && AppWindow.Size.Height == opened.Height,
                 "The window opens with the size made for the screen");
@@ -296,7 +298,7 @@ public sealed partial class Workspace
             Check(!document.CanUndo() && !document.CanRedo() && !dirty, "Pristine native document");
             SelectMode("live");
             await Render();
-            Check(InlineStyles.Children.Count == 0 && !document.CanUndo() && !dirty && serial == beforeStyle,
+            Check(!InlineStyles.Children.OfType<Microsoft.UI.Xaml.Controls.Grid>().Any() && !document.CanUndo() && !dirty && serial == beforeStyle,
                 "Live cursor reveals source without history or dirty state");
             const string flowing = "# 次回\n潮位は[[観察日誌|日誌]]と**足元**を確認\n- [x] 済み";
             var flow = await vault.Parse(flowing, "");
@@ -396,8 +398,8 @@ public sealed partial class Workspace
             previewState = default;
             await DrawPreview(inside, await vault.Parse(inside, current!.Path));
             string Code(PreviewArea area) => string.Concat(area.First.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => r.Text)).Trim();
-            Check(previewAreas.Select(area => (area.Kind, Code(area).Replace(" ", ""), area.First == area.Last)).SequenceEqual([("block", "b\nc", true), ("block", "d", true), ("block", "e\nf", true)]),
-                "Code in a list, in a quote and behind spaces has one ground for all of its lines");
+            Check(previewAreas.Select(area => (area.Kind, Code(area).Replace(" ", ""), area.First == area.Last)).SequenceEqual([("block", "b\nc", true), ("quote", "d", true), ("block", "d", true), ("block", "e\nf", true)]),
+                "Code in a list, in a quote and behind spaces has one ground for all of its lines, and the quote its bar");
             const string fenced = "```\na\n\nb\n```\n";
             var fence = new Span("block", 0, fenced.Length - 1);
             Check(Enumerable.Range(0, fenced.Length).Where(at => fenced[at] == '\n' && Fences(fenced, fence, at)).SequenceEqual([3, 8]), "The lines of its fences are left out");

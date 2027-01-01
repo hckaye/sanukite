@@ -7,12 +7,14 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
+using Windows.UI.ViewManagement;
 
 namespace Sanukite.Desktop;
 
 // The line with the caret in live preview. It shows its marks and keeps its look otherwise. The
-// text control draws one plain text and its caret, so bold letters and lines stand below that text,
-// and what has another colour covers its source as long as the caret does not touch it.
+// text control draws one plain text, so the letters that look different cover theirs, each piece in
+// the width that its source has. The caret shows between two of them. What is selected and what an
+// input method writes stays as the text control draws it.
 public sealed partial class Workspace
 {
     // The lines with the caret or the selection, and their styles as they stand in the text now.
@@ -22,6 +24,8 @@ public sealed partial class Workspace
     private Link[] liveLinks = [];
     private Formula[] liveMath = [];
     private int liveLength;
+    // What an input method writes now.
+    private (int Start, int End)? composed;
     private readonly List<(FrameworkElement View, double Top)> activeViews = [];
 
     private int StoryLength => Editor.TextDocument.GetRange(0, TextConstants.MaxUnitCount).EndPosition;
@@ -97,23 +101,23 @@ public sealed partial class Workspace
                 cuts.Add(Math.Clamp(span.End, start, end));
             }
             var ground = Grounds(spans)[^1].Ground;
-            // The pen goes over the equals signs too, which can be seen here.
-            foreach (var mark in styles.Where(s => s.Kind == "mark"))
-                foreach (var row in Rows(Math.Max(mark.Start, start), Math.Min(mark.End, end)))
-                    if (row.Place.Width > 0 && --room > 0) PutActive(ActiveStyles, MarkGround(row.Place), row.Place, page);
-            var pen = Marked(ground);
-            Brush Behind(int first, int last) => styles.Any(s => s.Kind == "mark" && s.Start <= first && s.End >= last) ? pen : ground;
+            // The ground goes over the signs around the words too, which can be seen here.
+            string? PenOf(Span span) => span.Kind == "mark" ? MarkPen : span.Kind == "code" && !code ? CodePen : null;
+            foreach (var mark in styles)
+                if (PenOf(mark) is { } pen)
+                    foreach (var row in Rows(Math.Max(mark.Start, start), Math.Min(mark.End, end)))
+                        if (row.Place.Width > 0 && --room > 0) PutActive(ActiveStyles, MarkGround(Under(row.Place, pen), pen), Under(row.Place, pen), page);
+            string[] Pens(int first, int last) => [.. styles.Where(s => s.Start <= first && s.End >= last).Select(PenOf).OfType<string>().Distinct()];
             int at = start;
             foreach (int next in cuts.Skip(1))
             {
                 var open = styles.Where(s => Begin(s) <= at && s.End >= next).ToList();
-                if (open.Count > 0 && --room > 0) DrawPiece(at, next, [.. open, .. callouts], page, Behind(at, next),
-                    open.Any(s => Begin(s) <= to && s.End >= from && s.Kind is "link" or "tag" or "task" or "footnote" or "bullet")
-                    || at <= to && next >= from, from == to);
+                if (open.Count > 0 && --room > 0) DrawPiece(at, next, [.. open, .. callouts], page, ground, Pens(at, next),
+                    open.Any(s => s.Kind is "task" or "bullet" && Begin(s) <= to && s.End >= from) || at <= to && next >= from);
                 at = next;
             }
             foreach (var formula in math)
-                if ((formula.Start > to || formula.End < from) && --room > 0) CoverFormula(formula, page, Behind(formula.Start, formula.End));
+                if ((formula.Start > to || formula.End < from) && --room > 0) CoverFormula(formula, page, Pens(formula.Start, formula.End).Contains(MarkPen) ? Marked(ground) : ground);
         }
     }
 
@@ -140,7 +144,7 @@ public sealed partial class Workspace
         PutActive(InlineStyles, box, row.Place, page);
     }
 
-    private void DrawPiece(int start, int end, List<Span> open, LiveSheet page, Brush ground, bool touched, bool caret)
+    private void DrawPiece(int start, int end, List<Span> open, LiveSheet page, Brush ground, string[] pens, bool touched)
     {
         string text = liveText[(start - liveActive.Start)..(end - liveActive.Start)];
         void Put(Canvas area, FrameworkElement view, Rect place) => PutActive(area, view, place, page);
@@ -168,35 +172,39 @@ public sealed partial class Workspace
         var look = Look.Of(open) with { Muted = open.Any(s => s.Kind == "comment"), Small = false };
         bool link = open.Any(s => s.Kind == "link");
         if (link || open.Any(s => s.Kind == "tag")) look = look with { Accent = true };
-        if (look == default) return;
-        Run Words(string part, Look style) => LiveRun(new(start, part, style, link, false), liveLinks);
+        // So has a heading. A larger letter would have no room beside its neighbours.
+        if (look.Heading > 0) look = look with { Heading = 0, Bold = true };
         // What a search found is marked below the letters, so nothing may cover it.
-        touched = touched || Found(start, end);
-        if (!touched && (look.Accent || look.Italic || look.Code || look.Muted || look.Tone != null))
+        if (look == default || Found(start, end)) return;
+        Run Words(string part, Look style) => LiveRun(new(start, part, style, link, false), liveLinks);
+        var caret = Editor.TextDocument.Selection;
+        int place = caret.StartPosition == caret.EndPosition ? caret.StartPosition : -1;
+        var (from, to) = !composing ? (caret.StartPosition, caret.EndPosition) : composed ?? (start, end);
+        Cover(start, Math.Clamp(from, start, end));
+        Cover(Math.Clamp(to, start, end), end);
+
+        void Cover(int first, int last)
         {
-            foreach (var row in Rows(start, end))
+            foreach (var row in Rows(first, last))
             {
                 string part = text[(row.Start - start)..(row.End - start)];
-                Put(InlineStyles, Over(row.Place, Fitted(Words(part, look), row.Start, row.Place, part.Length)), row.Place);
-            }
-            return;
-        }
-        // The plain letters stand on these, so only what goes beyond them can be seen.
-        // Only the title of a callout has its colour also while the caret is in it: the same letters
-        // again above the plain ones, without a ground that would hide the caret.
-        bool title = caret && open.Any(s => s.Kind == "callout-title");
-        if (look is not ({ Bold: true } or { Strike: true } or { Underline: true } or { Heading: > 0 }) && !link) return;
-        var below = look with { Italic = false, Code = false, Muted = false, Accent = link };
-        // Bold letters can be wider. Each word begins where its source does.
-        for (int at = 0, stop; at < text.Length; at = stop + 1)
-        {
-            stop = text.IndexOf(' ', at) is int gap && gap >= 0 ? gap : text.Length;
-            if (stop == at) continue;
-            foreach (var row in Rows(start + at, start + stop))
-            {
-                string part = text[(row.Start - start)..(row.End - start)];
-                Put(ActiveStyles, Fitted(Words(part, below), row.Start, row.Place, part.Length), row.Place);
-                if (title) Put(InlineStyles, Fitted(Words(part, below with { Bold = false }), row.Start, row.Place, part.Length), row.Place);
+                FrameworkElement words = Fitted(Words(part, look), row.Start, row.Place, part.Length);
+                if (pens.Length > 0)
+                {
+                    var box = new Grid();
+                    foreach (string pen in pens)
+                    {
+                        var under = Under(row.Place, pen);
+                        box.Children.Add(new Border { Background = Themed(pen), Margin = new(0, under.Y - row.Place.Y, 0, row.Place.Bottom - under.Bottom) });
+                    }
+                    box.Children.Add(words);
+                    words = box;
+                }
+                var over = Over(row.Place, words);
+                // The caret blinks at the edge of the two pieces beside it.
+                double left = row.Start == place ? new UISettings().CaretWidth + 1 : 0, right = row.End == place ? 1 : 0;
+                if (left + right > 0) over.Clip = new() { Rect = new(left, 0, Math.Max(0, row.Place.Width - left - right), row.Place.Height) };
+                Put(InlineStyles, over, row.Place);
             }
         }
     }
@@ -249,13 +257,17 @@ public sealed partial class Workspace
         return view;
     }
 
-    // Both kinds of text put the room of a higher line to other sides of its letters. Returns how
-    // far the letters move down to stand where the source has them.
+    // Both kinds of text put the room of a line to other sides of its letters. Returns how far the
+    // letters move down to stand where the source has them.
     private double Settle(RichTextBlock view, int start, double top)
     {
-        if (prefs.LineSpacing == Preferences.DefaultLineSpacing) return 0;
         Editor.TextDocument.GetRange(start, start).GetPoint(HorizontalCharacterAlignment.Left, VerticalCharacterAlignment.Baseline, OnPage, out var letters);
-        double shift = letters.Y - top - view.BaselineOffset;
+        return Lower(view, letters.Y - top);
+    }
+    // Puts the feet of the letters in the first row this far below its top.
+    private static double Lower(RichTextBlock view, double feet)
+    {
+        double shift = feet - view.BaselineOffset;
         view.RenderTransform = new TranslateTransform { Y = shift };
         return shift;
     }

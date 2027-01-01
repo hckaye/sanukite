@@ -74,7 +74,8 @@ public sealed partial class Workspace
         await DrawPreview(text, parsed!);
         check(previewPictures[0].Item.Child is TextBlock, "One that is gone says so");
 
-        // From here on the page is not drawn again.
+        // From here on the page is not drawn again. The test watches the folder only here.
+        BeginMonitor();
         int page = previewPage;
         var same = previewPictures[1].Shows;
         await File.WriteAllBytesAsync(Folder("始.bmp"), Painted(100, 100));
@@ -108,6 +109,7 @@ public sealed partial class Workspace
         check(!PageWords().Contains("届いた中身。"), "A note inside that is not there yet");
         await File.WriteAllTextAsync(Path.Combine(vault.Root, "並ぶ紙", "後の紙.md"), "届いた中身。");
         await Until(() => Task.FromResult(PageWords().Contains("届いた中身。")), "A note inside that arrives after its note was drawn");
+        StopWatching();
         await CloseTab("待つ紙.md");
         await CloseTab("紙の列.md");
         await CloseTab("絵の列.md");

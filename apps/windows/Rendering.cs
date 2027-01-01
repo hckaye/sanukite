@@ -489,7 +489,15 @@ public sealed partial class Workspace
                 }
                 PlaceCompletions();
             };
-        Editor.TextCompositionEnded += (_, _) => { if (prefs.Mode == "live" && ready) LookSoon(); };
+        // What an input method writes has its own looks in the text control, so nothing covers it.
+        Editor.TextCompositionStarted += (_, args) => { composed = (args.StartIndex, args.StartIndex + args.Length); FollowSoon(); };
+        Editor.TextCompositionChanged += (_, args) => { composed = (args.StartIndex, args.StartIndex + args.Length); FollowSoon(); };
+        Editor.TextCompositionEnded += (_, _) =>
+        {
+            composed = null;
+            FollowSoon();
+            if (prefs.Mode == "live" && ready) LookSoon();
+        };
         Editor.TextChanging += (_, args) =>
         {
             if (!args.IsContentChanging || prefs.Mode != "live") return;
@@ -610,6 +618,7 @@ public sealed partial class Workspace
             Entities = parsed.Entities.Where(e => e.Start < last && e.End > first).ToArray()
         };
         liveClosed = [.. folds.Where(fold => IsClosed(fold, reading: false))];
+        liveQuotes = QuotesOf(text, near.Layout);
         DrawFrames(text, near, page);
         int refused = -1, drawn = 0;
         for (int start = first, end; start < last && drawn < 120; start = end + 1)
@@ -640,7 +649,7 @@ public sealed partial class Workspace
         if (pieces.Any(p => p.Math != null)) return "";
         var look = new StringBuilder(words, words.Length * 2 + 200).Append('\n').Append(pageLook);
         foreach (double place in places) look.Append('\n').Append(Math.Round(place, 1));
-        foreach (var span in spans) if (IsCallout(span) || span.Kind == "block") look.Append('\n').Append(span.Kind);
+        foreach (var span in spans) if (HasBar(span) || span.Kind == "block") look.Append('\n').Append(span.Kind);
         foreach (var piece in pieces)
         {
             look.Append('\n').Append(piece.Start - start).Append(' ').Append(piece.Look.Signs).Append(piece.Look.Tone);
@@ -658,10 +667,11 @@ public sealed partial class Workspace
         if (pieces.Count == 0 || pieces.Any(piece => LongLines.Data(text, piece.Start + piece.Skip, Math.Min(end, piece.Start + piece.Skip + piece.Text.Length)) != null)) return false;
         doc.GetRange(start, start + 1).GetRect(OnPage, out var top, out _);
         doc.GetRange(end - 1, end).GetRect(OnPage, out var bottom, out _);
-        doc.GetRange(pieces[0].Start, pieces[0].Start + 1).GetRect(OnPage, out var head, out _);
+        var spans = near.Layout.Where(s => s.Start < end && s.End > start).ToList();
+        int first = WordsStart(text, start, end, spans.Any(s => s.Kind == "block"), spans.Any(s => s.Kind == "quote"));
+        doc.GetRange(first, first + 1).GetRect(OnPage, out var head, out _);
         double tall = bottom.Bottom - top.Y;
         if (top.Height <= 0 || tall < top.Height - 1 || Math.Abs(head.Y - top.Y) > top.Height / 2) return false;
-        var spans = near.Layout.Where(s => s.Start < end && s.End > start).ToList();
         string looks = LineLook(text[start..end], start, pieces, spans, near.Links, tall, head.X, prefs.WrapLines ? 0 : bottom.Right);
         if (keptLines.TryGetValue(looks, out var alike) && alike.TryDequeue(out var kept))
         {
@@ -686,15 +696,14 @@ public sealed partial class Workspace
             TextIndent = Math.Max(0, head.X), LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
             LineHeight = tall / Math.Max(1, Math.Round(tall / top.Height))
         };
-        var marks = new List<(Inline First, Inline Last)>();
-        bool marked = false;
+        var marks = new List<(Inline First, Inline Last, string Pen)>();
+        string? pen = null;
         foreach (var piece in pieces)
         {
             var item = LiveItem(piece, near.Links, page);
             line.Parts.Add((item, piece.Start - start + piece.Skip, piece.Added ? 0 : piece.Source > 0 ? piece.Source : piece.Text.Length > 0 ? piece.Text.Length : end - start));
             rich.Inlines.Add(item);
-            if (piece.Look.Mark) AddMark(marks, item, marked);
-            marked = piece.Look.Mark;
+            AddMark(marks, item, Pen(piece.Look), ref pen);
         }
         view.Blocks.Add(rich);
         // Bold and code can be wider than their source. Close up the letters a little before
@@ -705,6 +714,16 @@ public sealed partial class Workspace
             view.Measure(new(prefs.WrapLines ? width : double.PositiveInfinity, double.PositiveInfinity));
             return view.DesiredSize.Height <= tall + 1;
         }
+        // A heading is as large as the row of its source allows, and smaller where it needs more rows.
+        int heading = pieces.Max(piece => piece.Look.Heading);
+        double scale = heading == 0 ? 1 : RowHeading(heading, rich.LineHeight / Editor.FontSize);
+        void Size()
+        {
+            foreach (var (part, piece) in line.Parts.Zip(pieces))
+                if (piece.Look.Heading > 0 && part.Item is Run run) run.FontSize = Editor.FontSize * scale;
+        }
+        if (heading > 0) Size();
+        for (; scale > 1 && !Fits(0); Size()) scale = Math.Max(1, scale - 0.1);
         if (!Fits(0) && !Fits(-15) && !Fits(-30))
         {
             if (!spans.Any(s => s.Kind == "block")) return false;
@@ -714,7 +733,8 @@ public sealed partial class Workspace
         }
         // A line that does not wrap is as wide as its text, and its source stays hidden behind it.
         double across = prefs.WrapLines ? width : Math.Max(width, Math.Max(bottom.Right, view.DesiredSize.Width));
-        line.Shift = Settle(view, start, top.Y);
+        line.Shift = heading == 0 ? Settle(view, start, top.Y)
+            : Lower(view, rich.LineHeight / 2 + Editor.FontSize * scale * 0.36);
         AutomationProperties.SetAccessibilityView(view, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         var box = new Grid { Width = across, Height = tall };
         AddGround(box, spans);
@@ -757,6 +777,19 @@ public sealed partial class Workspace
     private static bool Shown(Span span) => Parsed.Inline(span) || span.Kind is "block" or "bullet" or "footnote" or "callout-title" or "properties" or "property" ||
         span.Kind.StartsWith("code-");
 
+    // Where the words of a line begin, behind its indentation and the marks of its quotes. The signs that
+    // are hidden there leave no room.
+    private static int WordsStart(string text, int start, int end, bool block, bool quote)
+    {
+        int at = start;
+        // The spaces of code have the width of its letters.
+        while (at < end && (block ? quote && " >".Contains(text[at]) : " \t>".Contains(text[at]))) ++at;
+        if (!quote) return at;
+        // The space that the marks took stays free and sets the quote off.
+        int marks = text.AsSpan(start, at - start).LastIndexOf('>') + 1;
+        return marks > 0 ? Math.Min(at, start + marks + 1) : at;
+    }
+
     // What live preview draws for one line. Empty when the line looks the same as its source.
     // The delimiters of a table stay visible. `fits` tells whether a formula between words can be
     // drawn. The others stay as they are written.
@@ -773,15 +806,7 @@ public sealed partial class Workspace
         bool Escapes(Part part, int from) => part.End - Math.Max(from, part.Start) == 1 && text[part.End - 1] == '\\';
         Entity[] signs = table ? [] : [.. parsed.Entities.Where(e => e.Start >= start && e.End <= end)];
         if (styles.Count == 0 && math.Length == 0 && signs.Length == 0 && (table || !parsed.Hidden.Any(h => h.Start >= start && h.End <= end && Escapes(h, start)))) return pieces;
-        int at = start;
-        // The spaces of code have the width of its letters.
-        while (at < end && (block ? quote && " >".Contains(text[at]) : " \t>".Contains(text[at]))) ++at;
-        if (quote)
-        {
-            // The space that the marks took stays free and sets the quote off.
-            int marks = text.AsSpan(start, at - start).LastIndexOf('>') + 1;
-            if (marks > 0) at = Math.Min(at, start + marks + 1);
-        }
+        int at = WordsStart(text, start, end, block, quote);
         // Delimiters that touch are one part, also with the marks of a quote in front of them.
         bool Inside(int place) => styles.Any(s => s.Kind is not ("quote" or "task" or "bullet") && !IsCallout(s) && s.Start <= place && place < s.End);
         var hidden = table ? [] : parsed.Hidden.Where(h => h.Start < end && h.End > at &&
@@ -874,12 +899,6 @@ public sealed partial class Workspace
     private Run LiveRun(Piece piece, Link[] links)
     {
         var run = Styled(piece.Text, piece.Look);
-        // A heading has to fit the height of its source line.
-        if (piece.Look.Heading > 0)
-        {
-            run.FontSize = Editor.FontSize * (piece.Look.Heading == 1 ? 1.13 : 1.04);
-            run.FontWeight = FontWeights.Bold;
-        }
         return piece.Link ? AsLink(run, links.FirstOrDefault(l => l.Start <= piece.Start && piece.Start < l.End)?.Target) : run;
     }
     private Run LinkRun(string text, Look look, string? target) => AsLink(Styled(text, look), target);
@@ -936,11 +955,11 @@ public sealed partial class Workspace
     private static bool IsCallout(Span span) => span.Kind.StartsWith("callout-") && span.Kind != "callout-title";
 
     // How a piece of text looks when every span around it is taken together.
-    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small, string? Tone, bool Mark, bool Underline)
+    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small, string? Tone, bool Mark, bool Underline, bool Ground)
     {
         // All of it but the tone, as one number.
         public int Signs => Heading | (Bold ? 8 : 0) | (Italic ? 16 : 0) | (Strike ? 32 : 0) | (Code ? 64 : 0) |
-            (Accent ? 128 : 0) | (Muted ? 256 : 0) | (Small ? 512 : 0) | (Mark ? 1024 : 0) | (Underline ? 2048 : 0);
+            (Accent ? 128 : 0) | (Muted ? 256 : 0) | (Small ? 512 : 0) | (Mark ? 1024 : 0) | (Underline ? 2048 : 0) | (Ground ? 4096 : 0);
 
         public static Look Of(List<Span> open)
         {
@@ -954,7 +973,7 @@ public sealed partial class Workspace
                     "italic" => look with { Italic = true },
                     "strike" => look with { Strike = true },
                     "code" => look with { Code = true },
-                    "quote" or "property" or "comment" => look with { Muted = true },
+                    "property" or "comment" => look with { Muted = true },
                     "mark" => look with { Mark = true },
                     "underline" => look with { Underline = true },
                     "footnote" => look with { Small = true, Accent = true },
@@ -972,16 +991,23 @@ public sealed partial class Workspace
             // The words of a callout are no quotation. Its title has the colour of its kind.
             bool comment = open.Any(span => span.Kind == "comment");
             if (callout != null) look = look with { Muted = comment, Tone = title && !comment ? callout : look.Tone };
-            return look with { Accent = look.Accent || look.Code && !block };
+            return look with { Ground = look.Code && !block };
         }
     }
+    // How large a heading is beside the text.
+    private static double HeadingSize(int level) => level switch { 1 => 1.7, 2 => 1.4, 3 => 1.2, _ => 1 };
+    // The same in live preview, where a row is as high as the text control makes it. `row` is its height
+    // beside the size of the text, and letters are a little lower than their size. All levels give way
+    // together, so that they can be told apart.
+    private static double RowHeading(int level, double row) =>
+        1 + (HeadingSize(level) - 1) * Math.Clamp((row * 1.05 - 1) / (HeadingSize(1) - 1), 0, 1);
     private Run Styled(string text, Look look)
     {
         var run = new Run { Text = text };
         if (look.Heading > 0)
         {
-            run.FontSize = Editor.FontSize * look.Heading switch { 1 => 1.7, 2 => 1.4, _ => 1.15 };
-            run.FontWeight = FontWeights.SemiBold;
+            run.FontSize = Editor.FontSize * HeadingSize(look.Heading);
+            run.FontWeight = FontWeights.Bold;
         }
         if (look.Small) run.FontSize = Editor.FontSize * 0.75;
         if (look.Bold) run.FontWeight = FontWeights.Bold;
@@ -1115,7 +1141,7 @@ public sealed partial class Workspace
             {
                 var cell = table.Rows[y][x];
                 var (label, line) = CellText(HasFormula(cell), y == 0, live is null, table.Align[x], live?.Line ?? 0);
-                var marks = new List<(Inline First, Inline Last)>();
+                var marks = new List<(Inline First, Inline Last, string Pen)>();
                 FillCell(line, cell, live is not null, marks, pictures);
                 if (live is null && label is RichTextBlock { Blocks: [Paragraph rich] })
                     for (int i = 0; i < cell.Pieces!.Length; ++i)
@@ -1151,29 +1177,30 @@ public sealed partial class Workspace
     }
 
     // The words of a cell, one item for each piece. Only what is linked is a link, and bold words stay bold.
-    private void FillCell(InlineCollection line, Cell cell, bool live, List<(Inline First, Inline Last)>? marks = null, CellPictures? pictures = null)
+    private void FillCell(InlineCollection line, Cell cell, bool live, List<(Inline First, Inline Last, string Pen)>? marks = null, CellPictures? pictures = null)
     {
         if (cell.Pieces is not { Length: > 0 } pieces) { line.Add(new Run { Text = cell.Text.Trim() }); return; }
-        bool marked = false;
+        string? pen = null;
         foreach (var piece in pieces)
         {
             bool Has(string look) => piece.Look.Contains(look);
-            var look = new Look() with { Bold = Has("strong"), Italic = Has("italic"), Strike = Has("strike"), Code = Has("code"), Mark = Has("mark"), Underline = Has("underline") };
+            var look = new Look() with { Bold = Has("strong"), Italic = Has("italic"), Strike = Has("strike"), Code = Has("code"), Mark = Has("mark"), Underline = Has("underline"),
+                Ground = Has("code") && !IsFormula(piece) };
             if (IsFormula(piece) && pictures?.TryGetValue(piece.Text, out var known) == true) line.Add(LivePicture(known.Picture, known.Scale));
-            else if (piece.Target == null && piece.Web == null) line.Add(Styled(piece.Text, look with { Accent = look.Code }));
+            else if (piece.Target == null && piece.Web == null) line.Add(Styled(piece.Text, look));
             // The text control below live preview takes the clicks.
             else if (live) line.Add(LinkRun(piece.Text, look with { Accent = true }, piece.Target));
             else if (piece.Target is { } target) line.Add(LinkTo(piece.Text, () => Follow(target), look, target: target));
             else line.Add(LinkTo(piece.Text, () => OpenWeb(piece.Web!), look, piece.Web));
-            if (look.Mark && marks != null) AddMark(marks, line[^1], marked);
-            marked = look.Mark;
+            if (marks != null) AddMark(marks, line[^1], Pen(look), ref pen);
         }
     }
     // Neighbouring words that are marked stand on one ground.
-    private static void AddMark(List<(Inline First, Inline Last)> marks, Inline item, bool goesOn)
+    private static void AddMark(List<(Inline First, Inline Last, string Pen)> marks, Inline item, string? pen, ref string? before)
     {
-        if (goesOn && marks.Count > 0) marks[^1] = marks[^1] with { Last = item };
-        else marks.Add((item, item));
+        if (pen != null && pen == before) marks[^1] = marks[^1] with { Last = item };
+        else if (pen != null) marks.Add((item, item, pen));
+        before = pen;
     }
 
     private (long Serial, ElementTheme Theme, double Size) previewState, previewDone;
@@ -1270,14 +1297,14 @@ public sealed partial class Workspace
             page.Add(rich);
         }
         // Marked pieces that touch stand on one ground.
-        bool marking = false;
-        void Marked(bool mark)
+        string? marking = null;
+        void Marked(string? pen)
         {
-            if (!mark) return;
+            if (pen == null) return;
             int index = rich.Inlines.Count - 1;
-            if (previewMarked.Count > 0 && previewMarked[^1] is var (line, first, last) && line == rich && last == index - 1)
-                previewMarked[^1] = (line, first, index);
-            else previewMarked.Add((rich, index, index));
+            if (previewMarked.Count > 0 && previewMarked[^1] is var (line, first, last, same) && line == rich && last == index - 1 && same == pen)
+                previewMarked[^1] = (line, first, index, pen);
+            else previewMarked.Add((rich, index, index, pen));
         }
         // Neighbouring pieces with the same look become one run.
         var waiting = new System.Text.StringBuilder();
@@ -1287,7 +1314,7 @@ public sealed partial class Workspace
             if (waiting.Length > 0)
             {
                 rich.Inlines.Add(Styled(waiting.ToString(), style));
-                Marked(style.Mark);
+                Marked(Pen(style));
             }
             waiting.Clear();
         }
@@ -1315,6 +1342,7 @@ public sealed partial class Workspace
         var open = new List<Span>();
         int at = 0, next = 0, hidden = 0, table = 0, math = 0, pieces = 0, cells = 0, skipped = 0, sign = 0;
         var callouts = new Dictionary<Span, int>();
+        var quotes = QuotesOf(text, layout);
         string Shown(int from, int to)
         {
             var result = new System.Text.StringBuilder();
@@ -1359,19 +1387,22 @@ public sealed partial class Workspace
             bool begins = fresh;
             if (fresh)
             {
-                // Code begins behind the indentation and the marks of a quote, and its first line is one of it.
+                // Code and a quote inside a quote begin behind the indentation and the marks of the quote around
+                // them, and their first line is one of them.
                 int words = at;
                 while (words < text.Length && " \t>".Contains(text[words])) ++words;
-                List<Span> here = words == at ? open : [.. open, .. layout.Skip(next).TakeWhile(s => s.Start <= words).Where(s => s.Kind == "block")];
+                List<Span> here = words == at ? open : [.. open, .. layout.Skip(next).TakeWhile(s => s.Start <= words).Where(s => s.Kind is "block" or "quote")];
                 double left = inset + LineMargin(here);
                 // The layout of a paragraph with very many pieces is slow.
                 if (left != margin || divided || rich.Inlines.Count > 400) { Flush(); Begin(left); }
                 else waiting.Append('\n');
                 Trace(at, 0, waiting.Length);
                 fresh = divided = false;
-                foreach (var span in here.Where(s => IsCallout(s) || s.Kind == "block"))
+                foreach (var span in here.Where(s => IsCallout(s) || s.Kind == "block" || quotes.Contains(s)))
                 {
-                    if (callouts.TryAdd(span, previewAreas.Count)) previewAreas.Add(new(span.Kind, rich, rich, Math.Max(0, left - (span.Kind == "block" ? 10 : 14))));
+                    // The bar of a quote stands left of those inside it.
+                    int inner = span.Kind != "quote" ? 0 : here.Count(s => s != span && (IsCallout(s) || quotes.Contains(s)) && s.Start >= span.Start && s.End <= span.End);
+                    if (callouts.TryAdd(span, previewAreas.Count)) previewAreas.Add(new(span.Kind, rich, rich, Math.Max(0, left - (span.Kind == "block" ? 10 : 14) - inner * 16)));
                     else previewAreas[callouts[span]] = previewAreas[callouts[span]] with { Last = rich };
                 }
             }
@@ -1382,7 +1413,7 @@ public sealed partial class Workspace
                 continue;
             }
             var look = Look.Of(open);
-            marking = look.Mark;
+            marking = Pen(look);
             if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
                 !found.Rows.Any(row => row.Any(cell => cell.Text.Length > LongLines.Most)) &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)

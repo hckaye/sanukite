@@ -193,7 +193,8 @@ public sealed partial class Workspace
         void Paint(Action set) { set(); paints.Add(set); }
         var surface = new Grid { RequestedTheme = prefs.Theme };
         Paint(() => surface.Background = Themed("CanvasBrush"));
-        surface.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(206) });
+        // As wide as the longest name of a section, in either language.
+        surface.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 206, MaxWidth = 320 });
         surface.ColumnDefinitions.Add(new ColumnDefinition());
         surface.RowDefinitions.Add(new RowDefinition());
         surface.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -710,10 +711,10 @@ public sealed partial class Workspace
         var area = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
         var bounds = AppWindow.Position;
         double scale = XamlRoot.RasterizationScale;
-        int w = Math.Min(area.Width, (int)(880 * scale));
+        int w = Math.Min(area.Width, (int)(920 * scale));
         int h = Math.Min(area.Height, (int)(676 * scale));
         var presenter = Microsoft.UI.Windowing.OverlappedPresenter.Create();
-        presenter.PreferredMinimumWidth = Math.Min(w, (int)(674 * scale));
+        presenter.PreferredMinimumWidth = Math.Min(w, (int)(716 * scale));
         presenter.PreferredMinimumHeight = Math.Min(h, (int)(456 * scale));
         frame.AppWindow.SetPresenter(presenter);
         int x = Math.Clamp(bounds.X + (AppWindow.Size.Width - w) / 2, area.X, area.X + area.Width - w);

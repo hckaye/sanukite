@@ -18,7 +18,7 @@ public sealed partial class Workspace
         public bool Fits(double room) => Room == room || Whole <= Math.Min(room, Room);
     }
     // Marks: in a cell of a table the words that are marked there.
-    private sealed record FormulaSlot(Formula Formula, Paragraph Line, Inline Item, List<(Inline First, Inline Last)>? Marks = null);
+    private sealed record FormulaSlot(Formula Formula, Paragraph Line, Inline Item, List<(Inline First, Inline Last, string Pen)>? Marks = null);
 
     // A formula in a cell of a table. One that leads somewhere stays code, as a link holds only words.
     private static bool IsFormula(CellPiece piece) => piece.Target == null && piece.Web == null && piece.Look.Contains("math");
@@ -29,17 +29,17 @@ public sealed partial class Workspace
 
     private readonly Dictionary<string, DrawnFormula?> formulas = [];
     private readonly List<FormulaSlot> previewFormulas = [];
-    // The lines of a callout or of a note inside the open one, which have a bar at their left, and of code.
+    // The lines of a quote, a callout or a note inside the open one, which have a bar at their left, and of code.
     private readonly record struct PreviewArea(string Kind, Paragraph First, Paragraph Last, double Left);
     private readonly List<PreviewArea> previewAreas = [];
-    // Marked words, by the first and the last piece of their paragraph.
-    private readonly List<(Paragraph Line, int First, int Last)> previewMarked = [];
+    // Marked words and code between words, by the first and the last piece of their paragraph.
+    private readonly List<(Paragraph Line, int First, int Last, string Pen)> previewMarked = [];
     // Draws the grounds again in the cells of tables that have marked words and a formula.
     private readonly List<Action> markedCells = [];
     private double formulaRoom;
 
     private double FormulaSize(Formula formula) =>
-        Editor.FontSize * 1.12 * formula.Heading switch { 0 => 1, 1 => 1.7, 2 => 1.4, _ => 1.15 };
+        Editor.FontSize * 1.12 * HeadingSize(formula.Heading);
 
     private double FormulaRoom(Paragraph line) => Math.Max(80, PreviewWidth - line.Margin.Left);
 
@@ -94,8 +94,8 @@ public sealed partial class Workspace
         slot.Line.Inlines.Insert(at, place);
         for (int i = 0; i < slot.Marks?.Count; ++i)
         {
-            var (first, last) = slot.Marks[i];
-            slot.Marks[i] = (first == slot.Item ? place : first, last == slot.Item ? place : last);
+            var (first, last, pen) = slot.Marks[i];
+            slot.Marks[i] = (first == slot.Item ? place : first, last == slot.Item ? place : last, pen);
         }
         return slot with { Item = place };
     }
@@ -201,22 +201,22 @@ public sealed partial class Workspace
             var top = first.ContentStart.GetCharacterRect(LogicalDirection.Forward);
             var bottom = last.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
             double height = bottom.Bottom - top.Top;
-            // A note inside the open one has only the bar, and code only the ground.
-            bool embed = kind == "embed", code = kind == "block";
-            if ((embed ? "MutedBrush" : code ? "PanelBrush" : ToneBrush(kind)) is not { } key || !(height > 0)) continue;
+            // A quote and a note inside the open one have only the bar, and code only the ground.
+            bool quote = kind == "quote", embed = kind == "embed", code = kind == "block";
+            if ((quote ? "JadeBrush" : embed ? "MutedBrush" : code ? "PanelBrush" : ToneBrush(kind)) is not { } key || !(height > 0)) continue;
             var tone = Themed(key);
-            var tint = embed ? null : code ? tone : tone is SolidColorBrush { Color: var color } ? new SolidColorBrush(color) { Opacity = 0.1 } : tone;
+            var tint = quote || embed ? null : code ? tone : tone is SolidColorBrush { Color: var color } ? new SolidColorBrush(color) { Opacity = 0.1 } : tone;
             var area = new Grid { Width = Math.Max(20, Preview.ActualWidth - inset), Height = height + 10, CornerRadius = new(6), Background = tint };
-            if (!code) area.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = tone, Opacity = embed ? 0.5 : 1 });
+            if (!code) area.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = tone, Opacity = quote ? QuoteBar : embed ? 0.5 : 1 });
             Canvas.SetLeft(area, left + inset);
             Canvas.SetTop(area, top.Top - 5);
             PreviewAreas.Children.Add(area);
         }
-        foreach (var (line, first, last) in previewMarked.Take(500))
+        foreach (var (line, first, last, pen) in previewMarked.Take(500))
         {
             if (last >= line.Inlines.Count) continue;
             foreach (var row in RowsOf(line.Inlines[first], line.Inlines[last]))
-                PreviewAreas.Children.Add(MarkGround(new(row.X + left, row.Y, row.Width, row.Height)));
+                PreviewAreas.Children.Add(MarkGround(Under(new(row.X + left, row.Y, row.Width, row.Height), pen), pen));
         }
     }
 }

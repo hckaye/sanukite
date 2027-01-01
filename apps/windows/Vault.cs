@@ -335,7 +335,9 @@ internal enum FileOrder { Name, Descending, Modified }
 
 internal sealed class Preferences
 {
-    public static readonly string Home = Workspace.IsSmoke
+    // This asks the command line itself. The fields of Workspace need this folder while they get their
+    // first values, before IsSmoke has its own.
+    public static readonly string Home = Environment.GetCommandLineArgs().Contains("--smoke")
         ? Path.Combine(Path.GetTempPath(), "sanukite-settings-" + Path.GetRandomFileName())
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sanukite", "Desktop");
     internal static readonly string SettingsFile = Path.Combine(Home, "session.json");

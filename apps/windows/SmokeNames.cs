@@ -866,10 +866,11 @@ public sealed partial class Workspace
         File.WriteAllText(place, "%PDF-1.7\n");
         await AttachAll([new("報告.pdf", place)]);
         File.WriteAllText(place, "%PDF-1.7\n%2\n");
-        await AttachAll([new("報告.pdf", place), new("外.md", Path.Combine(outside, "外.md"))]);
+        await AttachAll([new("報告.pdf", place), new("外.md", Path.Combine(outside, "外.md")), new("絵.png", null, Problem: "読めません。")]);
         check(Snapshot() == "絵：![[添付/報告.pdf]]![[添付/報告 2.pdf]]" && File.ReadAllText(Path.Combine(vault.Root, "添付/報告.pdf")) == "%PDF-1.7\n",
             "Another file of the same name gets a number");
-        check(Notice.IsOpen && Notice.Severity == InfoBarSeverity.Error && Notice.Message.StartsWith("外.md: "), "A file that cannot be attached is named with the reason");
+        check(Notice.IsOpen && leaving.IsEnabled && Notice.Message.StartsWith("外.md: ") && Notice.Message.EndsWith("\n絵.png: 読めません。"),
+            "Each file that cannot be attached is named with the reason, and the news leaves by itself");
         while (Editor.TextDocument.CanUndo()) Editor.TextDocument.Undo();
         await AttachAll([new("報告.pdf", Path.Combine(vault.Root, "添付", "報告.pdf")), new("版.md", Path.Combine(vault.Root, "版.md"))]);
         check(Snapshot().Contains("![[添付/報告.pdf]]\n[[./版]]"), "A file of the vault is linked where it is");

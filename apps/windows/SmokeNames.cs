@@ -571,6 +571,7 @@ public sealed partial class Workspace
         await CheckTags(check);
         await CheckRows(check);
         await CheckLongLines(check);
+        await CheckPictures(check);
         await CheckUnnamed(check);
         await CheckVanished(check);
         await CheckUnreadable(check);

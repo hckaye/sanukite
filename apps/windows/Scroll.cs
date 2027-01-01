@@ -63,8 +63,10 @@ public sealed partial class Workspace
         PreviewBox.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, _) => readerLeads = true), true);
         PreviewBox.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => readerLeads = true), true);
         PreviewBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => { readerLeads = true; ReleaseHolds(); }), true);
-        ((ScrollViewer)PreviewBox.Child).ViewChanged += (_, _) =>
+        ((ScrollViewer)PreviewBox.Child).ViewChanged += (_, args) =>
         {
+            pageMoves = args.IsIntermediate;
+            LoadNearSoon();
             FollowPage(true);
             MarkHeadingSoon();
             MarkFoundSoon();
@@ -216,7 +218,11 @@ public sealed partial class Workspace
             // A line that is cut at the edge is not the one that is being read. A picture is.
             if (line.Top < y - 1 && line.Height < view.ViewportHeight / 3 && Preview.GetPositionFromPoint(new(0, line.Bottom + 2)) is { } next)
                 line = (top = next).GetCharacterRect(LogicalDirection.Forward);
-            return new(SourceOf(top), line.Top - y);
+            int at = SourceOf(top);
+            // The lines of a note inside the open one have no place of their own. They are told from the
+            // line that names it, which can be above the edge.
+            double own = ReaderAt(at)?.GetCharacterRect(LogicalDirection.Forward) is { Height: > 0 } place && place.Top < line.Top ? place.Top : line.Top;
+            return new(at, own - y);
         }
         var doc = Editor.TextDocument;
         int first = doc.GetRangeFromPoint(new(0, view.VerticalOffset + 1), PointOptions.ClientCoordinates).StartPosition;

@@ -177,6 +177,44 @@ public sealed partial class Workspace
         await Save();
     }
 
+    // The tab of a new note, which has no file and no name yet.
+    private async Task CheckUnnamed(Action<bool, string> check)
+    {
+        string[] tabs = [.. session.Tabs];
+        SelectMode("live");
+        if (Notice != null) Notice.IsOpen = false;
+        LoadNote(Blank());
+        string open = current!.Path;
+        int count = session.Tabs.Count;
+        await OpenTab(open);
+        check(current?.Path == open && session.Tabs.Contains(open) && session.Tabs.Count == count && Notice is not { IsOpen: true },
+            "A new note without words keeps its tab when that is pressed");
+        Insert("名を待つ紙\n\n## 終わり\n");
+        await Task.Yield();
+        await OpenTab(open);
+        check(current is { Path: "名を待つ紙.md", Version.Length: > 0 } && session.Tabs.Count == count && Notice is not { IsOpen: true }, "One with words gets its name and stays");
+        LoadNote(Blank());
+        Insert("自分へのリンク\n\n## 終わり\n");
+        await Task.Yield();
+        await Follow("#終わり");
+        check(current?.Path == "自分へのリンク.md" && Here.Caret == Source().IndexOf("## 終わり", StringComparison.Ordinal) && Notice is not { IsOpen: true },
+            "A link to a heading of a new note leads there");
+        string[] Loose() => [.. session.Tabs.Where(tab => !session.Pinned.Contains(tab))];
+        LoadNote(Blank());
+        open = current!.Path;
+        await CloseOthers(open);
+        check(current?.Path == open && Loose().SequenceEqual([open]), "A new note without words can be the only tab");
+        await Open("名を待つ紙.md");
+        LoadNote(Blank());
+        Insert("残る紙");
+        await Task.Yield();
+        await CloseOthers(current!.Path);
+        check(current?.Path == "残る紙.md" && Loose().SequenceEqual(["残る紙.md"]), "One that gets its name by this too");
+        session.Tabs = [.. tabs.Where(tab => tab != "残る紙.md"), "残る紙.md"];
+        await Refresh();
+        UpdateTitle();
+    }
+
     // Another program takes the open note away for a moment, gives it another name or deletes it.
     private async Task CheckVanished(Action<bool, string> check)
     {

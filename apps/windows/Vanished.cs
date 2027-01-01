@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 
 namespace Sanukite.Desktop;
 
@@ -106,16 +107,41 @@ public sealed partial class Workspace
         }
     }
 
-    // Takes the keyboard to a place where no key does anything to the text.
+    // Takes the keyboard to a place where no key does anything to the text. It rests there until the
+    // person takes it elsewhere, also when they go to another window and come back.
+    private bool resting, pressed, returning;
     private void RestKeys()
     {
         if (KeyRest == null)
         {
             FindName(nameof(KeyRest));
-            KeyRest!.LostFocus += (_, _) => KeyRest.Visibility = Visibility.Collapsed;
+            Shell.GotFocus += (_, e) => { if (windowActive && !returning && !ReferenceEquals(e.OriginalSource, EarlyKeys)) WakeKeys(); };
+            Shell.AddHandler(PointerPressedEvent, new PointerEventHandler((_, _) => { pressed = true; DispatcherQueue.TryEnqueue(WakeKeys); }), true);
         }
-        KeyRest.Visibility = Visibility.Visible;
+        resting = true;
+        KeyRest!.Visibility = Visibility.Visible;
         KeyRest.UpdateLayout();
         KeyRest.Focus(FocusState.Programmatic);
+    }
+    // The rest ends once another part of the window has the keyboard.
+    private void WakeKeys()
+    {
+        if (resting && HasFocus(Shell) && !HasFocus(KeyRest)) EndRest();
+    }
+    private void EndRest()
+    {
+        resting = false;
+        KeyRest.Visibility = Visibility.Collapsed;
+    }
+    // The window gives the keyboard to some part of it when it comes back. Only a click says where it goes.
+    private void RestAgain()
+    {
+        if (!resting) return;
+        (pressed, returning) = (false, true);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            returning = false;
+            if (resting && !pressed && windowActive && !dialogOpen && !HasFocus(KeyRest)) KeyRest.Focus(FocusState.Programmatic);
+        });
     }
 }

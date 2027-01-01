@@ -222,6 +222,18 @@ public sealed partial class Workspace
         await CheckExternal();
         check(current?.Path != first && !session.Tabs.Contains(first) && !HasFocus(Editor) && Notice is { IsOpen: true, Message: "「流れる紙」は削除されました。" },
             "The note beside a deleted one opens without the keyboard");
+        if (HasFocus(KeyRest))
+        {
+            windowActive = false;
+            Editor.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
+            await Task.Delay(50);
+            check(resting && KeyRest.Visibility == Microsoft.UI.Xaml.Visibility.Visible, "The keyboard has its place while another window is in front");
+            windowActive = true;
+            RestAgain();
+            await Until(() => Task.FromResult(HasFocus(KeyRest) && !returning), "It rests again on the way back");
+            FocusEditor();
+            check(!resting && HasFocus(Editor) && KeyRest.Visibility == Microsoft.UI.Xaml.Visibility.Collapsed, "A command takes the keyboard back to the text");
+        }
         ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice!.ActionButton)).Invoke();
         await Until(() => Task.FromResult(!navigating && current?.Path == first), "Undo brings a deleted note back");
         check(Source() == text && doc.Selection.StartPosition == 4 && session.Tabs.IndexOf(first) == tab && (await vault.Read(first)).Text == text,

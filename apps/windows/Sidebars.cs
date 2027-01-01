@@ -89,6 +89,7 @@ public sealed partial class Workspace
     private void ReturnFocus()
     {
         if (closed || dialogOpen) return;
+        if (resting) { KeyRest.Focus(FocusState.Programmatic); return; }
         if (lastFocus is not { IsLoaded: true } control || !control.Focus(FocusState.Programmatic)) FocusEditor();
     }
     // The keyboard is nowhere when the control that had it is gone. An open menu may have it.

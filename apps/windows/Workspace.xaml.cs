@@ -41,6 +41,7 @@ public sealed partial class Workspace : UserControl
     private FileSystemWatcher? watcher;
     private readonly DispatcherTimer autosave = new(), naming = new(), syntax = new(), monitor = new(), lookup = new(), rewatch = new();
     private bool ready, navigating, dirty, composing, injecting, dialogOpen, closed, closing;
+    private bool windowActive = true;
     private bool focused, showNarrowRail, showNarrowDetails;
     private long serial;
     private string? editSnapshot;
@@ -170,6 +171,8 @@ public sealed partial class Workspace : UserControl
         };
         window.Activated += (_, e) =>
         {
+            windowActive = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (windowActive) RestAgain();
             if (ready && e.WindowActivationState != WindowActivationState.Deactivated)
             {
                 ScheduleCheck();
@@ -783,8 +786,9 @@ public sealed partial class Workspace : UserControl
     }
     private void FocusEditor()
     {
-        if (prefs.Mode != "read" && !dialogOpen && !composing && !sheetVisible)
-            Editor.Focus(FocusState.Programmatic);
+        if (prefs.Mode == "read" || dialogOpen || composing || sheetVisible) return;
+        Editor.Focus(FocusState.Programmatic);
+        if (resting) EndRest();
     }
 
     private string Source()

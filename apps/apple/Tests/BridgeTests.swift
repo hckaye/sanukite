@@ -2917,6 +2917,38 @@ final class BridgeTests: XCTestCase {
         XCTAssertNotNil(PdfFile.png(pixel))
         XCTAssertNil(PdfFile.png(Data("x".utf8)))
     }
+
+    func testASharedPictureKeepsItsSizeUpToTheLimit() throws {
+        // Grain, because an even colour needs hardly any bytes.
+        let width = 3000, height = 40
+        var state: UInt32 = 7
+        let grain = Data((0..<width * height).map { _ -> UInt8 in
+            state = state &* 1_664_525 &+ 1_013_904_223
+            return UInt8(state >> 24)
+        })
+        let provider = try XCTUnwrap(CGDataProvider(data: grain as CFData))
+        let image = try XCTUnwrap(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let drawn = NSMutableData()
+        let target = try XCTUnwrap(CGImageDestinationCreateWithData(drawn, "public.tiff" as CFString, 1, nil))
+        CGImageDestinationAddImage(target, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        func longest(_ png: Data) throws -> Int {
+            XCTAssertEqual(AttachmentSource.kind(of: png), "png")
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+            return try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)).width
+        }
+        let whole = try XCTUnwrap(PdfFile.png(drawn as Data, within: AttachmentSource.largest))
+        XCTAssertEqual(try longest(whole), width)
+        let limit = whole.count / 2, smaller = try XCTUnwrap(PdfFile.png(drawn as Data, within: limit))
+        XCTAssertLessThanOrEqual(smaller.count, limit)
+        let side = try longest(smaller)
+        XCTAssertTrue(side > 1000 && side < width, String(side))
+        // A page of a PDF needs no more than this.
+        XCTAssertEqual(try longest(try XCTUnwrap(PdfFile.png(drawn as Data))), 2400)
+    }
+
     @MainActor
     func testReadingViewDrawsFormulasAndCallouts() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -3896,6 +3928,58 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testANoteThatCannotBeReadHoldsNeitherItsTabNorTheWayBack() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            try await desk.core.run("save", ["path": name, "text": name, "version": ""])
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        func spoil(_ name: String) throws { try Data([0x82, 0xa0]).write(to: root.appendingPathComponent(name)) }
+        try spoil("c.md")
+        // The way back leads past it, and the way forward as well.
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "b.md")
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.stack.map(\.position.path), ["a.md"])
+        XCTAssertEqual(desk.ahead.map(\.position.path), ["d.md"])
+        desk.forward()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "d.md")
+        // The tab beside it takes the place of a closed one. The one that cannot be read stays.
+        desk.closeTab("d.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "b.md")
+        XCTAssertEqual(desk.tabs, ["a.md", "b.md", "c.md"])
+        XCTAssertEqual(desk.problem, "")
+        // Without any that can be read, the page stays and the reason is told. The notes may be back later.
+        try spoil("a.md")
+        let before = desk.stack.map(\.position.path)
+        XCTAssertEqual(before.last, "b.md")
+        try spoil("b.md")
+        desk.closeTab("b.md")
+        try await waitForDesk(desk)
+        XCTAssertTrue(desk.note.version.isEmpty && desk.source.isEmpty)
+        XCTAssertEqual(desk.tabs, ["a.md", "c.md"])
+        XCTAssertEqual(desk.problem, "")
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertTrue(desk.note.version.isEmpty && desk.source.isEmpty)
+        XCTAssertTrue(["“b”", "「b」"].contains { desk.problem.hasPrefix($0) } && desk.problem.contains("UTF-8"), desk.problem)
+        XCTAssertEqual(desk.stack.map(\.position.path), before)
+    }
+
+    @MainActor
     func testALastNoteThatCannotBeReadDoesNotKeepItsFolderClosed() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -3926,6 +4010,41 @@ final class BridgeTests: XCTestCase {
             try await waitForDesk(desk, inventory: true)
             check("reconnect")
         }
+    }
+
+    @MainActor
+    func testTextThatWasNotSavedIsToldOfOnceAnotherNoticeIsGone() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let core = Core(root: root, external: false)
+        try await core.run("save", ["path": "旅.md", "text": "本文", "version": ""])
+        let note = try await core.get(Note.self, "read", ["path": "旅.md"])
+        try await core.run("draft", ["path": "旅.md", "text": "手元の文章", "version": note.version])
+        try Data([0x82, 0xa0]).write(to: root.appendingPathComponent("読めない.md"))
+        defaults.set(Data([7]), forKey: "folder")
+        defaults.set(try JSONEncoder().encode(Position(path: "読めない.md", index: 0, scroll: 0)), forKey: "position." + root.path)
+        let desk = Desk(defaults: defaults) { _, _ in Core(root: root, external: false) }
+        await desk.start()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertTrue(desk.problem.contains("読めない"), desk.problem)
+        XCTAssertFalse(desk.draftsWait)
+        func settle() async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while desk.problem.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        desk.problem = ""
+        try await settle()
+        XCTAssertEqual(desk.problem, tr("There is text that was not saved."))
+        XCTAssertTrue(desk.draftsWait)
+        // It is told once.
+        desk.problem = ""
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(desk.problem, "")
     }
 
     @MainActor

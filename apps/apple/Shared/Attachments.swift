@@ -57,11 +57,11 @@ enum AttachmentSource {
         case .refused(_, let reason): throw Failure(reason)
         }
     }
-    /// The content of a picture and its ending. A form that no other client reads, such as TIFF, becomes PNG. HEIC
-    /// stays as it is.
+    /// The content of a picture and its ending. A form that no other client reads, such as TIFF, becomes PNG of the
+    /// same size. HEIC stays as it is.
     private static func readable(_ raw: Data) throws -> (data: Data, kind: String) {
         if let kind = Self.kind(of: raw) { return (raw, kind) }
-        guard let png = PdfFile.png(raw) else { throw Failure(tr("Could not read the picture.")) }
+        guard let png = PdfFile.png(raw, within: largest) else { throw Failure(tr("Could not read the picture.")) }
         return (png, "png")
     }
     /// The same for a picture that another app shared. It keeps its name, and gets the ending of its content.

@@ -8,6 +8,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace Sanukite -Name Win -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr window, System.Text.StringBuilder text, int length);
 '@
 $exe = Join-Path (Resolve-Path -LiteralPath $Desktop).Path 'Sanukite.Desktop.exe'
 $fixture = [IO.Directory]::CreateTempSubdirectory('sanukite-keys-').FullName
@@ -88,6 +90,18 @@ try {
     Assert-Saved "- 牛乳`n- 卵" 'Enter goes on with a list'
     Send-Key '^%2'
     Assert-Saved "- 牛乳`n## 卵" 'Ctrl+Alt+2 makes a heading'
+    # RichEdit has uses of its own for these keys, which put an accent on the next letter.
+    Send-Key '^%0'
+    Send-Key '^+7'
+    Assert-Saved "- 牛乳`n1. 卵" 'Ctrl+Shift+7 makes a numbered list'
+    Send-Key '^{,}' 1500
+    $title = [System.Text.StringBuilder]::new(200)
+    [Sanukite.Win]::GetWindowText([Sanukite.Win]::GetForegroundWindow(), $title, 200) | Out-Null
+    if ("$title" -notlike '設定*') { Save-Picture 'failed'; throw "Ctrl+, from the text shows: $title" }
+    Write-Host 'ok: Ctrl+, opens the settings from the text'
+    Send-Key '{ESC}' 800
+    [Sanukite.Win]::SetForegroundWindow($app.MainWindowHandle) | Out-Null
+    Start-Sleep -Milliseconds 500
 
     Send-Key '^n' 1200
     Send-Text "新しいノート`r`n"

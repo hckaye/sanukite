@@ -816,6 +816,45 @@ public sealed partial class Workspace
         review.Hide();
         await choosing;
         await vault.Run("reject", new() { ["id"] = item.Id });
+        await CheckDeciding(check);
+    }
+
+    // Suggestions are decided one after another, and one of a note that is gone says so.
+    private async Task CheckDeciding(Action<bool, string> check)
+    {
+        async Task<Proposal> Suggest(string path)
+        {
+            var saved = await vault.Save(new(path, "・ 観察", ""));
+            return await vault.Call<Proposal>("command", new() { ["path"] = path, ["version"] = saved.Version, ["start"] = 0,
+                ["end"] = TextMap.ByteAt(saved.Text, saved.Text.Length), ["command"] = "markdownList" });
+        }
+        Proposal[] items = [await Suggest("提案 1.md"), await Suggest("提案 2.md"), await Suggest("提案 3.md")];
+        check(NextOf(items, [items[0]])?.Id == items[1].Id && NextOf(items, [items[2]])?.Id == items[1].Id && NextOf(items, items) == null &&
+            Others(items, [items[1]]).Length == 2, "After a suggestion comes the next one that is left");
+        var deciding = Navigate(() => Review(items));
+        var first = await Opened("変更を確認");
+        CheckBox Box(ContentDialog dialog, string name) =>
+            Inside(dialog).OfType<CheckBox>().Single(box => box.Content as string == name || box.Content is TextBlock { Text: var text } && text == name);
+        await Until(() => Task.FromResult(Inside(first).OfType<CheckBox>().Count() == 4), "Every suggestion has its box");
+        Box(first, "提案 2").IsChecked = true;
+        check(Box(first, "この提案元をすべて選択").IsChecked == null && first.IsPrimaryButtonEnabled, "Some of them are chosen");
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(first).OfType<Button>().Single(button => button.Content as string == first.PrimaryButtonText))).Invoke();
+        await Until(() => Task.FromResult(openDialog is { } shown && shown != first && Inside(shown).OfType<CheckBox>().Count() == 3), "The others are shown after one is approved");
+        var second = openDialog!;
+        check(Box(second, "この提案元をすべて選択").IsChecked == false && !second.IsPrimaryButtonEnabled && Inside(second).OfType<ListView>().Single().SelectedIndex == 1 &&
+            Inside(second).OfType<TextBlock>().Any(line => line.Text == "提案 2    承認済み"), "Nothing is chosen, and the next suggestion is shown with the word about the last");
+        second.Hide();
+        await deciding;
+        check((await vault.Read("提案 2.md")).Text == items[1].After && Notice.Message == "承認済み", "The approved one can be taken back at the end");
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        await Until(async () => !navigating && (await vault.Read("提案 2.md")).Text == items[1].Before, "Undo takes an approved suggestion back");
+
+        File.Delete(Path.Combine(vault.Root, "提案 3.md"));
+        Outcome[] decided = [];
+        await Navigate(async () => { decided = await ProcessChanges([items[2]], ReviewAction.Approve); });
+        check(decided is [{ Success: false, Detail: "「提案 3」は削除されました。" }], "A suggestion for a note that is gone says so");
+        foreach (var left in new[] { items[0], items[2] }) await vault.Run("reject", new() { ["id"] = left.Id });
+        Notice.IsOpen = false;
     }
 
     private async Task CheckAttachments(string folder, Action<bool, string> check)

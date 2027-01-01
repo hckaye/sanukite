@@ -43,6 +43,7 @@
   "Approve ({0})": "{0}を承認",
   "Approve selected": "選択分を承認",
   "Approved": "承認済み",
+  "Approved: {0}": "承認 {0}件",
   "Attach": "添付",
   "Attach file…": "ファイルを添付…",
   "Attaching {0}…": "{0} を添付しています…",

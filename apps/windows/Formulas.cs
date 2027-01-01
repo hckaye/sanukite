@@ -21,7 +21,7 @@ public sealed partial class Workspace
 
     private readonly Dictionary<string, DrawnFormula?> formulas = [];
     private readonly List<FormulaSlot> previewFormulas = [];
-    // The lines of a callout or of a note inside the open one, which have a bar at their left.
+    // The lines of a callout or of a note inside the open one, which have a bar at their left, and of code.
     private readonly record struct PreviewArea(string Kind, Paragraph First, Paragraph Last, double Left);
     private readonly List<PreviewArea> previewAreas = [];
     // Marked words, by the first and the last piece of their paragraph.
@@ -175,13 +175,13 @@ public sealed partial class Workspace
             var top = first.ContentStart.GetCharacterRect(LogicalDirection.Forward);
             var bottom = last.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
             double height = bottom.Bottom - top.Top;
-            // A note inside the open one has only the bar.
-            bool embed = kind == "embed";
-            if ((embed ? "MutedBrush" : ToneBrush(kind)) is not { } key || !(height > 0)) continue;
+            // A note inside the open one has only the bar, and code only the ground.
+            bool embed = kind == "embed", code = kind == "block";
+            if ((embed ? "MutedBrush" : code ? "PanelBrush" : ToneBrush(kind)) is not { } key || !(height > 0)) continue;
             var tone = Themed(key);
-            var tint = embed ? null : tone is SolidColorBrush { Color: var color } ? new SolidColorBrush(color) { Opacity = 0.1 } : tone;
+            var tint = embed ? null : code ? tone : tone is SolidColorBrush { Color: var color } ? new SolidColorBrush(color) { Opacity = 0.1 } : tone;
             var area = new Grid { Width = Math.Max(20, Preview.ActualWidth - inset), Height = height + 10, CornerRadius = new(6), Background = tint };
-            area.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = tone, Opacity = embed ? 0.5 : 1 });
+            if (!code) area.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = tone, Opacity = embed ? 0.5 : 1 });
             Canvas.SetLeft(area, left + inset);
             Canvas.SetTop(area, top.Top - 5);
             PreviewAreas.Children.Add(area);

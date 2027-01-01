@@ -329,6 +329,17 @@ public sealed partial class Workspace
                 .OfType<Microsoft.UI.Xaml.Documents.Run>().ToLookup(r => r.Text.Trim(), r => r.Foreground);
             Check(tones["let"].Single() == Themed("CodeKeywordBrush") && tones["'a'"].Single() == Themed("CodeStringBrush") &&
                 tones["// 注"].Single() == Themed("CodeCommentBrush"), "The reading view colours a code block");
+            Check(PreviewAreas.Children is [Microsoft.UI.Xaml.Controls.Grid { Children.Count: 0 } ground] && ground.Background == Themed("PanelBrush") &&
+                Preview.Blocks[0] is Microsoft.UI.Xaml.Documents.Paragraph { Inlines: [Microsoft.UI.Xaml.Documents.Run { Text: "let" }, ..] }, "Code has its ground, without an empty line above it");
+            const string inside = "- a\n  ```\n  b\n  c\n  ```\n\n> ```\n> d\n> ```\n\n    e\n    f\n";
+            previewState = default;
+            await DrawPreview(inside, await vault.Parse(inside, current!.Path));
+            string Code(PreviewArea area) => string.Concat(area.First.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => r.Text)).Trim();
+            Check(previewAreas.Select(area => (area.Kind, Code(area).Replace(" ", ""), area.First == area.Last)).SequenceEqual([("block", "b\nc", true), ("block", "d", true), ("block", "e\nf", true)]),
+                "Code in a list, in a quote and behind spaces has one ground for all of its lines");
+            const string fenced = "```\na\n\nb\n```\n";
+            var fence = new Span("block", 0, fenced.Length - 1);
+            Check(Enumerable.Range(0, fenced.Length).Where(at => fenced[at] == '\n' && Fences(fenced, fence, at)).SequenceEqual([3, 8]), "The lines of its fences are left out");
             const string study = "式 $x^2$ と $\\no$\n\n> [!warning] 注意\n> 本文\n\n$$\n\\frac{1}{2}\n$$\n";
             previewState = default;
             await DrawPreview(study, await vault.Parse(study, current!.Path));

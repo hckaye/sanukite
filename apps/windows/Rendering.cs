@@ -992,37 +992,38 @@ public sealed partial class Workspace
     private static double LineMargin(List<Span> open)
     {
         double depth = 0, quotes = 0, callouts = 0, extra = 0;
+        bool code = false;
         foreach (var span in open)
         {
             if (span.Kind.StartsWith("item")) depth = Math.Max(depth, span.Kind[^1] - '0');
             else if (span.Kind == "quote") ++quotes;
             else if (IsCallout(span)) ++callouts;
             else if (span.Kind == "continued") extra = 14;
-            else if (span.Kind == "block") extra = 10;
+            else if (span.Kind == "block") code = true;
         }
-        return depth * 20 + Math.Max(quotes, callouts) * 16 + extra;
+        return depth * 20 + Math.Max(quotes, callouts) * 16 + (code ? 10 : extra);
     }
 
     private readonly List<FrameworkElement> previewRules = [];
-    private readonly List<(ScrollViewer Area, Grid Grid, double[] Wanted)> previewTables = [];
+    private readonly List<(ScrollViewer Area, Grid Grid, double[] Wanted, double Left)> previewTables = [];
     private bool previewSized;
     private double PreviewWidth => Preview.ActualWidth > 0 ? Math.Max(80, Preview.ActualWidth - 8) : 480;
     private void FitPreview()
     {
         double width = PreviewWidth;
         foreach (var rule in previewRules) rule.Width = Math.Max(20, width - (double)rule.Tag);
-        foreach (var (area, grid, wanted) in previewTables)
+        foreach (var (area, grid, wanted, left) in previewTables)
         {
             // The widest columns of a table that does not fit wrap first.
-            double limit = wanted.Max();
-            while (limit > 84 && wanted.Sum(w => Math.Min(w, limit)) > width) limit -= 4;
+            double limit = wanted.Max(), room = Math.Max(80, width - left);
+            while (limit > 84 && wanted.Sum(w => Math.Min(w, limit)) > room) limit -= 4;
             for (int i = 0; i < wanted.Length; ++i)
                 grid.ColumnDefinitions[i].Width = new(Math.Min(wanted[i], limit));
-            area.MaxWidth = width;
+            area.MaxWidth = room;
         }
     }
 
-    private ScrollViewer TableView(Table table)
+    private ScrollViewer TableView(Table table, double left)
     {
         var wanted = new double[Math.Max(1, table.Align.Length)];
         var grid = TableGrid(table, wanted);
@@ -1031,7 +1032,7 @@ public sealed partial class Workspace
             Content = grid, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
-        previewTables.Add((area, grid, wanted));
+        previewTables.Add((area, grid, wanted, left));
         return area;
     }
 
@@ -1363,14 +1364,18 @@ public sealed partial class Workspace
             bool begins = fresh;
             if (fresh)
             {
-                double left = inset + LineMargin(open);
+                // Code begins behind the indentation and the marks of a quote, and its first line is one of it.
+                int words = at;
+                while (words < text.Length && " \t>".Contains(text[words])) ++words;
+                List<Span> here = words == at ? open : [.. open, .. layout.Skip(next).TakeWhile(s => s.Start <= words).Where(s => s.Kind == "block")];
+                double left = inset + LineMargin(here);
                 if (left != margin || divided) { Flush(); Begin(left); }
                 else waiting.Append('\n');
                 Trace(at, 0, waiting.Length);
                 fresh = divided = false;
-                foreach (var span in open.Where(IsCallout))
+                foreach (var span in here.Where(s => IsCallout(s) || s.Kind == "block"))
                 {
-                    if (callouts.TryAdd(span, previewAreas.Count)) previewAreas.Add(new(span.Kind, rich, rich, Math.Max(0, left - 14)));
+                    if (callouts.TryAdd(span, previewAreas.Count)) previewAreas.Add(new(span.Kind, rich, rich, Math.Max(0, left - (span.Kind == "block" ? 10 : 14))));
                     else previewAreas[callouts[span]] = previewAreas[callouts[span]] with { Last = rich };
                 }
             }
@@ -1386,7 +1391,7 @@ public sealed partial class Workspace
                 !found.Rows.Any(row => row.Any(cell => cell.Text.Length > LongLines.Most)) &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
-                Place(at, new InlineUIContainer { Child = TableView(found) });
+                Place(at, new InlineUIContainer { Child = TableView(found, margin) });
                 if (embeds != null) previewCells.Add((found, previewTables[^1].Grid));
                 at = found.End;
                 continue;
@@ -1480,8 +1485,9 @@ public sealed partial class Workspace
             {
                 if (titles.FirstOrDefault(fold => fold.Start - 1 == position) is { } turning)
                     Place(at, new InlineUIContainer { Child = FoldArrow(turning, shut.Contains(turning), reading: true) });
-                // Nothing stands above the properties of a note.
-                fresh = !open.Any(s => s.Kind == "properties" && text.IndexOf('\n', s.Start) == position);
+                // Nothing stands above the properties of a note, and no line is left where the fences of code are hidden.
+                fresh = !open.Any(s => s.Kind == "properties" && text.IndexOf('\n', s.Start) == position ||
+                    s.Kind == "block" && callouts.ContainsKey(s) && Fences(text, s, position));
                 ++at;
                 continue;
             }
@@ -1505,6 +1511,10 @@ public sealed partial class Workspace
         Flush();
         return page;
     }
+
+    // Whether the break at this place stands behind the first fence of a block of code or before the last one.
+    private static bool Fences(string text, Span block, int at) => text[block.Start] is '`' or '~' &&
+        (text.IndexOf('\n', block.Start) == at || text.LastIndexOf('\n', block.End - 1) == at && text.AsSpan(at + 1, block.End - at - 1).Trim(" \t>`~").IsEmpty);
 
     // A picture that is not there yet or cannot be shown stands as its name.
     private TextBlock Unshown(string name, bool lost = false)

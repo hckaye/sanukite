@@ -88,6 +88,18 @@ public sealed partial class Workspace
             "A note inside of that stays a link");
         int next = outer.IndexOf("次", StringComparison.Ordinal);
         check(((Run)page[^1].Inlines[0]).Text.Trim() == "次の行" && SourceOf(ReaderAt(next)!) == next, "The text after an embedded note keeps its place");
+
+        const string inner = "| 名 | 数 |\n|:--|--:|\n| 海 | 2 |\n\n式 $x^2$\n\n```js\nlet a\n```\n\n> [!note] 題\n> 一\n> 二\n> - 三\n";
+        await vault.Save(new("中身.md", inner, ""));
+        await Refresh();
+        await Open((await vault.Save(new("外側.md", "![[中身]]", ""))).Path);
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of a note with a table inside");
+        page = [.. Preview.Blocks.OfType<Paragraph>()];
+        var holders = page.SelectMany(p => p.Inlines).OfType<InlineUIContainer>().Select(slot => slot.Child).ToArray();
+        check(holders is [ScrollViewer { Content: Grid { ColumnDefinitions.Count: 2, Children.Count: 4 } }, Image] && previewTables is [{ Left: > 0 }],
+            "The columns of a table in an embedded note line up, and its formula is drawn");
+        check(previewAreas.Select(area => area.Kind).Order().SequenceEqual(["block", "callout-blue", "embed"]) && PreviewAreas.Children.Count == 3 &&
+            PreviewAreas.Children.OfType<Grid>().Count(area => area.Children.OfType<Border>().Any(bar => bar.Width == 3)) == 2, "Its code has a ground, and its callout has one bar for all of its lines");
         while (prefs.FontSize < size) ResizeText(1);
         Notice.IsOpen = false;
         SelectMode(mode);

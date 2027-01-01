@@ -243,6 +243,8 @@ public sealed partial class Workspace
             IsTextSelectionEnabled = false, IsHitTestVisible = false, TextWrapping = TextWrapping.NoWrap
         };
         var line = new Paragraph { LineStackingStrategy = LineStackingStrategy.BlockLineHeight, LineHeight = Math.Max(1, place.Height) };
+        // A space at the end has no width when it is measured, unless it may not break the line.
+        if (run.Text.EndsWith(' ')) run.Text = run.Text.TrimEnd(' ').PadRight(run.Text.Length, '\u00A0');
         line.Inlines.Add(run);
         view.Blocks.Add(line);
         view.Measure(new(double.PositiveInfinity, double.PositiveInfinity));

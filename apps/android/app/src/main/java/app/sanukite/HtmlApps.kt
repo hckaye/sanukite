@@ -6,6 +6,7 @@ import android.net.Uri
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -140,9 +141,8 @@ fun HtmlApp(d: Desk) {
 /** HTML, CSS, JavaScript and JSON files of the Vault, or the files a link may mean. */
 @Composable
 fun Sources(d: Desk, item: @Composable (String, () -> Unit) -> Unit) {
-    Text(tr("HTML apps and source"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(vertical = 8.dp))
-    if (d.sources.isEmpty()) Hint(tr("No HTML, CSS, JavaScript or JSON files in this vault."))
+    PanelTitle(tr("HTML apps and source"), d::closePanel)
+    if (d.sources.isEmpty()) EmptyPlace(tr("No HTML, CSS, JavaScript or JSON files in this vault."))
     d.sources.forEach { path -> item(path) { d.openSource(path) } }
 }
 
@@ -226,6 +226,7 @@ private fun sourceEditor(context: Context, d: Desk, text: String) = EditText(con
     typeface = Typeface.MONOSPACE
     textSize = 14f
     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+    imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
     setHorizontallyScrolling(false)
     isVerticalScrollBarEnabled = true
     val pad = (16 * resources.displayMetrics.density).toInt()

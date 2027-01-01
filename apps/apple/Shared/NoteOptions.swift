@@ -7,6 +7,13 @@ struct NoteOptions: Decodable, Equatable {
     var templateFolder = ""
     var dateFormat = NoteOptions.formats[0]
 
+    /// Whether these notes are templates. Without a folder for them the core returns all the notes of the vault.
+    func hasTemplates(_ paths: [String]) -> Bool {
+        !templateFolder.isEmpty || (!paths.isEmpty && paths.allSatisfy { path in
+            path.lowercased().hasPrefix("templates/") || path.hasPrefix("テンプレート/")
+        })
+    }
+
     func save(to core: Core) async throws {
         try await core.run("setNoteOptions", ["dailyFolder": dailyFolder, "dailyTemplate": dailyTemplate,
                            "templateFolder": templateFolder, "dateFormat": dateFormat])
@@ -96,50 +103,82 @@ struct NoteOptionRows: View {
     private var format: Binding<String> { book.value(\.dateFormat, of: desk) }
 
     private func choose(_ name: String, _ field: WritableKeyPath<NoteOptions, String>, empty: String, notes: Bool = false) -> some View {
-        let value = book.value(field, of: desk)
-        return SettingRow(name: name, changed: !value.wrappedValue.isEmpty, reset: { value.wrappedValue = "" }) {
-            NavigationLink {
-                NotePathPicker(desk: desk, selection: value, empty: tr(empty), notes: notes)
-                    .navigationTitle(tr(name))
-            } label: {
-                LabeledContent(tr(name)) {
-                    Text(verbatim: value.wrappedValue.isEmpty ? tr(empty) : value.wrappedValue).oneLine()
+        let value = book.value(field, of: desk), path = value.wrappedValue
+        let reset = { value.wrappedValue = "" }
+        return NavigationLink {
+            NotePathPicker(desk: desk, selection: value, empty: tr(empty), notes: notes)
+                .navigationTitle(tr(name))
+        } label: {
+            LabeledContent(tr(name)) {
+                HStack(spacing: 6) {
+                    if !path.isEmpty { ResetArrow(name: name, reset: reset) }
+                    Text(verbatim: path.isEmpty ? tr(empty) : VaultEntry(path: path, kind: notes ? .note : .folder).shown).oneLine()
                 }
             }
         }
+        // The link is one thing to a screen reader, so the button inside it is an action there.
+        .accessibilityAction(named: tr("Reset {0}", tr(name)), reset)
     }
 }
 
-private struct NotePathPicker: View {
+/// The list of the notes or the folders of the vault, for one of them.
+struct NotePathPicker: View {
     @ObservedObject var desk: Desk
     @Binding var selection: String
     let empty: String
-    let notes: Bool
+    var notes = false
+    /// The folders that can be chosen, where these are not all of them.
+    var folders: [String]?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    /// The names that fit, and the words that they belong to.
+    @State private var matches: [String] = []
+    @State private var answered: String?
 
     var body: some View {
-        let paths = notes ? desk.tree.rows(collapsed: []).compactMap { $0.kind == .note ? $0.path : nil }
-                          : desk.tree.folders
-        let matches = query.isEmpty ? paths : paths.filter { $0.localizedCaseInsensitiveContains(query) }
         List {
             if query.isEmpty { row("") }
             ForEach(matches, id: \.self) { row($0) }
         }
         .overlay {
-            if matches.isEmpty && desk.indexing { ProgressView() }
-            else if matches.isEmpty && !query.isEmpty { Text(tr("No results")).foregroundStyle(.muted) }
+            if matches.isEmpty && (desk.indexing || answered == nil) { ProgressView() }
+            else if matches.isEmpty && !query.isEmpty { EmptyLine(tr("No results")) }
         }
         .searchable(text: $query, prompt: Text(tr("Search")))
+        .onSubmit(of: .search) {
+            let words = query
+            guard !words.isEmpty else { return }
+            Task { @MainActor in
+                var names = matches
+                if answered != words { names = await found(words) }
+                if let first = names.first, words == query { choose(first) }
+            }
+        }
+        .task(id: [query, desk.syncID.uuidString, String(desk.indexing)]) {
+            let words = query, names = await found(words)
+            guard !Task.isCancelled else { return }
+            matches = names
+            answered = words
+        }
+    }
+    /// A vault can have thousands of names, so they are compared away from the main thread.
+    private func found(_ words: String) async -> [String] {
+        let filter = CommandFilter(words), tree = desk.tree, folders = self.folders ?? tree.folders, notes = self.notes
+        return await Task.detached(priority: .userInitiated) { () -> [String] in
+            if notes { return filter.notes(tree.notes, most: filter.isEmpty ? .max : 100) }
+            return filter.sorted(folders) { filter.rank(($0 as NSString).lastPathComponent, $0) }
+        }.value
+    }
+    private func choose(_ path: String) {
+        selection = path
+        dismiss()
     }
 
+    private func shown(_ path: String) -> String { VaultEntry(path: path, kind: notes ? .note : .folder).shown }
     private func row(_ path: String) -> some View {
-        Button {
-            selection = path
-            dismiss()
-        } label: {
+        Button { choose(path) } label: {
             HStack {
-                Text(verbatim: path.isEmpty ? empty : path).lineLimit(2).truncationMode(.middle)
+                Text(verbatim: path.isEmpty ? empty : shown(path)).lineLimit(2).truncationMode(.middle)
                 Spacer()
                 if selection == path { Image(systemName: "checkmark").foregroundStyle(Color.jade) }
             }

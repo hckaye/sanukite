@@ -49,9 +49,10 @@ extension Desk {
         }
         transition(leaving: true) {
             let next = try await self.core.get(Note.self, "read", ["path": path])
+            let looks = await self.looks(of: next)
             self.remember()
             for other in others { self.close(other) }
-            self.show(next, at: self.tabPositions[path])
+            self.show(next, at: self.tabPositions[path], looks: looks)
         }
     }
     /// The notes that were on the screen last, without the open one.
@@ -80,12 +81,12 @@ extension Desk {
     }
     func reopenTab() {
         guard panel == nil, !busy else { return }
-        while let last = closed.popLast() {
-            guard !tabs.contains(last.path) else { continue }
-            tabPositions[last.path] = last
-            go(last.path)
-            return
-        }
+        closed.removeAll { tabs.contains($0.path) }
+        // One whose file is gone waits until that is back. The others leave when their note is on the screen.
+        guard let place = closed.lastIndex(where: { tree.contains($0.path) }) ?? closed.indices.last else { return }
+        let last = closed[place]
+        tabPositions[last.path] = last
+        go(last.path, atTab: last.tab)
     }
 }
 
@@ -140,10 +141,14 @@ struct NoteTabs: View {
                 }
             }
             .frame(height: height)
-            .onChange(of: desk.note.path, initial: true) { _, path in
-                proxy.scrollTo(path, anchor: .center)
-            }
+            .onChange(of: desk.note.path, initial: true) { _, path in show(path, proxy) }
+            .onChange(of: desk.visibleTabs.count) { _, _ in show(desk.note.path, proxy) }
         }
+    }
+    private func show(_ path: String, _ proxy: ScrollViewProxy) {
+        proxy.scrollTo(path, anchor: .center)
+        // A tab that has just come has no place yet.
+        Task { @MainActor in proxy.scrollTo(path, anchor: .center) }
     }
 
     private func tab(_ path: String) -> some View {
@@ -173,7 +178,7 @@ struct NoteTabs: View {
         .buttonStyle(.plain)
         .background(selected ? Color.jade.opacity(0.12) : Color.clear)
         .overlay(alignment: .bottom) { if selected { Color.jade.frame(height: 2) } }
-        .help(path)
+        .help(blank ? "" : VaultEntry(path: path, kind: .note).hint)
         .contextMenu {
             Button(tr("Close Tab")) { desk.closeTab(path) }
             Button(tr("Close Other Tabs")) { desk.closeOtherTabs(path) }.disabled(desk.tabs.count < 2)

@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -70,10 +71,17 @@ internal class NoteGraph(val nodes: List<GraphNode>, val edges: List<Pair<Int, I
     }
 }
 
+/** One step up from the page that is shown, or null where there is none. */
+internal val LocalStepBack = compositionLocalOf<(() -> Unit)?> { null }
+
+/** The first line of every sheet: the way back, what this is, [more] and the way out. */
 @Composable
-internal fun PanelTitle(title: String, close: () -> Unit) {
+internal fun PanelTitle(title: String, close: () -> Unit, back: (() -> Unit)? = LocalStepBack.current,
+                        more: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (back != null) Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack, back)
         Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        more()
         Action(tr("Close"), Icons.Default.Close, close)
     }
 }
@@ -92,14 +100,15 @@ internal fun SearchBox(label: String, query: String, change: (String) -> Unit) {
 private fun <T : Any> ColumnScope.IndexResults(
     d: Desk, query: String, filters: Any? = null, load: suspend () -> T, body: @Composable ColumnScope.(T) -> Unit
 ) {
-    var retry by remember { mutableIntStateOf(0) }
-    key(d.vaultName, d.indexing, query, filters, retry) {
+    key(d.vaultName) {
+        var retry by remember { mutableIntStateOf(0) }
+        // What was found before stays until the next answer.
         var result by remember { mutableStateOf<T?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(Unit) {
+        LaunchedEffect(d.indexing, query, filters, retry) {
             if (d.indexing) return@LaunchedEffect
             if (query.isNotEmpty()) delay(100)
-            try { result = load() }
+            try { result = load(); error = null }
             catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) { error = e.forDisplay() }
         }
@@ -115,22 +124,30 @@ private fun <T : Any> ColumnScope.IndexResults(
     }
 }
 
+/** Words of another note, with those that were found in bold. */
+internal fun sentence(lead: String, name: String, tail: String) = buildAnnotatedString {
+    append(lead)
+    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(name) }
+    append(tail)
+}
+
+/** A sentence of another note. It opens the note at these words. */
+@Composable
+private fun Mention(lead: String, name: String, tail: String, open: () -> Unit) {
+    Text(sentence(lead, name, tail), Modifier.fillMaxWidth().clickable(onClick = open)
+        .heightIn(min = 48.dp).padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
+        maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 @Composable
 internal fun Backlinks(d: Desk, checked: (() -> Unit) -> Unit) {
     val found = d.backlinks
     Header(tr("Backlinks ({0})", found.notes))
     found.byNote.forEach { (path, sentences) ->
-        Item(path) { checked { d.go(path) } }
-        sentences.forEach { sentence ->
-            Text(buildAnnotatedString {
-                append(sentence.lead)
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(sentence.name) }
-                append(sentence.tail)
-            }, Modifier.fillMaxWidth().clickable { checked { d.go(path, mention = sentence.hit) } }
-                .heightIn(min = 48.dp).padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
-                maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        val note = Entry(path)
+        Item(note.title, note.parent) { checked { d.go(path) } }
+        sentences.forEach { Mention(it.lead, it.name, it.tail) { checked { d.go(path, mention = it.hit) } } }
     }
     if (found.next != null) TextButton(d::moreBacklinks) { Text(tr("Show more")) }
 }
@@ -162,7 +179,7 @@ internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
                     place.bringIntoView(Rect(0f, 0f, 1f, 100_000f))
                     d.mentionsAsked = false
                 }
-                if (result.items.isEmpty()) Text(tr("No results"))
+                if (result.items.isEmpty()) EmptyPlace(tr("No results"))
                 if (previous != null || next != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         TextButton({ previous?.let { page = it } }, enabled = previous != null) { Text(tr("Previous")) }
@@ -171,7 +188,10 @@ internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
                     }
                 }
                 result.items.forEach { hit ->
-                    Item(hit.path, hit.snippet) { checked { if (d.note.path == path) d.go(hit.path, mention = hit) } }
+                    fun open(found: Hit?) = checked { if (d.note.path == path) d.go(hit.path, mention = found) }
+                    val note = Entry(hit.path)
+                    Item(note.title, note.parent) { open(null) }
+                    if (hit.snippet.isNotBlank()) Mention(hit.lead, hit.name, hit.tail) { open(hit) }
                 }
             }
         }
@@ -183,9 +203,10 @@ internal fun ColumnScope.Tags(d: Desk) {
     var query by rememberSaveable { mutableStateOf("") }
     PanelTitle(tr("Tags"), d::closePanel)
     SearchBox(tr("Search tags"), query) { query = it }
-    IndexResults(d, query, load = { d.tags(query.trim().removePrefix("#")) }) { tags ->
-        if (tags.isEmpty()) Hint(if (query.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No results"))
-        LazyColumn(Modifier.weight(1f)) {
+    IndexResults(d, query, load = { query to d.tags(query.trim().removePrefix("#")) }) { (asked, tags) ->
+        if (tags.isEmpty()) EmptyPlace(if (asked.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No results"),
+            Modifier.weight(1f).fillMaxWidth())
+        else LazyColumn(Modifier.weight(1f)) {
             items(tags, key = { it.name }) { tag ->
                 Row(Modifier.fillMaxWidth().clickable { d.showNotes(false, "tag:#" + tag.name) }
                     .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -206,38 +227,41 @@ internal fun GraphPanel(d: Desk) {
     var list by rememberSaveable { mutableStateOf(false) }
     val center = d.note.path.takeIf { local && d.note.version.isNotEmpty() }
     // The graph owns vertical pan gestures, which would otherwise dismiss a bottom sheet.
-    Dialog(onDismissRequest = d::closePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = d::leavePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
-                PanelTitle(tr("Graph"), d::closePanel)
-                SearchBox(tr("Search notes"), query) { query = it }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip(!local, { local = false }, tr("All notes"))
-                    if (d.note.version.isNotEmpty()) {
-                        Chip(local, { local = true }, tr("Current note"))
+            Box(Modifier.safeDrawingPadding()) {
+                Column(Modifier.imePadding().padding(horizontal = 16.dp)) {
+                    PanelTitle(tr("Graph"), d::closePanel, if (d.trail.isEmpty()) null else d::leavePanel)
+                    SearchBox(tr("Search notes"), query) { query = it }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip(!local, { local = false }, tr("All notes"))
+                        if (d.note.version.isNotEmpty()) {
+                            Chip(local, { local = true }, tr("Current note"))
+                        }
+                        if (center == null) Chip(orphans, { orphans = !orphans }, tr("Unlinked notes"))
+                        else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
                     }
-                    if (center == null) Chip(orphans, { orphans = !orphans }, tr("Unlinked notes"))
-                    else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
-                }
-                Notices(d)
-                IndexResults(d, query, Triple(center, depth, orphans),
-                    load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
-                    if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
-                        style = MaterialTheme.typography.bodySmall)
-                    if (graph.nodes.isEmpty()) Text(tr("No results"), Modifier.padding(vertical = 16.dp))
-                    else {
-                        if (list) LazyColumn(Modifier.weight(1f)) {
-                            items(graph.nodes, key = { it.path }) { node ->
-                                Item(node.title, node.path) { d.go(node.path) }
+                    Problems(d)
+                    IndexResults(d, query, Triple(center, depth, orphans),
+                        load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
+                        if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
+                            style = MaterialTheme.typography.bodySmall)
+                        if (graph.nodes.isEmpty()) EmptyPlace(tr("No results"), Modifier.weight(1f).fillMaxWidth())
+                        else {
+                            if (list) LazyColumn(Modifier.weight(1f)) {
+                                items(graph.nodes, key = { it.path }) { node ->
+                                    Item(node.title, Entry(node.path).parent) { d.go(node.path) }
+                                }
+                            } else GraphCanvas(graph, d.note.path) { d.go(it) }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(tr("Notes: {0} · Links: {1}", graph.nodes.size, graph.edges.size),
+                                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton({ list = !list }) { Text(if (list) tr("Graph") else tr("List")) }
                             }
-                        } else GraphCanvas(graph, d.note.path) { d.go(it) }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("Notes: {0} · Links: {1}", graph.nodes.size, graph.edges.size),
-                                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton({ list = !list }) { Text(if (list) tr("Graph") else tr("List")) }
                         }
                     }
                 }
+                PassingNotices(d)
             }
         }
     }
@@ -247,8 +271,8 @@ internal fun GraphPanel(d: Desk) {
 private fun ColumnScope.GraphCanvas(graph: NoteGraph, current: String, open: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var bounds by remember { mutableStateOf(IntSize.Zero) }
-    var scale by remember(bounds) { mutableFloatStateOf(1f) }
-    var pan by remember(bounds) { mutableStateOf(Offset.Zero) }
+    var scale by remember(bounds, graph) { mutableFloatStateOf(1f) }
+    var pan by remember(bounds, graph) { mutableStateOf(Offset.Zero) }
     val center = Offset(bounds.width / 2f, bounds.height / 2f)
     fun transform(pivot: Offset, movement: Offset, zoom: Float) {
         val next = (scale * zoom).coerceIn(1f, 8f)

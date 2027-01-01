@@ -115,7 +115,7 @@ class NamesTest {
             onMain { desk.go("$name/一覧.md") }
             until("the note") { onMain { desk.note.path == "$name/一覧.md" && desk.structure.links.isNotEmpty() } }
 
-            val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 800
+            val wide = instrumentation.targetContext.resources.configuration.run { isWide(screenWidthDp, screenHeightDp) }
             look("window", tr(if (wide) "Sidebar" else "Notes"), tr("Commands"), tr("Markdown body"),
                 tr("Back"), tr("Search"), tr("New note"), tr("Outline and links"), tr("Settings"))
             onMain { desk.refreshLibrary() }
@@ -136,7 +136,7 @@ class NamesTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             onMain { desk.search("") }
             panel(Panel.OPEN, tr("Note name or alias"), "次の例")
-            panel(Panel.TABS, tr("New note"), tr("Close {0}", "$name/一覧.md"))
+            panel(Panel.TABS, tr("New note"), tr("Close {0}", "$name/一覧"))
             panel(Panel.SETTINGS, tr("Language"), tr("Text font"), tr("Font size"), tr("Continue lists on Enter"))
             panel(Panel.OUTLINE, "見出しの例", "次の例")
             panel(Panel.SHORTCUTS, tr("Search shortcuts"), "Ctrl+N")
@@ -146,7 +146,7 @@ class NamesTest {
             panel(Panel.AI, tr("Endpoint URL"), tr("API key (optional)"), tr("Model ID"), tr("Fetch models"), tr("Save"))
             panel(Panel.COMMANDS, tr("Search commands"), tr("New tab"), tr("Open today’s note"), tr("Bookmarks"),
                 tr("Insert template…"), tr("Unlinked mentions"), tr("Next match"), tr("Horizontal line"), tr("Insert link"),
-                tr("Attach file…"), tr("Add photo…"), tr("Toggle task"), tr("Save"), tr("Rename…"), tr("Copy path"),
+                tr("Attach file…"), tr("Add photo…"), tr("Toggle task"), tr("Undo"), tr("Save"), tr("Rename…"), tr("Copy path"),
                 tr("Delete…"), tr("All open tabs"), tr("Reading view"), tr("Default text size"), tr("Switch vault…"),
                 tr("Sync and conflicts"), tr("Approval history"), tr("AI settings"), tr("About Sanukite"))
             // Other tests leave Vaults behind.
@@ -163,7 +163,7 @@ class NamesTest {
             until("the end of the command") { onMain { !desk.busy } }
             onMain { desk.openReview(false) }
             until("the list of proposals") { onMain { desk.panel == Panel.REVIEW && desk.reviewItems.isNotEmpty() } }
-            look("REVIEW", tr("Select {0}", "$name/一覧.md"), tr("Approve selected"), tr("Select or clear all"))
+            look("REVIEW", tr("Select {0}", "$name/一覧"), tr("Approve selected"), tr("Select or clear all"))
             until("the checked proposals") { onMain { !desk.busy } }
             onMain { desk.selectAllProposals(); desk.processReview("reject") }
             until("the rejection") { onMain { !desk.busy } }

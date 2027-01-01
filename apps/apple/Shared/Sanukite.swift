@@ -41,11 +41,22 @@ struct SanukiteApp: App {
 }
 
 private struct DeskKey: FocusedValueKey { typealias Value = Desk }
+/// What the page shows, for the marks in the View menu. It changes seldom, unlike the desk.
+struct ShownView: Equatable {
+    let mode: Editing
+    let split: Bool
+    var back = false, forward = false
+}
+private struct ShownViewKey: FocusedValueKey { typealias Value = ShownView }
 private struct SidebarKey: FocusedValueKey { typealias Value = Binding<NavigationSplitViewVisibility> }
 extension FocusedValues {
     var desk: Desk? {
         get { self[DeskKey.self] }
         set { self[DeskKey.self] = newValue }
+    }
+    var shownView: ShownView? {
+        get { self[ShownViewKey.self] }
+        set { self[ShownViewKey.self] = newValue }
     }
     var sidebarVisibility: Binding<NavigationSplitViewVisibility>? {
         get { self[SidebarKey.self] }
@@ -59,6 +70,7 @@ extension FocusedValues {
 struct WorkspaceCommands: Commands {
     @ObservedObject var preferences: EditorPreferences
     @FocusedValue(\.desk) private var desk: Desk?
+    @FocusedValue(\.shownView) private var shown: ShownView?
     @FocusedBinding(\.sidebarVisibility) private var sidebar: NavigationSplitViewVisibility?
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @Environment(\.openWindow) private var openWindow
@@ -67,12 +79,12 @@ struct WorkspaceCommands: Commands {
         // ⌘N creates a note, as on the other desktop clients, in place of a new window.
         CommandGroup(replacing: .newItem) {
             Group {
-                item(.newNote)
+                item(.newNote).disabled(noWindow)
                 if supportsMultipleWindows { item(.newWindow) }
-                item(.newFolder)
-                item(.openNote)
+                item(.newFolder).disabled(desk == nil)
+                item(.openNote).disabled(noWindow)
                 Divider()
-            }.disabled(desk == nil)
+            }
             Group {
                 item(.save)
                 item(.rename)
@@ -84,10 +96,10 @@ struct WorkspaceCommands: Commands {
         }
         CommandGroup(before: .sidebar) {
             Group {
-                item(.live)
-                item(.source)
-                item(.split)
-                item(.read)
+                view(.live, on: shown?.mode == .live)
+                view(.source, on: shown?.mode == .source)
+                view(.split, on: shown?.split == true)
+                view(.read, on: shown?.mode == .read)
                 item(.toggleReading)
             }.disabled(desk == nil)
             // iPadOS has this command and its shortcut in the menu of every split view, and
@@ -151,11 +163,13 @@ struct WorkspaceCommands: Commands {
                 Divider()
             }.disabled(desk == nil)
             Group {
-                item(.back)
-                item(.forward)
+                item(.back).disabled(shown?.back != true)
+                item(.forward).disabled(shown?.forward != true)
                 item(.link)
                 item(.toggle)
                 item(.task)
+                item(.lineUp).disabled(desk?.mode == .read)
+                item(.lineDown).disabled(desk?.mode == .read)
                 item(.attach)
                 Divider()
             }.disabled(desk == nil)
@@ -175,9 +189,40 @@ struct WorkspaceCommands: Commands {
     @MainActor private func item(_ command: AppCommand) -> some View {
         Button(tr(command.menuName)) { run(command) }.keyboardShortcut(preferences.menuKey(command))
     }
+    /// A view with a mark while it is the one on the page.
+    @MainActor private func view(_ command: AppCommand, on: Bool) -> some View {
+        Toggle(tr(command.menuName), isOn: Binding(get: { on }, set: { _ in run(command) }))
+            .keyboardShortcut(preferences.menuKey(command))
+    }
+    /// Without a window, a Mac opens one for a command that begins something.
+    private var noWindow: Bool {
+        #if os(macOS)
+        return false
+        #else
+        return desk == nil
+        #endif
+    }
     @MainActor private func run(_ command: AppCommand) {
-        if command == .newWindow { openWindow(id: "notes") }
-        desk?.run(command, preferences)
+        if command == .newWindow {
+            openWindow(id: "notes")
+            return
+        }
+        if let desk {
+            desk.run(command, preferences)
+            return
+        }
+        #if os(macOS)
+        // The settings can be in front of the window of the notes.
+        if let last = preferences.front, let window = (last.sourceEditor as? Editor.Coordinator)?.view?.window,
+           window.isVisible || window.isMiniaturized {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            last.run(command, preferences)
+            return
+        }
+        preferences.waiting = command
+        openWindow(id: "notes")
+        #endif
     }
 }
 
@@ -187,10 +232,20 @@ struct Workspace: View {
     @EnvironmentObject private var preferences: EditorPreferences
     @SceneStorage("workspace.sidebarHidden") private var sidebarHidden: Bool?
     @SceneStorage("workspace.inspector") private var inspector = false
+    @State private var room = SideRoom()
     #if os(iOS)
     @StateObject private var store = Store()
     @Environment(\.horizontalSizeClass) private var size
+    @Environment(\.verticalSizeClass) private var height
     #endif
+    /// The keyboard on the screen leaves only a few lines of a low window for the text.
+    private var low: Bool {
+        #if os(iOS)
+        desk.editorFocused && !RealKeys.ready && (height == .compact || (room.window.height > 0 && room.window.height < 480))
+        #else
+        false
+        #endif
+    }
 
     private var compact: Bool {
         #if os(iOS)
@@ -201,19 +256,42 @@ struct Workspace: View {
     }
     // A compact window has no sidebar column to toggle.
     private var sidebar: Binding<NavigationSplitViewVisibility>? { compact ? nil : visibleSidebar }
+    // An iPad puts the sidebar over the text by itself where the window is upright. It closes again there, so the
+    // choice for a wide window stays.
+    private var sidebarCovers: Bool {
+        #if os(iOS)
+        room.isUpright
+        #else
+        false
+        #endif
+    }
+    private var outlineCovers: Bool {
+        room.outlineCovers(besideSidebar: !sidebarCovers && sidebarHidden != true)
+    }
     private var visibleSidebar: Binding<NavigationSplitViewVisibility> {
         Binding(get: {
             if desk.focusMode { return .detailOnly }
+            if sidebarCovers { return desk.cover == .sidebar ? .all : .detailOnly }
             guard let sidebarHidden else { return .automatic }
             return sidebarHidden ? .detailOnly : .all
         }, set: { value in
-            if !desk.focusMode && !compact { sidebarHidden = value == .automatic ? nil : value == .detailOnly }
+            guard !desk.focusMode && !compact else { return }
+            if sidebarCovers {
+                let cover = value == .detailOnly ? nil : SidePart.sidebar
+                if desk.cover != cover { desk.cover = cover }
+            } else { sidebarHidden = value == .automatic ? nil : value == .detailOnly }
         })
     }
     private var visibleInspector: Binding<Bool> {
-        Binding(get: { inspector && !desk.focusMode }, set: { value in
-            if !desk.focusMode && !compact { inspector = value }
+        Binding(get: { inspector && !desk.focusMode && !outlineCovers }, set: { value in
+            if !desk.focusMode && !compact && !outlineCovers { inspector = value }
         })
+    }
+    private func turnOutline() {
+        if compact { desk.present(.outline) }
+        else if outlineCovers { desk.cover = desk.cover == .outline ? nil : .outline }
+        else { inspector = desk.focusMode || !inspector }
+        if desk.focusMode { desk.focusMode = false }
     }
 
     var body: some View {
@@ -235,20 +313,37 @@ struct Workspace: View {
                         .modifier(FolderDrop(desk: desk, folder: ""))
                         Library(desk: desk)
                     }
-                    .navigationSplitViewColumnWidth(min: 210, ideal: 265, max: 420)
+                    .modifier(EscapeToText(desk: desk))
+                    .modifier(Measured { if $0.width > 100, room.sidebar != $0.width { room.sidebar = $0.width } })
+                    .navigationSplitViewColumnWidth(min: SideRoom.narrowestSidebar, ideal: 265, max: room.widestSidebar)
                 } detail: {
-                    paper.inspector(isPresented: visibleInspector) {
-                        Outline(desk: desk).inspectorColumnWidth(min: 190, ideal: 250, max: 360)
-                    }
+                    paper
+                        .overlay {
+                            if desk.cover == .outline { CoverPanel(desk: desk, width: 280) { Outline(desk: desk) } }
+                        }
+                        .inspector(isPresented: visibleInspector) {
+                            Outline(desk: desk)
+                                .modifier(EscapeToText(desk: desk))
+                                .modifier(Measured { if $0.width > 100, room.outline != $0.width { room.outline = $0.width } })
+                                .inspectorColumnWidth(min: 190, ideal: 250, max: 360)
+                        }
                 }
             }
         }
+        .background {
+            // The keyboard does not make the window lower.
+            Color.clear.modifier(Measured { if room.window != $0 { room.window = $0 } }).ignoresSafeArea()
+        }
+        .onChange(of: outlineCovers) { _, covers in if !covers, desk.cover == .outline { desk.cover = nil } }
+        .onChange(of: sidebarCovers) { _, covers in if !covers, desk.cover == .sidebar { desk.cover = nil } }
         .modifier(WindowState(desk: desk, wide: !compact, sidebar: sidebar))
         #if os(iOS)
         .modifier(QuickEntryGate(desk: desk))
         .background { ChangedKeys(desk: desk) }
         #endif
         .focusedSceneValue(\.desk, desk)
+        .focusedSceneValue(\.shownView, ShownView(mode: desk.mode, split: desk.splitPreview && desk.wide && !desk.focusMode,
+                                                      back: !desk.stack.isEmpty, forward: !desk.ahead.isEmpty))
         .focusedSceneValue(\.sidebarVisibility, sidebar)
         .modifier(NewLinkPrompt(desk: desk, inPanel: false))
         .modifier(DeletionPrompt(desk: desk, inPanel: false))
@@ -301,25 +396,34 @@ struct Workspace: View {
             #endif
             await desk.cloud.start(core: desk.core)
         }
+        .task(id: listens ? desk.syncID : nil) { if listens { await desk.listen() } }
         .task(id: phase == .active && desk.canWatch ? desk.syncID : nil) {
             if phase == .active && desk.canWatch { await desk.watch() }
         }
     }
 
+    /// Whether other programs are listened to. A Mac shows windows that are not in front.
+    private var listens: Bool {
+        #if os(iOS)
+        phase == .active && desk.ready
+        #else
+        desk.ready
+        #endif
+    }
+
     private var paper: some View {
         VStack(spacing: 0) {
-            PaperHeader(desk: desk, compact: compact)
+            PaperHeader(desk: desk, compact: compact, low: low).environment(\.barHeight, low ? 34 : Look.bar)
             Divider()
-            if !desk.focusMode && desk.visibleTabs.count > 1 {
+            if !low && !desk.focusMode && desk.visibleTabs.count > 1 {
                 NoteTabs(desk: desk)
                 Divider()
             }
             PaperStage(desk: desk, assistant: desk.assistant, compact: compact)
-            if desk.panel == nil { Notices(desk: desk) }
-            Divider()
-            PaperBar(desk: desk, compact: compact) {
-                if compact { desk.present(.outline) } else { inspector = desk.focusMode || !inspector }
-                desk.focusMode = false
+            if desk.panel == nil && !desk.problem.isEmpty { Notice(desk: desk) }
+            if !low {
+                Divider()
+                PaperBar(desk: desk, compact: compact, outline: turnOutline)
             }
         }
         #if os(iOS)
@@ -362,19 +466,26 @@ struct Workspace: View {
     }
 }
 
+/// The headings of the note above, and the links below. Each of the two scrolls by itself, so that a long outline
+/// leaves the links in reach.
 struct Outline: View {
     @ObservedObject var desk: Desk
     var body: some View {
-        List {
-            Section(tr("Outline")) {
-                if desk.structure.headings.isEmpty { hint(tr("The headings of this note appear here.")) }
-                ForEach(desk.structure.headings, id: \.start) { heading in
-                    Button(heading.title) { desk.jump(heading.start) }
-                }
+        GeometryReader { area in
+            VStack(alignment: .leading, spacing: 0) {
+                HeadingList(desk: desk, part: desk.part, most: area.size.height / 2)
+                Divider()
+                links
             }
+        }
+    }
+    private var links: some View {
+        List {
             if !desk.choices.isEmpty {
                 Section(tr("Choose Link Destination")) {
-                    ForEach(desk.choices, id: \.self) { path in Button(path) { desk.chooseLink(path) } }
+                    ForEach(desk.choices, id: \.self) { path in
+                        Button { desk.chooseLink(path) } label: { EntryName(path) }
+                    }
                 }
             }
             Section(tr("Links")) {
@@ -382,7 +493,7 @@ struct Outline: View {
                     hint(tr("Links that you write in this note appear here."))
                 }
                 ForEach(Array(Set(desk.structure.links.map(\.target))).sorted(), id: \.self) { link in
-                    Button(link) { desk.resolve(link) }
+                    Button(Markdown.shownTarget(link)) { desk.resolve(link) }
                 }
                 ForEach(Array(Set(desk.structure.web.map(\.address))).sorted(), id: \.self) { address in
                     Button(address) { desk.open(WebLink(address: address, start: 0, end: 0)) }
@@ -391,11 +502,11 @@ struct Outline: View {
             Section(tr("Backlinks ({0})", desk.incoming.notes)) {
                 if desk.incoming.notes == 0 { hint(tr("Notes that link to this one appear here.")) }
                 ForEach(desk.incoming.byNote) { note in
-                    Button(note.path) { desk.go(note.path) }
+                    let entry = VaultEntry(path: note.path, kind: .note)
+                    Button(entry.title) { desk.visit(note.path) }.help(entry.hint)
                     ForEach(note.sentences, id: \.matchStart) { sentence in
-                        Button { desk.go(sentence.path, matching: sentence.hit) } label: {
-                            (Text(verbatim: sentence.lead) + Text(verbatim: sentence.name).bold()
-                                + Text(verbatim: sentence.tail))
+                        Button { desk.visit(sentence.path, matching: sentence.hit) } label: {
+                            FoundWords(lead: sentence.lead, name: sentence.name, tail: sentence.tail)
                                 .font(.callout).lineLimit(4).padding(.leading, 12)
                                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
@@ -412,6 +523,54 @@ struct Outline: View {
     private func hint(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.muted) }
 }
 
+/// The heading of the part that is on the screen has the colour of what is active, and stays in sight here.
+private struct HeadingList: View {
+    @ObservedObject var desk: Desk
+    @ObservedObject var part: PagePart
+    /// The largest height. A short list takes only what it needs.
+    let most: CGFloat
+    #if os(macOS)
+    private let row: CGFloat = 28
+    #else
+    @ScaledMetric private var row: CGFloat = 44
+    #endif
+
+    var body: some View {
+        let headings = desk.structure.headings
+        VStack(alignment: .leading, spacing: 4) {
+            Text(tr("Outline")).font(.headline).accessibilityAddTraits(.isHeader)
+                .padding(.horizontal).padding(.top, 10)
+            if headings.isEmpty {
+                Text(tr("The headings of this note appear here.")).font(.callout).foregroundStyle(.muted)
+                    .padding(.horizontal).padding(.bottom, 10)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(headings.indices, id: \.self) { index in line(headings[index], active: index == part.heading) }
+                        }
+                    }
+                    .frame(height: max(row, min(row * CGFloat(headings.count), most - row * 1.5)))
+                    .onChange(of: part.heading, initial: true) { _, index in
+                        if let index { proxy.scrollTo(index) }
+                    }
+                }
+            }
+        }
+    }
+    private func line(_ heading: Heading, active: Bool) -> some View {
+        Button { desk.jump(heading.start) } label: {
+            Text(verbatim: heading.shown).fontWeight(active ? .semibold : .regular)
+                .foregroundStyle(active ? Color.jade : Color.primary)
+                .lineLimit(2).padding(.horizontal)
+                .frame(maxWidth: .infinity, minHeight: row, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
 private struct NewLinkPrompt: ViewModifier {
     @ObservedObject var desk: Desk
     let inPanel: Bool
@@ -420,7 +579,7 @@ private struct NewLinkPrompt: ViewModifier {
         let presented = Binding(get: { path != nil }, set: { shown in
             if !shown, path == desk.missingLink { desk.missingLink = nil }
         })
-        content.alert(tr("Create note “{0}”?", path ?? ""), isPresented: presented, presenting: path) { name in
+        content.alert(tr("Create note “{0}”?", path.map { VaultEntry(path: $0, kind: .note).shown } ?? ""), isPresented: presented, presenting: path) { name in
             Button(tr("Create")) { desk.createLinkedNote(name) }
             Button(tr("Cancel"), role: .cancel) {}
         }
@@ -436,18 +595,18 @@ private struct DeletionPrompt: ViewModifier {
             if !shown, request?.id == desk.deletion?.id { desk.deletion = nil }
         })
         let untitled = request?.entry.kind == .note && request?.version.isEmpty == true
-        let title = untitled ? tr("Delete this note?") : tr("Delete “{0}”?", request?.entry.path ?? "")
+        let title = untitled ? tr("Delete this note?") : request?.entry.kind == .attachment ? tr("Delete attachment?")
+            : tr("Delete “{0}”?", request?.entry.title ?? "")
         content.alert(title, isPresented: presented, presenting: request) { item in
             Button(tr("Cancel"), role: .cancel) {}
-            Button(tr("Delete"), role: .destructive) { desk.remove(item) }
+            Button(tr("Delete"), role: .destructive) { desk.remove(item) }.keyboardShortcut(.defaultAction)
         } message: { item in
             if item.entry.kind == .folder {
                 Text(tr("Only empty folders can be deleted."))
-            } else if item.entry.kind == .attachment {
-                Text((desk.linked || desk.core.external ? tr("This file will also be deleted on synced devices.") + " " : "")
-                    + tr("It can be brought back only while the notice about it is there."))
-            } else if !item.version.isEmpty && (desk.linked || desk.core.external) {
-                Text(tr("This note will also be deleted on synced devices."))
+            } else if !item.version.isEmpty {
+                // The name of a note is in the title already.
+                let name = item.entry.kind == .attachment ? item.entry.path + "\n" : ""
+                Text(verbatim: name + item.consequences(synced: desk.linked || desk.core.external))
             }
         }
     }
@@ -468,6 +627,7 @@ enum FileChoice: Equatable {
 
 struct Panels: View {
     @ObservedObject var desk: Desk
+    @EnvironmentObject private var preferences: EditorPreferences
     #if os(iOS)
     @EnvironmentObject private var store: Store
     #endif
@@ -482,10 +642,15 @@ struct Panels: View {
                     content(panel).navigationTitle(panel.title)
                 }
                 if desk.busy { ProgressView() }
-                Notices(desk: desk)
+                if !desk.problem.isEmpty { Notice(desk: desk) }
             }
+            .overlay(alignment: .bottom) { PassingNews(desk: desk) }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(tr("Close")) { desk.closePanel() }.disabled(desk.busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    // Escape closes the panel, unless the list of the keys waits for one.
+                    Button(tr("Close")) { desk.closePanel() }.disabled(desk.busy)
+                        .keyboardShortcut(preferences.recordingKey ? nil : KeyboardShortcut.cancelAction)
+                }
             }
         }
         .quickLookPreview(Binding(get: { desk.panel != nil ? desk.quickLook : nil },
@@ -555,7 +720,7 @@ struct Panels: View {
                         Text(verbatim: list.source).font(.caption).textSelection(.enabled)
                     }
                     Section(tr("Results ({0})", list.items.count)) {
-                        if list.items.isEmpty { Text(tr("No results in the selection")) }
+                        if list.items.isEmpty { Text(tr("No results in the selection")).foregroundStyle(.muted) }
                         ForEach(list.items.indices, id: \.self) { index in
                             let item = list.items[index]
                             VStack(alignment: .leading, spacing: 4) {
@@ -585,7 +750,7 @@ struct Panels: View {
             List {
                 if desk.records.count > 1 { KeepAllButton(desk: desk) }
                 ForEach(desk.records) { record in
-                    Section(record.path ?? desk.note.path) { Conflict(desk: desk, record: record) }
+                    Section(VaultEntry(file: record.path ?? desk.note.path).shown) { Conflict(desk: desk, record: record) }
                 }
             }
         case .ads:
@@ -603,6 +768,8 @@ struct Conflict: View {
     let record: Version
     @State private var merged = ""
     @State private var pending: String?
+    /// What the text for a merge by hand begins with.
+    private var beginning: String { record.local ?? record.remote ?? "" }
     private var decision: String {
         switch pending {
         case "local": return tr("Use this device’s version?")
@@ -632,7 +799,10 @@ struct Conflict: View {
         Button(tr("Use the Synced One")) { pending = "remote" }
         if record.choices?.contains("manual") == true {
             Text(tr("Merge by Hand")).font(.headline)
-            TextEditor(text: $merged).frame(minHeight: 120).onAppear { merged = record.local ?? record.remote ?? "" }
+            TextEditor(text: $merged).frame(minHeight: 120)
+                .onAppear { merged = desk.merges[desk.mergeKey(record)] ?? beginning }
+                // It comes back with the conflict, however the panel was closed.
+                .onChange(of: merged) { _, text in desk.merges[desk.mergeKey(record)] = text == beginning ? nil : text }
                 .accessibilityLabel(tr("Merged Text"))
             Button(tr("Save Merge")) { pending = "manual" }
         }

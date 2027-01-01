@@ -1,13 +1,51 @@
 import SwiftUI
 
+/// The name of a note or a file, with its folder below it in small letters.
+struct EntryName: View {
+    let entry: VaultEntry
+    init(_ path: String) { entry = VaultEntry(file: path) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: entry.title).oneLine()
+            if !entry.parent.isEmpty { Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).oneLine() }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+}
+
+/// What an empty list says, in the middle of its room.
+struct EmptyLine: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(verbatim: text).foregroundStyle(.muted).multilineTextAlignment(.center)
+            .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// A piece of a note with the words that were found in it.
+struct FoundWords: View {
+    let lead, name, tail: String
+    var body: some View {
+        Text(verbatim: lead) + Text(verbatim: name).bold() + Text(verbatim: tail)
+    }
+}
+
 struct SearchHitLabel: View {
     let hit: Hit
 
     var body: some View {
+        let entry = VaultEntry(path: hit.path, kind: .note)
         VStack(alignment: .leading, spacing: 5) {
-            Text(verbatim: hit.path).font(.body.weight(.medium)).lineLimit(2)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(verbatim: entry.title).font(.body.weight(.medium)).lineLimit(2).layoutPriority(1)
+                if !entry.parent.isEmpty {
+                    Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).lineLimit(1).truncationMode(.middle)
+                }
+            }
             if !hit.snippet.isEmpty {
-                Text(verbatim: hit.snippet).font(.caption).foregroundStyle(.muted).lineLimit(3)
+                FoundWords(lead: hit.lead, name: hit.name, tail: hit.tail)
+                    .font(.caption).foregroundStyle(.muted).lineLimit(3)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -40,7 +78,7 @@ struct UnlinkedMentions: View {
             } else if let page {
                 if page.items.isEmpty { Text(tr("No results")).foregroundStyle(.muted) }
                 ForEach(page.items) { hit in
-                    Button { desk.go(hit.path, matching: hit) } label: { SearchHitLabel(hit: hit) }
+                    Button { desk.visit(hit.path, matching: hit) } label: { SearchHitLabel(hit: hit) }
                         .buttonStyle(.plain).disabled(desk.busy)
                 }
                 if !cursors.isEmpty || page.next?.isEmpty == false {
@@ -84,27 +122,71 @@ struct ResultSearch: View {
     let paths: [String]
     @Binding var selected: String?
     var autofocus = false
+    /// The rows for the present words are still on their way. Those that are there belong to other words.
+    var searching = false
+    /// How a screen reader names a row.
+    var spoken: (String) -> String = { $0 }
     let open: (String) -> Void
     @FocusState private var focused: Bool
+    /// Return was pressed before the rows came.
+    @State private var hurried = false
+    /// The words changed since the rows came, and this row was the chosen one then.
+    @State private var outdated = false
+    @State private var former: String?
 
     var body: some View {
+        HStack(spacing: 4) {
+            field
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    focused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.muted)
+                        .frame(minWidth: Look.target, minHeight: Look.target).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr("Clear Search")).help(tr("Clear Search"))
+            }
+        }
+    }
+    private var field: some View {
         TextField(title, text: $query)
             .focused($focused)
             .textFieldStyle(.roundedBorder)
             .autocorrectionDisabled()
             .submitLabel(.search)
             .onAppear { if autofocus { focused = true } }
-            .onChange(of: paths, initial: true) { _, paths in
-                if let selected, paths.contains(selected) { return }
-                selected = paths.first
+            .onChange(of: paths, initial: true) { _, _ in
+                arrive()
+                if !searching { outdated = false }
             }
-            .onChange(of: query) { _, _ in selected = paths.first }
+            .onChange(of: query) { _, _ in
+                hurried = false
+                outdated = searching
+                former = selected
+                if !searching { selected = paths.first }
+            }
+            .onChange(of: searching) { _, searching in
+                guard !searching else { return }
+                arrive()
+                outdated = false
+                guard hurried else { return }
+                hurried = false
+                if let first = paths.first { open(first) }
+            }
             .onKeyPress(.upArrow) { move(-1) }
             .onKeyPress(.downArrow) { move(1) }
             .onSubmit {
-                if let selected, paths.contains(selected) { open(selected) }
+                if searching, paths.isEmpty || (outdated && selected == former) { hurried = true }
+                else if let selected, paths.contains(selected) { open(selected) }
                 else if let first = paths.first { open(first) }
             }
+    }
+    /// The rows for new words begin at the first one, unless somebody has chosen another since.
+    private func arrive() {
+        if let selected, paths.contains(selected), !outdated || selected != former { return }
+        selected = paths.first
     }
 
     private func move(_ direction: Int) -> KeyPress.Result {
@@ -113,7 +195,9 @@ struct ResultSearch: View {
         if (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true { return .ignored }
         #endif
         let current = selected.flatMap { paths.firstIndex(of: $0) } ?? 0
-        selected = paths[(current + direction + paths.count) % paths.count]
+        let next = paths[(current + direction + paths.count) % paths.count]
+        selected = next
+        announce(spoken(next))
         return .handled
     }
 }
@@ -130,11 +214,13 @@ struct TagBrowser: View {
     @State private var selected: String?
     @State private var tags: [VaultTag] = []
     @State private var loading = true
+    /// The words that the rows belong to.
+    @State private var answered = ""
 
     var body: some View {
         VStack {
-            ResultSearch(title: tr("Search Tags"), query: $query, paths: loading ? [] : tags.map(\.tag),
-                         selected: $selected, open: desk.searchTag)
+            ResultSearch(title: tr("Search Tags"), query: $query, paths: tags.map(\.tag),
+                         selected: $selected, searching: loading || answered != query) { desk.searchTag($0) }
                 .padding(.horizontal)
             ScrollViewReader { proxy in
                 List(tags) { item in
@@ -147,19 +233,26 @@ struct TagBrowser: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(item.tag == selected ? .isSelected : [])
                     .listRowBackground(item.tag == selected ? Color.jade.opacity(0.15) : Color.clear)
                 }
                 .onChange(of: selected) { _, tag in if let tag { proxy.scrollTo(tag) } }
-                .disabled(loading || desk.busy)
+                .disabled(desk.busy)
                 .overlay {
-                    if loading { ProgressView() }
-                    else if tags.isEmpty { Text(query.isEmpty ? tr("No tags yet. Write # and a word in a note.") : tr("No results")).foregroundStyle(.muted) }
+                    if loading && tags.isEmpty { ProgressView() }
+                    else if tags.isEmpty { EmptyLine(query.isEmpty ? tr("No tags yet. Write # and a word in a note.") : tr("No results")) }
                 }
             }
         }
         .task(id: [query, desk.syncID.uuidString, desk.note.version, String(desk.indexing)]) {
             loading = true
-            defer { if !Task.isCancelled { loading = false } }
+            let asked = query
+            defer {
+                if !Task.isCancelled {
+                    loading = false
+                    answered = asked
+                }
+            }
             do {
                 if !query.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
                 let filter = query.trimmingCharacters(in: .whitespacesAndNewlines)

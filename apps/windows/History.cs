@@ -31,7 +31,7 @@ public sealed partial class Workspace
             if (entry == null) return;
             if (step == VersionStep.Discard)
             {
-                if (!await Confirm(Tr("Discard draft"), Label(Tr("This cannot be undone.")), Tr("Discard"))) continue;
+                if (!await Confirm(Tr("Discard draft"), Label(Tr("This cannot be undone.")), Tr("Discard"), final: true)) continue;
                 await DropDraft(entry);
                 first.Remove(entry);
                 continue;
@@ -159,6 +159,8 @@ public sealed partial class Workspace
         async Task Show()
         {
             int stamp = ++ticket;
+            // The buttons are about the version that is shown, so they wait for the one that comes.
+            if (shown != null) shown.IsPrimaryButtonEnabled = shown.IsSecondaryButtonEnabled = discard.IsEnabled = false;
             if (list.SelectedIndex < 0 || list.SelectedIndex >= entries.Count) return;
             var entry = entries[list.SelectedIndex];
             Note? note = null;
@@ -169,13 +171,14 @@ public sealed partial class Workspace
             var changes = note == null ? null : await owner.Call<Comparison>("compare", new() { ["before"] = note.Text, ["after"] = entry.Text });
             if (stamp != ticket || closed || owner != vault || shown == null) return;
             (chosen, now, compared) = (entry, note, changes);
-            place.Text = entry.Path;
+            place.Text = PlainPath(entry.Path);
             if (page.IsEnabled != (changes != null))
             {
                 page.IsEnabled = changes != null;
                 page.SelectedIndex = changes == null ? 1 : 0;
             }
             discard.Visibility = Visible(entry.Draft != null);
+            discard.IsEnabled = true;
             shown.IsPrimaryButtonEnabled = note != null && note.Text != entry.Text;
             shown.IsSecondaryButtonEnabled = true;
             ShowPage();
@@ -193,7 +196,7 @@ public sealed partial class Workspace
         // The core hands over 100 versions at a time, the latest first.
         async Task Load()
         {
-            older.IsEnabled = false;
+            Enable(older, false, () => list.Focus(FocusState.Programmatic));
             var rows = path == null ? [] : await owner.Call<Revision[]>("history", new() { ["path"] = path, ["before"] = before });
             if (closed || owner != vault || shown == null) return;
             foreach (var row in rows) Add(new(path!, When(row), row.Text));

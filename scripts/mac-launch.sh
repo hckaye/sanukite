@@ -637,13 +637,13 @@ keys menu 'ノートを開く'
 await opened
 ui focus AXTextField 'ノートを検索'
 keys type 'written by the command'
-await ui press AXButton 'from the command line.md, written by the command line'
+await ui press AXButton 'from the command line, written by the command line'
 await closed
 await ui has AXTextArea 'written by the command line' within
 # Going back shows the note with the link, and the list of notes over it again.
 keys menu '戻る'
 await opened
-await ui has AXButton 'from the command line.md, written by the command line'
+await ui has AXButton 'from the command line, written by the command line'
 await ui press AXButton '閉じる' last
 await closed
 await ui has AXTextArea '[[from the command line]]' within
@@ -673,17 +673,14 @@ STAGE
 
 attempt 'Opening the panel that asks an AI tool on a Mac without such a tool' <<'STAGE'
 ui press AXButton 'AI パネル'
-await ui has AXTextField 'メッセージ'
-ui focus AXTextField 'メッセージ'
-keys type '15 asked without a tool'
-await ui has AXPopUpButton 'Codex（未インストール）'
+await ui has AXButton 'AI 設定'
 ui dump
-if ui press AXButton '送信' > /dev/null 2>&1; then
-    echo 'The request can be sent although the tool is not installed'
+if ui has AXTextField 'メッセージ' > /dev/null 2>&1; then
+    echo 'The panel asks for a message although no tool is installed'
     exit 1
 fi
 ui press AXButton '閉じる' last
-asked() { ui has AXTextField 'メッセージ' > /dev/null 2>&1; }
+asked() { ui has AXButton 'AI 設定' > /dev/null 2>&1; }
 left() { ! asked; }
 await left
 STAGE

@@ -1,8 +1,103 @@
 import Foundation
 
-struct NoteEmbed: Decodable {
+struct NoteEmbed: Decodable, Equatable {
     let target, path, text: String
     let truncated: Bool
+    /// The looks of the text, by their places in `shown`.
+    var looks = Markdown()
+    private enum CodingKeys: String, CodingKey { case target, path, text, truncated }
+
+    init(target: String, path: String, text: String, truncated: Bool) {
+        self.target = target
+        self.path = path
+        self.text = text
+        self.truncated = truncated
+    }
+    static func == (one: NoteEmbed, other: NoteEmbed) -> Bool {
+        one.target == other.target && one.path == other.path && one.text == other.text && one.truncated == other.truncated
+    }
+    private var body: String { text.trimmingCharacters(in: .newlines) }
+    /// The text as a page shows it.
+    var shown: String {
+        (body.isEmpty ? tr("(Empty note)") : body) + (truncated ? "\n" + tr("Partial preview") : "")
+    }
+    /// What else the page draws in it comes later than the text.
+    var waits: Bool { !looks.math.isEmpty || looks.hasPictures }
+    /// The notes for some targets, with their looks. Without them a text stays as it is written.
+    static func read(_ targets: [String], path: String, core: Core) throws -> [NoteEmbed] {
+        try core.decoded([NoteEmbed].self, "noteEmbeds", ["path": path, "targets": targets]).map { found in
+            var found = found
+            if !found.body.isEmpty, let looks = try? core.parse(found.body, path: found.path) { found.looks = looks }
+            return found
+        }
+    }
+    /// The words for a note in the source of its link: the other name, or the target.
+    static func name(_ raw: String) -> String {
+        let inside = raw.dropFirst(3).dropLast(2)
+        guard let bar = inside.firstIndex(of: "|") else { return String(inside) }
+        return String(inside[inside.index(after: bar)...])
+    }
+}
+
+/// The notes that live preview shows in the open one. The page asks for those on the screen, and is drawn again
+/// when they are ready. Without an entry the link stays as it is written.
+@MainActor final class EmbedBook {
+    var changed: () -> Void = {}
+    private var known: [String: NoteEmbed] = [:]
+    private var asked: Set<String> = []
+    private var wishes: [String] = []
+    private var task: Task<Void, Never>?
+
+    var shows: Bool { !known.isEmpty }
+    func preview(_ target: String, path: String, core: Core) -> NoteEmbed? {
+        if asked.insert(target).inserted {
+            wishes.append(target)
+            begin(path, core)
+        }
+        return known[target]
+    }
+    /// Another note is on the page.
+    func forget() {
+        task?.cancel()
+        task = nil
+        known = [:]
+        asked = []
+        wishes = []
+    }
+    /// Other notes may have changed. What is shown stays until the new text is there.
+    func renew(path: String, core: Core) {
+        guard !asked.isEmpty else { return }
+        wishes = Array(asked)
+        begin(path, core)
+    }
+
+    private func begin(_ path: String, _ core: Core) {
+        if task == nil { task = Task { [weak self] in await self?.load(path, core) } }
+    }
+    private func load(_ path: String, _ core: Core) async {
+        // The rest of the page adds its notes first.
+        await Task.yield()
+        var news = false
+        while !Task.isCancelled, !wishes.isEmpty {
+            // The core answers for eight at a time.
+            let part = Array(wishes.prefix(8))
+            wishes.removeFirst(part.count)
+            let answer = await Task.detached(priority: .userInitiated) { () -> [NoteEmbed] in
+                (try? NoteEmbed.read(part, path: path, core: core)) ?? []
+            }.value
+            guard !Task.isCancelled else { return }
+            for target in part {
+                let found = answer.first { $0.target == target }
+                if known[target] != found {
+                    known[target] = found
+                    news = true
+                }
+            }
+        }
+        guard !Task.isCancelled else { return }
+        task = nil
+        if news { changed() }
+    }
 }
 
 extension Markdown {
@@ -32,7 +127,7 @@ struct EmbeddedReading {
     let blocks: [Block]
 
     init?(source: NSString, parsed: Markdown, links: [NoteLink], previews: [NoteEmbed]) {
-        var blocks: [Block] = []
+        var blocks: [Block] = [], notes: [(NoteEmbed, Int)] = []
         var previous = 0, extra = 0, result = ""
         for link in links {
             guard let preview = previews.first(where: { $0.target == link.target }) else { continue }
@@ -41,12 +136,10 @@ struct EmbeddedReading {
                                 for: NSRange(location: link.end - 1, length: 1))
             guard end >= previous else { continue }
             result += source.substring(with: NSRange(location: previous, length: end - previous))
-            var body = preview.text.trimmingCharacters(in: .newlines)
-            if body.isEmpty { body = tr("(Empty note)") }
-            if preview.truncated { body += "\n" + tr("Partial preview") }
-            let insertion = "\n" + body
+            let insertion = "\n" + preview.shown
             let range = NSRange(location: end + extra, length: insertion.utf16.count)
             blocks.append(Block(offset: end, range: range))
+            notes.append((preview, range.location + 1))
             result += insertion
             previous = end
             extra += range.length
@@ -56,16 +149,47 @@ struct EmbeddedReading {
         self.blocks = blocks
         text = result
         func shifted(_ index: Int) -> Int { Self.displayOffset(index, blocks: blocks) }
-        // Never parse inserted text. A nested embed or link stays literal.
         var display = Markdown()
         display.spans = parsed.spans.map { Span(kind: $0.kind, start: shifted($0.start), end: shifted($0.end)) }
         display.links = parsed.links.map { NoteLink(target: $0.target, start: shifted($0.start), end: shifted($0.end)) }
         display.web = parsed.web.map { WebLink(address: $0.address, start: shifted($0.start), end: shifted($0.end)) }
-        display.headings = parsed.headings.map { Heading(title: $0.title, start: shifted($0.start)) }
+        display.headings = parsed.headings.map { Heading(title: $0.title, plain: $0.plain, start: shifted($0.start)) }
         display.tables = parsed.tables.compactMap { $0.moved(shifted) }
         display.math = parsed.math.compactMap { $0.moved(shifted) }
+        display.names = parsed.names.map { $0.moved(shifted) }
+        display.entities = parsed.entities.map { $0.moved(shifted) }
+        display.callouts = parsed.callouts.map { $0.moved(shifted) }
+        display.long = parsed.long.map { NSRange(location: shifted($0.location), length: $0.length) }
+        // The looks of the other notes. A note inside one of them stays a link, and the outline is that of the open one.
+        for (note, place) in notes {
+            func moved(_ index: Int) -> Int { index + place }
+            display.spans += note.looks.spans.map { Span(kind: $0.kind, start: moved($0.start), end: moved($0.end)) }
+            display.links += note.looks.links.map { NoteLink(target: $0.target, start: moved($0.start), end: moved($0.end)) }
+            display.web += note.looks.web.map { WebLink(address: $0.address, start: moved($0.start), end: moved($0.end)) }
+            display.tables += note.looks.tables.compactMap { $0.moved(moved) }
+            display.math += note.looks.math.compactMap { $0.moved(moved) }
+            display.names += note.looks.names.map { $0.moved(moved) }
+            display.entities += note.looks.entities.map { $0.moved(moved) }
+            display.long += note.looks.long.map { NSRange(location: moved($0.location), length: $0.length) }
+        }
+        display.links.sort { $0.start < $1.start }
+        display.names.sort { $0.start < $1.start }
+        display.entities.sort { $0.start < $1.start }
+        display.missing = parsed.missing
         display.buildPaintIndex(length: source.length + extra)
         markdown = display
+    }
+
+    private init(text: String, markdown: Markdown, blocks: [Block]) {
+        self.text = text
+        self.markdown = markdown
+        self.blocks = blocks
+    }
+    /// The same page where a part of the source got another text of the same length, or nil where the length differs.
+    func replacing(_ range: NSRange, with value: String) -> EmbeddedReading? {
+        let place = displayRange(range), whole = text as NSString
+        guard place.length == value.utf16.count, NSMaxRange(place) <= whole.length else { return nil }
+        return EmbeddedReading(text: whole.replacingCharacters(in: place, with: value), markdown: markdown, blocks: blocks)
     }
 
     private static func displayOffset(_ index: Int, blocks: [Block]) -> Int {
@@ -112,20 +236,19 @@ extension Desk {
     func loadEmbeds() async {
         guard !Task.isCancelled else { return }
         guard let request = embedRequest else {
-            if reading != nil { reading = nil }
+            if reading != nil && !keepsReading { reading = nil }
             return
         }
-        if request.indexing && reading != nil { return }
+        if request.indexing && reading != nil && pageIsCurrent { return }
         let current = core, path = note.path, parsed = structure, body = source
         let result = await Task.detached(priority: .userInitiated) { () -> EmbeddedReading? in
             let text = body as NSString
             let links = parsed.embedLinks(in: text)
             guard !links.isEmpty,
-                  let previews = try? current.decoded([NoteEmbed].self, "noteEmbeds",
-                      ["path": path, "targets": links.map(\.target)]), !previews.isEmpty else { return nil }
+                  let previews = try? NoteEmbed.read(links.map(\.target), path: path, core: current), !previews.isEmpty else { return nil }
             return EmbeddedReading(source: text, parsed: parsed, links: links, previews: previews)
         }.value
         guard !Task.isCancelled, request == embedRequest else { return }
-        reading = result
+        if let result { keepReading(result) } else { reading = nil }
     }
 }

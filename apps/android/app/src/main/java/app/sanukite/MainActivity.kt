@@ -20,6 +20,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -44,6 +46,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +72,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         editor = NativeEditor(this, desk)
+        desk.settle = { editor.settle(); editor.snapshot() }
+        desk.hand = editor::take
+        desk.rest = editor::rest
         QuickNoteWidget.refresh(applicationContext)
         // A rotation or a start from the recent apps brings the old intent once more.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) accept(intent)
@@ -86,6 +92,7 @@ class MainActivity : ComponentActivity() {
             }
             AppTheme(dark, desk.strong) {
                 Surface(Modifier.fillMaxSize()) { Workspace(desk, editor, store) }
+                FadeNews(desk, foreground)
                 LaunchedEffect(foreground, desk.canTransfer, desk.provider, desk.vaultName) {
                     if (foreground) desk.watch()
                 }
@@ -96,24 +103,36 @@ class MainActivity : ComponentActivity() {
                         desk.receive(it)
                     }
                 }
-                LaunchedEffect(desk.typing) {
-                    if (desk.typing > 0) {
-                        withFrameNanos { }
-                        editor.requestFocus()
-                        getSystemService(InputMethodManager::class.java)?.showSoftInput(editor, 0)
-                    }
-                }
+                // A rotation does not repeat what was asked for before it.
+                val before = remember { desk.focusing }
+                LaunchedEffect(desk.focusing) { if (desk.focusing != before) focusText(desk.typing) }
                 LaunchedEffect(desk.ready, desk.vaultName) {
                     if (desk.ready) {
                         withFrameNanos { }
                         reportFullyDrawn()
                         store.restore()
                         desk.sync()
+                        desk.lookAtFolder()
                     }
                 }
                 LaunchedEffect(desk.ready, desk.preferences.theme) {
                     if (desk.ready) startInTheme(applicationContext, desk.preferences.theme)
                 }
+            }
+        }
+    }
+    /** Puts the caret into the text once the panel or the dialog before it is gone, and then shows the [keyboard]. */
+    private suspend fun focusText(keyboard: Boolean) {
+        repeat(120) {
+            withFrameNanos { }
+            if (desk.panel == Panel.CLOSED && !desk.busy && editor.isEnabled && editor.hasWindowFocus()) {
+                editor.requestFocus()
+                // A window that has just come back takes a moment to accept the keyboard.
+                if (keyboard) repeat(20) {
+                    if (getSystemService(InputMethodManager::class.java)?.showSoftInput(editor, 0) != false) return
+                    withFrameNanos { }
+                }
+                return
             }
         }
     }
@@ -142,7 +161,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         foreground = true
-        if (desk.ready) { store.restore(); desk.sync(); desk.checkSource() }
+        if (desk.ready) { store.restore(); desk.sync(); desk.lookAtFolder(); desk.checkSource() }
     }
     override fun onPause() {
         foreground = false
@@ -150,16 +169,44 @@ class MainActivity : ComponentActivity() {
         desk.checkpoint(editor.composing)
         super.onPause()
     }
-    override fun onDestroy() { store.close(); super.onDestroy() }
+    override fun onDestroy() {
+        desk.settle = {}
+        desk.hand = {}
+        desk.rest = {}
+        store.close()
+        super.onDestroy()
+    }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && desk.panel == Panel.CLOSED) {
-            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && desk.findOpen) {
-                desk.findOpen = false
-                return true
-            }
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers() &&
+                (event.repeatCount > 0 || escape())) return true
             if (desk.ready && !desk.busy && press(event)) return true
         }
-        return super.dispatchKeyEvent(event)
+        return super.dispatchKeyEvent(event) || undo(event)
+    }
+    /** Esc goes back one step. Menus, dialogs and sheets take it before it comes here. False leaves it to the text,
+     *  where it closes the list of links and lets Tab move the focus. */
+    private fun escape(): Boolean {
+        when {
+            desk.canComplete && editor.hasFocus() && editor.linkSpot != null -> return false
+            desk.findOpen -> desk.findOpen = false
+            desk.wide && desk.focused -> desk.focused = false
+            !editor.hasFocus() -> editor.requestFocus()
+            // Android would go back to the note before.
+            else -> return desk.mode == Mode.READ
+        }
+        return true
+    }
+    /** A button that cannot be pressed any more loses the focus. What it did can still be undone. */
+    private fun undo(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN || desk.panel != Panel.CLOSED || !desk.ready || desk.busy ||
+            desk.mode == Mode.READ || editor.hasFocus() || !event.isCtrlPressed || event.isAltPressed) return false
+        val back = event.keyCode == KeyEvent.KEYCODE_Z && !event.isShiftPressed
+        val again = event.keyCode == KeyEvent.KEYCODE_Z && event.isShiftPressed || event.keyCode == KeyEvent.KEYCODE_Y && !event.isShiftPressed
+        if (!back && !again) return false
+        editor.settle()
+        editor.requestFocus()
+        return editor.onTextContextMenuItem(if (back) android.R.id.undo else android.R.id.redo)
     }
     /** Android shows these beside its own when the person holds the Meta key and presses the slash. */
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
@@ -185,6 +232,11 @@ class MainActivity : ComponentActivity() {
         if (writes && !editor.hasFocus()) return false
         editor.settle()
         editor.snapshot()
+        // Ctrl+Enter opens the link that the caret is on. The other keys are for the task.
+        if (shortcut == Shortcut.ACTIVATE && event.keyCode != KeyEvent.KEYCODE_ENTER && editor.hasFocus()) {
+            editor.activate(links = false)
+            return true
+        }
         return perform(desk, editor, shortcut)
     }
 }
@@ -205,11 +257,11 @@ private fun perform(desk: Desk, editor: NativeEditor, shortcut: Shortcut): Boole
         }
         Shortcut.NEXT_MATCH -> desk.findNext(1)
         Shortcut.PREVIOUS_MATCH -> desk.findNext(-1)
-        Shortcut.RENAME -> if (!desk.external) desk.asking = Entry(desk.note.path) to FileAction.RENAME
-        Shortcut.NEW_FOLDER -> if (!desk.external) desk.asking = Entry("", folder = true) to FileAction.FOLDER
+        Shortcut.RENAME -> desk.asking = Entry(desk.note.path) to FileAction.RENAME
+        Shortcut.NEW_FOLDER -> desk.asking = Entry("", folder = true) to FileAction.FOLDER
         Shortcut.TAB_LEFT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) - 1)
         Shortcut.TAB_RIGHT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) + 1)
-        Shortcut.SAVE -> desk.checkpoint(false)
+        Shortcut.SAVE -> desk.saveNow()
         Shortcut.CLOSE_TAB -> desk.closeTab()
         Shortcut.REOPEN_TAB -> if (desk.canReopen) desk.reopenTab()
         Shortcut.NEXT_TAB -> desk.nextTab(1)
@@ -248,19 +300,23 @@ private fun perform(desk: Desk, editor: NativeEditor, shortcut: Shortcut): Boole
     return true
 }
 
-/** From this width in dp on, the lists stay beside the text. */
-internal const val WIDE = 800
-
 /** A hardware keyboard is there to be used. */
 @Composable private fun hasKeyboard() = LocalConfiguration.current.let {
     it.keyboard == Configuration.KEYBOARD_QWERTY && it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
 }
 
+/** While nobody writes, live preview draws the block with the caret as well. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun Writing(editor: NativeEditor) {
+    val writes = WindowInsets.isImeVisible || hasKeyboard()
+    LaunchedEffect(writes) { editor.writing = writes }
+}
+
 @Composable internal fun Action(label: String, image: ImageVector, run: () -> Unit) =
     IconButton(onClick = run) { Icon(image, label) }
 
-/** The commands that write Markdown. [action] is their name in the core. */
-private enum class EditorTool(val label: String, val glyph: String, private val action: String? = null) {
+/** The commands that write Markdown. [action] is their name in the core. By the [words] a search finds them as well. */
+private enum class EditorTool(val label: String, val glyph: String, private val action: String? = null, val words: String = "") {
     UNDO("Undo", "↶"),
     REDO("Redo", "↷"),
     LINK("Insert link", "[[ ]]"),
@@ -277,10 +333,10 @@ private enum class EditorTool(val label: String, val glyph: String, private val 
     CODE("Inline code", "</>", "code"),
     BULLET("Bulleted list", "• ≡", "bullets"),
     NUMBER("Numbered list", "1.", "numbers"),
-    QUOTE("Quote", "❝", "quote"),
-    BLOCK("Code block", "{ }", "codeblock"),
-    TABLE("Table", "⊞", "table"),
-    RULE("Horizontal line", "―", "rule"),
+    QUOTE("Quote", "❝", "quote", "Insert quote"),
+    BLOCK("Code block", "{ }", "codeblock", "Insert code"),
+    TABLE("Table", "⊞", "table", "Insert table"),
+    RULE("Horizontal line", "―", "rule", "Insert line"),
     WEB_LINK("Web link", "www", "weblink");
 
     fun use(editor: NativeEditor) {
@@ -297,8 +353,6 @@ private enum class EditorTool(val label: String, val glyph: String, private val 
         /** In the order of the list of commands, which is the same on every system. */
         val listed = listOf(BOLD, ITALIC, STRIKE, CODE, TEXT, HEADING1, HEADING2, HEADING3, NUMBER, BULLET, TASK,
             QUOTE, BLOCK, TABLE, RULE, WEB_LINK, LINK)
-        /** Without the buttons above the keyboard, a phone has no other place for these. */
-        val buttons = listOf(UNDO, REDO, INDENT, OUTDENT)
     }
 }
 
@@ -307,9 +361,12 @@ private fun EditorToolbar(editor: NativeEditor, pickers: Pickers) {
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         for (tool in EditorTool.entries) {
             if (tool == EditorTool.INDENT) AttachButton(pickers)
-            IconButton(onClick = { tool.use(editor) },
-                modifier = Modifier.semantics { contentDescription = tr(tool.label) }) {
-                Text(tool.glyph, maxLines = 1,
+            // The button grows with large letters instead of cutting them.
+            TextButton(onClick = { tool.use(editor) }, shape = CircleShape,
+                colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current),
+                contentPadding = PaddingValues(horizontal = 6.dp),
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = tr(tool.label) }) {
+                Text(tool.glyph, maxLines = 1, softWrap = false,
                     fontWeight = if (tool == EditorTool.BOLD || tool.glyph[0] == 'H') FontWeight.Bold else FontWeight.Medium,
                     fontStyle = if (tool == EditorTool.ITALIC) FontStyle.Italic else FontStyle.Normal,
                     textDecoration = if (tool == EditorTool.STRIKE) TextDecoration.LineThrough else null,
@@ -348,13 +405,14 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val embeds = readingEmbeds(d)
     val pictures = readingPictures(d)
     PdfReady(d)
-    FadeNews(d)
+    Writing(editor)
     fun checked(run: () -> Unit) {
         editor.settle()
         editor.snapshot()
         if (!d.busy) run()
     }
     fun panel(p: Panel) = checked { d.panel = p }
+    // A sheet has a window of its own and takes this key itself.
     BackHandler(d.panel != Panel.CLOSED || d.findOpen || d.canGoBack) {
         checked { if (d.panel == Panel.CLOSED && d.findOpen) d.findOpen = false else d.back() }
     }
@@ -370,7 +428,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         d.rescuing = false
     }
     val width = LocalConfiguration.current.screenWidthDp
-    val wide = width >= WIDE
+    val wide = isWide(width, LocalConfiguration.current.screenHeightDp)
     SideEffect { d.wide = wide }
     val focused = wide && d.focused
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -378,6 +436,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             val bothPanes = width >= 1000
             val outline = wide && prefs.outline && !focused
             val sidebar = wide && prefs.sidebar && !focused && (bothPanes || !outline)
+            SideEffect { d.sidebarShown = sidebar }
             LaunchedEffect(wide, sidebar, d.restoreList) {
                 val restore = d.restoreList
                 if (restore != null && !restore.sheet && (!wide || !sidebar)) {
@@ -390,7 +449,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     SidebarTheme(d.strong) {
                         Surface(Modifier.width(300.dp).fillMaxHeight()) {
                             Column(Modifier.padding(14.dp)) {
-                                Notes(d, sidebarList, false) { path, from -> checked { d.go(path, from) } }
+                                Notes(d, sidebarList, false, editor) { path, from -> checked { d.go(path, from) } }
                             }
                         }
                     }
@@ -404,8 +463,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                                 d.focused = false
                             } else checked { d.showNotes(search = false) }
                         }
-                        Column(Modifier.weight(1f).clickable(enabled = !d.external, onClickLabel = tr("Rename")) {
-                            checked { d.asking = Entry(d.note.path) to FileAction.RENAME }
+                        Column(Modifier.weight(1f).clickable(onClickLabel = tr("Rename")) {
+                            checked { perform(d, editor, Shortcut.RENAME) }
                         }.heightIn(min = 48.dp), verticalArrangement = Arrangement.Center) {
                             // The first line names the note when it is finished.
                             val unnamed = d.note.version.isEmpty()
@@ -427,34 +486,38 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                                 Box(Modifier.border(1.5.dp, color.onSurfaceVariant, RoundedCornerShape(6.dp))
                                     .sizeIn(minWidth = 24.dp, minHeight = 24.dp).padding(horizontal = 4.dp)
                                     .semantics { contentDescription = tr("All open tabs") }, contentAlignment = Alignment.Center) {
-                                    Text(d.tabs.size.toString(), style = MaterialTheme.typography.labelMedium)
+                                    Text(d.tabCount.toString(), style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
                         CommandsButton(d.waitingChanges) { checked { d.showCommands() } }
                     }
-                    if (wide && !focused && d.tabs.size > 1) Tabs(d, vertical = false)
+                    if (wide && !focused && d.tabCount > 1) Tabs(d, vertical = false)
                     HorizontalDivider(color = color.outlineVariant.copy(alpha = .45f))
                     if (d.findOpen) FindBar(d, editor)
                     val column = if (prefs.limitWidth) Modifier.widthIn(max = 720.dp).fillMaxSize() else Modifier.fillMaxSize()
                     val show: (NativeEditor) -> Unit = {
-                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures)
+                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures,
+                            color.onSurfaceVariant.toArgb())
                     }
-                    Row(Modifier.weight(1f)) {
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-                            Box(column) {
-                                AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize(), update = show)
-                                // A hardware keyboard keeps the on-screen keyboard hidden.
-                                val keys = hasKeyboard()
-                                if (d.canComplete && (WindowInsets.isImeVisible || keys)) LinkSuggestions(d, editor)
-                            }
-                        }
-                        if (d.mode == Mode.SPLIT) {
-                            VerticalDivider(color = color.outlineVariant)
+                    Box(Modifier.weight(1f)) {
+                        Row(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-                                Box(column) { ReadingBeside(d, editor, show) }
+                                Box(column) {
+                                    AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize(), update = show)
+                                    // A hardware keyboard keeps the on-screen keyboard hidden.
+                                    val keys = hasKeyboard()
+                                    if (d.canComplete && (WindowInsets.isImeVisible || keys)) LinkSuggestions(d, editor)
+                                }
+                            }
+                            if (d.mode == Mode.SPLIT) {
+                                VerticalDivider(color = color.outlineVariant)
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                                    Box(column) { ReadingBeside(d, editor, show) }
+                                }
                             }
                         }
+                        if (d.panel == Panel.CLOSED) PassingNotices(d, editor)
                     }
                     if (wide && d.agent.shown && !focused) {
                         HorizontalDivider(color = color.outlineVariant)
@@ -467,8 +530,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     }
                 }
                 if (outline) {
-                    Column(Modifier.width(252.dp).fillMaxHeight().background(color.surfaceContainer).padding(12.dp)
-                        .verticalScroll(rememberScrollState())) {
+                    Column(Modifier.width(252.dp).fillMaxHeight().background(color.surfaceContainer).padding(12.dp)) {
                         Outline(d, ::checked) { prefs.showOutline(false) }
                     }
                 }
@@ -477,15 +539,15 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         if (d.emptyVault && d.note.version.isEmpty() && !d.dirty && d.panel == Panel.CLOSED && !(wide && prefs.sidebar) &&
             !WindowInsets.isImeVisible) EmptyVault(d, Modifier.padding(horizontal = 20.dp))
         // A sheet covers this place and shows them itself.
-        if (d.panel == Panel.CLOSED) Notices(d)
+        if (d.panel == Panel.CLOSED) Problems(d)
         if (!focused || WindowInsets.isImeVisible) Surface(color = color.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                if (WindowInsets.isImeVisible && !d.findOpen && !d.agent.typing && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
+                if (WindowInsets.isImeVisible && editor.inText && !d.findOpen && !d.agent.typing && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
                     if (prefs.toolbar) EditorToolbar(editor, pickers)
                 } else if (!WindowInsets.isImeVisible) {
                     Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack) {
-                        checked { if (d.canGoBack) d.back() else d.panel = Panel.NOTES }
+                        checked { if (d.canGoBack) d.back() else d.showNotes(search = false) }
                     }
                     if (d.canGoForward) Action(tr("Forward"), Icons.AutoMirrored.Filled.ArrowForward) {
                         checked { d.forward() }
@@ -506,10 +568,11 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         }
     }
     d.asking?.let { (entry, action) -> FileDialog(d, entry, action) { d.asking = null } }
+    FolderProgress(d)
     d.missingLink?.let { path ->
         AlertDialog(onDismissRequest = { d.settleMissingLink(false) },
-            title = { Text(tr("Create “{0}”?", path)) },
-            confirmButton = { TextButton({ d.settleMissingLink(true) }, enabled = !d.busy) { Text(tr("Create")) } },
+            title = { Text(tr("Create “{0}”?", noteName(path))) },
+            confirmButton = { TextButton({ d.settleMissingLink(true) }, Modifier.takesEnter(), enabled = !d.busy) { Text(tr("Create")) } },
             dismissButton = { TextButton({ d.settleMissingLink(false) }) { Text(tr("Cancel")) } })
     }
     if (d.panel == Panel.APP) HtmlApp(d)
@@ -518,74 +581,110 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         ModalBottomSheet(onDismissRequest = d::closePanel,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = color.surface) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).imePadding().padding(horizontal = 20.dp)) {
-                Notices(d)
-                if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
-                else if (d.panel == Panel.OPEN) OpenNote(d)
-                else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
-                else if (d.panel == Panel.TAGS) Tags(d)
-                else if (d.panel == Panel.PROPERTIES) PropertiesPanel(d, editor)
-                else if (d.panel == Panel.COMMANDS) Commands(d, editor, pickers)
-                else if (d.panel == Panel.BOOKMARKS || d.panel == Panel.TEMPLATES) NotePicker(d, editor)
-                else if (d.panel == Panel.AGENT) AgentPanel(d, docked = false, d::closePanel)
-                else if (d.panel == Panel.SYNC_HISTORY) SyncHistory(d)
-                else if (d.panel == Panel.MISSING) MissingNotes(d)
-                else if (d.panel == Panel.SYNC_REVIEW) SyncReview(d)
-                else if (d.panel == Panel.COMMAND_LIST) CommandListPanel(d)
-                else if (d.panel == Panel.REVIEW) ProposalReview(d)
-                else if (d.panel == Panel.RECOVERY) History(d)
-                else if (d.panel == Panel.SHORTCUTS) Shortcuts(d)
-                else if (d.panel == Panel.LICENCES) Licences(d)
-                // Each panel has a position of its own and starts at its top.
-                else Column(Modifier.verticalScroll(key(d.panel) { rememberScrollState() }).padding(bottom = 40.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when (d.panel) {
-                        Panel.OUTLINE -> Outline(d, ::checked, d::closePanel)
-                        Panel.VAULT -> Vault(d, store)
-                        Panel.SETTINGS -> Settings(d, store, face, code)
-                        Panel.SYNC -> Sync(d, store)
-                        Panel.AI -> AiSettings(d)
-                        Panel.AD -> Ads(store)
-                        Panel.ABOUT -> About(d)
-                        Panel.PREVIEW -> {
-                            Header(BundledCommand.MARKDOWN_LIST.title)
-                            val p = d.proposal
-                            if (p != null) Changes(d, p.getString("before"), p.getString("after"))
-                            Row {
-                                Button({ d.review(true) }) { Text(tr("Apply changes")) }
-                                TextButton({ d.review(false) }) { Text(tr("Reject")) }
-                            }
-                        }
-                        Panel.CONFLICT -> Conflicts(d)
-                        Panel.ATTACHMENT -> AttachmentPreview(d)
-                        Panel.SOURCES -> Sources(d) { path, open -> Item(path, run = open) }
-                        else -> Unit
-                    }
-                    if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
+            // Back goes one step up from a page, and only from the first one to the text.
+            val steps = d.trail.isNotEmpty()
+            BackHandler(steps) { d.leavePanel() }
+            val pages = rememberSaveableStateHolder()
+            LaunchedEffect(d.panel, d.trail) {
+                for (page in Panel.entries) if (page != d.panel && page !in d.trail) pages.removeState(page.name)
             }
+            CompositionLocalProvider(LocalStepBack provides (if (steps) d::leavePanel else null)) { Box(Modifier.fillMaxWidth()
+                .fillMaxHeight(.87f).imePadding().padding(horizontal = 20.dp)) {
+                Column(Modifier.fillMaxSize()) {
+                    Problems(d)
+                    if (d.panel == Panel.NOTES) Notes(d, list, true, editor) { path, from -> d.go(path, from) }
+                    else if (d.panel == Panel.OPEN) OpenNote(d)
+                    else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
+                    else if (d.panel == Panel.TAGS) Tags(d)
+                    else if (d.panel == Panel.PROPERTIES) PropertiesPanel(d, editor)
+                    else if (d.panel == Panel.COMMANDS) Commands(d, editor, pickers)
+                    else if (d.panel == Panel.BOOKMARKS || d.panel == Panel.TEMPLATES) NotePicker(d, editor)
+                    else if (d.panel == Panel.AGENT) AgentPanel(d, docked = false, d::closePanel)
+                    else if (d.panel == Panel.SYNC_HISTORY) SyncHistory(d)
+                    else if (d.panel == Panel.MISSING) MissingNotes(d)
+                    else if (d.panel == Panel.SYNC_REVIEW) SyncReview(d)
+                    else if (d.panel == Panel.COMMAND_LIST) CommandListPanel(d)
+                    else if (d.panel == Panel.REVIEW) ProposalReview(d)
+                    else if (d.panel == Panel.RECOVERY) History(d)
+                    else if (d.panel == Panel.SHORTCUTS) Shortcuts(d)
+                    else if (d.panel == Panel.LICENCES) Licences(d)
+                    else if (d.panel == Panel.OUTLINE) Outline(d, ::checked, d::closePanel)
+                    // Each panel starts at its top. One that led to another is found again as it was left.
+                    else pages.SaveableStateProvider(d.panel.name) { Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 40.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (d.panel) {
+                            Panel.VAULT -> Vault(d, store)
+                            Panel.SETTINGS -> Settings(d, store, face, code)
+                            Panel.SYNC -> Sync(d, store)
+                            Panel.AI -> AiSettings(d)
+                            Panel.AD -> Ads(d, store)
+                            Panel.ABOUT -> About(d)
+                            Panel.PREVIEW -> {
+                                PanelTitle(BundledCommand.MARKDOWN_LIST.title, d::closePanel)
+                                val p = d.proposal
+                                if (p != null) Changes(d, p.getString("before"), p.getString("after"))
+                                Row {
+                                    Button({ d.review(true) }) { Text(tr("Apply changes")) }
+                                    TextButton({ d.review(false) }) { Text(tr("Reject")) }
+                                }
+                            }
+                            Panel.CONFLICT -> Conflicts(d)
+                            Panel.ATTACHMENT -> AttachmentPreview(d)
+                            Panel.SOURCES -> Sources(d) { path, open -> Item(path, run = open) }
+                            else -> Unit
+                        }
+                        if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } }
+                }
+                PassingNotices(d)
+            } }
         }
     }
 }
 
+/** The headings scroll in a place of their own, so that the links below them can always be seen. */
 @Composable
-private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
+private fun ColumnScope.Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     PanelTitle(tr("Outline"), close)
     WordCount(d)
-    if (d.structure.outline.isEmpty()) Hint(tr("Headings of the note appear here."))
-    for ((title, start) in d.structure.outline) Item(title) { checked { d.jump(start) } }
-    if (d.choices.isNotEmpty()) {
-        Header(tr("Choose link destination"))
-        d.choices.forEach { path -> Item(path) { checked { d.chooseLink(path) } } }
+    val outline = d.structure.outline
+    val here = d.section
+    if (outline.isEmpty()) Hint(tr("Headings of the note appear here."))
+    else {
+        val list = rememberLazyListState()
+        LaunchedEffect(here, outline.size) {
+            // The list knows its rows only after it was laid out with them.
+            withFrameNanos { }
+            if (here in outline.indices) list.show(here)
+        }
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .4f).dp), state = list) {
+            itemsIndexed(outline) { at, heading ->
+                val shown = at == here
+                val color = MaterialTheme.colorScheme
+                Text(heading.plain, Modifier.fillMaxWidth()
+                    .background(if (shown) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
+                    .clickable { checked { d.visit(at) } }.semantics { selected = shown }
+                    .padding(horizontal = 8.dp, vertical = 13.dp), fontSize = 16.sp,
+                    fontWeight = if (shown) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (shown) color.primary else LocalContentColor.current)
+            }
+        }
     }
-    Header(tr("Links"))
-    if (d.structure.links.isEmpty() && d.structure.web.isEmpty()) Hint(tr("Links of the note appear here."))
-    d.structure.links.forEach { link -> Item(link) { checked { d.resolve(link) } } }
-    d.structure.web.map { it.target }.distinct().forEach { address -> Item(address) { d.openWeb(address) } }
-    Backlinks(d, checked)
-    UnlinkedMentions(d, checked)
-    Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }
-    Item(tr("Graph")) { checked { d.showIndex(Panel.GRAPH) } }
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 40.dp)) {
+        if (d.choices.isNotEmpty()) {
+            Header(tr("Choose link destination"))
+            d.choices.map { Entry(it) }.forEach { note -> Item(note.title, note.parent) { checked { d.chooseLink(note.path) } } }
+        }
+        Header(tr("Links"))
+        if (d.structure.links.isEmpty() && d.structure.web.isEmpty()) Hint(tr("Links of the note appear here."))
+        d.structure.links.forEach { link -> Item(linkName(link)) { checked { d.resolve(link) } } }
+        d.structure.web.map { it.target }.distinct().forEach { address -> Item(address) { d.openWeb(address) } }
+        Backlinks(d, checked)
+        UnlinkedMentions(d, checked)
+        Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }
+        Item(tr("Graph")) { checked { d.showIndex(Panel.GRAPH) } }
+        if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
 }
 
 /** The size of the selection, or of the whole note. It is counted only where it is shown, and after a pause. */
@@ -613,6 +712,12 @@ private fun WordCount(d: Desk) {
 @Composable internal fun Hint(text: String) {
     Text(text, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
+/** Says in the middle of its space that there is nothing, or what belongs there. */
+@Composable internal fun EmptyPlace(text: String, modifier: Modifier = Modifier.fillMaxWidth()) {
+    Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+        Text(text, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 @Composable internal fun Item(title: String, subtitle: String? = null, run: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = run).padding(vertical = 13.dp)) {
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
@@ -620,8 +725,10 @@ private fun WordCount(d: Desk) {
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
-/** [detail] says a number or a state at the end of the line, and [keys] what a keyboard does instead. */
-private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val keys: String, val run: () -> Unit)
+/** [detail] says a number or a state at the end of the line, and [keys] what a keyboard does instead. A search looks at the
+ *  [words] as well, and puts what is for a [table] after everything else. */
+private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val keys: String, val table: Boolean,
+                            val words: String, val run: () -> Unit)
 
 @Composable private fun ColumnScope.Commands(d: Desk, editor: NativeEditor, pickers: Pickers) {
     val context = LocalContext.current
@@ -634,13 +741,12 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     }
     val hints: Map<String, Chord?> = if (hasKeyboard()) Shortcut.entries.associate { tr(it.label) to d.preferences.keys.of(it).firstOrNull() }
         else emptyMap()
-    val commands = mutableListOf<PaletteAction>()
-    fun command(label: String, enabled: Boolean = true, detail: String = "", run: () -> Unit) {
-        if (label.contains(query.trim(), ignoreCase = true))
-            commands.add(PaletteAction(label, enabled && !d.busy, detail, hints[label]?.toString().orEmpty(), run))
+    val all = mutableListOf<PaletteAction>()
+    fun command(label: String, enabled: Boolean = true, detail: String = "", keys: String = label, table: Boolean = false, words: String = "", run: () -> Unit) {
+        all.add(PaletteAction(label, enabled && !d.busy, detail, hints[keys]?.toString().orEmpty(), table, words, run))
     }
     fun keyed(shortcut: Shortcut) { command(tr(shortcut.label)) { d.closePanel(); perform(d, editor, shortcut) } }
-    fun write(tool: EditorTool) { command(tr(tool.label)) { d.closePanel(); tool.use(editor) } }
+    fun write(tool: EditorTool) { command(tr(tool.label), words = if (tool.words.isEmpty()) "" else tr(tool.words)) { d.closePanel(); tool.use(editor) } }
     val path = d.note.path
     val saved = d.note.version.isNotEmpty()
     val writes = d.mode != Mode.READ
@@ -654,7 +760,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
     command(tr("New note")) { d.go() }
     command(tr("New tab")) { d.go() }
-    command(tr("New folder"), !d.external) { action = FileAction.FOLDER }
+    command(tr("New folder")) { action = FileAction.FOLDER }
     command(tr("Open note")) { d.panel = Panel.OPEN }
     command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
     command(tr("Open today’s note")) { d.openDailyNote() }
@@ -673,25 +779,36 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
     if (writes) {
         EditorTool.listed.forEach(::write)
+        // Outside of a table they only show in a search.
+        val inTable = editor.inTable
+        if (inTable || query.isNotBlank()) for (edit in TableEdit.entries) command(tr(edit.label), inTable, table = true) {
+            d.closePanel()
+            editor.changeTable(edit)
+        }
+        keyed(Shortcut.LINE_UP)
+        keyed(Shortcut.LINE_DOWN)
         command(tr("Attach file…")) { d.closePanel(); pickers.file() }
         command(tr("Add photo…")) { d.closePanel(); pickers.picture() }
         pickers.photo?.let { command(tr("Take a photo…")) { d.closePanel(); it() } }
-        command(tr("Toggle task")) { d.closePanel(); editor.activate() }
-        if (!d.preferences.toolbar) EditorTool.buttons.forEach(::write)
+        command(if (editor.onLink) tr("Open link") else tr("Toggle task"), keys = tr("Toggle task")) { d.closePanel(); editor.activate() }
+        // Without the keyboard on the screen, the buttons above it are gone as well.
+        write(EditorTool.UNDO)
+        write(EditorTool.REDO)
+        if (!d.preferences.toolbar) { write(EditorTool.INDENT); write(EditorTool.OUTDENT) }
     }
 
     keyed(Shortcut.SAVE)
-    command(tr("Rename…"), !d.external) { action = FileAction.RENAME }
+    command(tr("Rename…")) { action = FileAction.RENAME }
     if (saved) {
-        command(tr("Move to…"), !d.external) { action = FileAction.MOVE }
+        command(tr("Move to…")) { action = FileAction.MOVE }
         command(tr("Duplicate")) { d.duplicate(path) }
-        command(tr("Copy link")) { context.copyText(path, linkTo(path)); d.closePanel() }
+        command(tr("Copy link")) { context.copyText(noteName(path), linkTo(path)); d.closePanel() }
         command(tr("Copy path")) { context.copyText(path, path); d.closePanel() }
     }
     if (d.source.isNotBlank()) command(tr("Share text…")) { d.shareText() }
     if (saved) command(tr("Share file…")) { d.shareFile() }
     command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
-    if (saved) command(tr("Delete…"), !d.external) { action = FileAction.DELETE }
+    if (saved) command(tr("Delete…")) { action = FileAction.DELETE }
 
     if (d.tabs.any { it != path }) {
         keyed(Shortcut.NEXT_TAB)
@@ -708,7 +825,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }
     }
     if (d.tabs.isNotEmpty()) command(tr("All open tabs")) { d.panel = Panel.TABS }
-    if (saved) command(tr("Close tab")) { d.closeTab() }
+    if (saved || d.unnamedTab) command(tr("Close tab")) { d.closeTab() }
     if (d.canReopen) command(tr("Reopen closed tab")) { d.reopenTab() }
 
     if (d.canGoBack) keyed(Shortcut.BACK)
@@ -750,6 +867,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     command(tr("Keyboard shortcuts")) { d.panel = Panel.SHORTCUTS }
     command(tr("Manual")) { d.openManual() }
     command(tr("About Sanukite")) { d.panel = Panel.ABOUT }
+    val commands = all.namedLike(query, last = { it.table }) { it.label + "\n" + it.words }
     val focus = remember { FocusRequester() }
     val keyboard = remember { d.focusCommands }
     LaunchedEffect(Unit) {
@@ -761,11 +879,13 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     var active by remember(query) { mutableIntStateOf(0) }
     val index = available.getOrNull(active) ?: available.firstOrNull()
     LaunchedEffect(index, query) {
-        if (index != null && list.layoutInfo.visibleItemsInfo.none { it.index == index }) list.scrollToItem(index)
+        if (index != null) list.show(index)
     }
+    PanelTitle(tr("Commands"), d::closePanel)
     ResultField(tr("Search commands"), query, { query = it }, focus,
         step = { if (available.isNotEmpty()) active = (active + it).mod(available.size) },
-        submit = { if (index != null) commands[index].run() }, escape = d::closePanel) {
+        submit = { if (index != null) commands[index].run() }, escape = d::closePanel,
+        chosen = if (index != null && (keyboard || query.isNotBlank())) commands[index].label else "") {
         if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { query = "" }
     }
     if (query.isBlank()) {
@@ -780,11 +900,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }
     }
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
-        Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (commands.isEmpty()) Text(tr("No results"), Modifier.padding(vertical = 16.dp))
-    LazyColumn(Modifier.weight(1f), state = list) {
+    if (commands.isEmpty()) EmptyPlace(tr("No results"), Modifier.weight(1f).fillMaxWidth())
+    else LazyColumn(Modifier.weight(1f), state = list) {
         itemsIndexed(commands) { i, item ->
             val highlight = index == i && (keyboard || query.isNotBlank())
             val colour = when {
@@ -813,12 +930,12 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
 @Composable private fun ColumnScope.CommandListPanel(d: Desk) {
     val result = d.commandList ?: return
-    Header(BundledCommand.TASK_LIST.title)
-    Text(result.source + " · " + result.items.size, style = MaterialTheme.typography.bodySmall,
+    PanelTitle(BundledCommand.TASK_LIST.title, d::closePanel)
+    Text(noteName(result.source) + " · " + result.items.size, style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (result.items.isEmpty()) item {
-            Text(tr("No open tasks in selection"), Modifier.padding(vertical = 20.dp))
+            EmptyPlace(tr("No open tasks in selection"), Modifier.fillParentMaxSize())
         }
         items(result.items) { row ->
             SelectionContainer {
@@ -831,7 +948,6 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
             HorizontalDivider()
         }
     }
-    TextButton(d::closePanel, Modifier.align(Alignment.End)) { Text(tr("Close")) }
 }
 
 @Composable internal fun Sponsor() {
@@ -848,8 +964,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }
     }
 }
-@Composable private fun Ads(store: PlayStore) {
-    Header(tr("Ads"))
+@Composable private fun Ads(d: Desk, store: PlayStore) {
+    PanelTitle(tr("Ads"), d::closePanel)
     Text(tr("One-time purchase. Restore with the same Google Play account. Does not transfer to iOS."))
     if (store.removed) Text(tr("Purchased"))
     else if (store.enabled) Button({ store.purchase() }, enabled = store.confirmed && store.price.isNotBlank()) {
@@ -862,11 +978,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     var invite by remember { mutableStateOf("") }
     var pin by remember(invite) { mutableStateOf("") }
     val context = LocalContext.current
-    Header(tr("Sync destination"))
+    PanelTitle(tr("Sync destination"), d::closePanel)
     Text(d.title() + " · " + tr(d.connection))
     if (d.linked && d.syncFailure.isNotEmpty()) Text(d.syncFailure)
     if (d.external) {
-        Text(tr("To rename, move or delete files here, or to add a folder, use a file manager. This app keeps its copy, and Compare entire folder lists the difference under Needs attention."),
+        Text(tr("When another app moves or deletes a file of this folder, this app keeps its copy. Compare entire folder lists it under Needs attention."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val reconnect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
             if (it != null) d.scanFolder(it)
@@ -893,7 +1009,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
                 TextButton({ page++ }, enabled = (page + 1) * pageSize < d.folderIssues.size) { Text(tr("Next")) }
             }
             d.folderIssues.drop(page * pageSize).take(pageSize).forEach { issue ->
-                Text(issue.path, fontWeight = FontWeight.Medium)
+                Text(noteName(issue.path), fontWeight = FontWeight.Medium)
                 if (issue.conflict) {
                     Text(tr("The local copy will be renamed. The external file will keep its name."))
                     TextButton({ d.keepBoth(issue.path) }, enabled = !d.scanningFolder && !d.busy) { Text(tr("Keep both")) }
@@ -906,8 +1022,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
             restoring?.let { issue ->
                 AlertDialog(onDismissRequest = { restoring = null },
                     title = { Text(if (issue.missing?.external == true)
-                        tr("Restore “{0}” in the external folder?", issue.path)
-                    else tr("Restore “{0}” on this device?", issue.path)) },
+                        tr("Restore “{0}” in the external folder?", noteName(issue.path))
+                    else tr("Restore “{0}” on this device?", noteName(issue.path))) },
                     confirmButton = { TextButton({
                         restoring = null
                         d.restoreFolderFile(issue)
@@ -957,22 +1073,22 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     val history = d.reviewHistory
     val proposals = d.reviewItems
     var open by remember(proposals) { mutableStateOf(proposals.singleOrNull()?.id) }
-    Header(if (history) tr("Approval history") else tr("Suggested changes"))
+    PanelTitle(if (history) tr("Approval history") else tr("Suggested changes"), d::closePanel)
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (proposals.isEmpty()) item {
-            Text(if (history) tr("Nothing to undo. Changes that you approve appear here.") else tr("No suggested changes. They wait here for your approval."),
-                Modifier.padding(vertical = 20.dp))
+            EmptyPlace(if (history) tr("Nothing to undo. Changes that you approve appear here.") else tr("No suggested changes. They wait here for your approval."),
+                Modifier.fillParentMaxSize())
         }
         items(proposals, key = { it.id }) { item ->
             val done = item.id in d.reviewDone
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = item.id in d.reviewSelected, enabled = !done && !d.busy,
                     onCheckedChange = { d.selectProposal(item.id, it) },
-                    modifier = Modifier.semantics { contentDescription = tr("Select {0}", item.path) })
+                    modifier = Modifier.semantics { contentDescription = tr("Select {0}", noteName(item.path)) })
                 Column(Modifier.weight(1f).clickable { open = if (open == item.id) null else item.id }
                     .padding(vertical = 10.dp)) {
-                    Text(item.path.removeSuffix(".md"), fontWeight = FontWeight.Medium, maxLines = 2,
+                    Text(noteName(item.path), fontWeight = FontWeight.Medium, maxLines = 2,
                         overflow = TextOverflow.Ellipsis)
                     Text(item.source + "　" + (d.reviewStatus[item.id] ?: if (history) tr("Approved") else tr("Pending")),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -998,7 +1114,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 @Composable private fun AttachmentPreview(d: Desk) {
     val item = d.attachment ?: return
     val context = LocalContext.current
-    Header(item.path.substringAfterLast('/'))
+    PanelTitle(item.path.substringAfterLast('/'), d::closePanel)
     Text(item.path + "　" + Formatter.formatShortFileSize(context, item.size), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     val picture = d.picture
@@ -1022,11 +1138,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
 @Composable private fun Compare(title: String, text: String) {
     Text(title, fontWeight = FontWeight.Bold)
-    SelectionContainer { Text(text, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
+    SelectionContainer { Text(remember(text) { withoutFiles(text) }, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
         .padding(10.dp)) }
 }
 @Composable private fun Conflicts(d: Desk) {
-    Header(tr("Sync conflicts"))
+    PanelTitle(tr("Sync conflicts"), d::closePanel)
     if (d.records.isEmpty()) Hint(tr("No conflicts. A file that changed on two devices at once waits here."))
     if (d.records.size > 1) {
         var asking by remember { mutableStateOf(false) }
@@ -1039,7 +1155,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     }
     for (record in d.records) {
         val id = record.getString("id")
-        Text(record.getString("path"), fontWeight = FontWeight.Medium)
+        Text(noteName(record.getString("path")), fontWeight = FontWeight.Medium)
         fun version(key: String) = if (record.isNull(key)) tr("(deleted)") else record.getString(key)
         val compare = remember(record) { record.optJSONObject("compare")?.let { Comparison(it) } }
         var full by remember(id) { mutableStateOf(compare == null) }
@@ -1054,9 +1170,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         val choices = record.getJSONArray("choices").let { items ->
             List(items.length()) { items.getString(it) }
         }
-        var merged by remember(id) { mutableStateOf(if (record.isNull("local")) version("remote") else version("local")) }
+        val merged = d.merges[id] ?: if (record.isNull("local")) version("remote") else version("local")
         var saving by remember(id) { mutableStateOf<String?>(null) }
-        if ("manual" in choices) OutlinedTextField(merged, { merged = it }, label = { Text(tr("Merge by hand")) })
+        if ("manual" in choices) OutlinedTextField(merged, { d.merges.put(id, record.getString("path"), it) }, label = { Text(tr("Merge by hand")) })
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             for (choice in choices) {
                 val title = when (choice) {

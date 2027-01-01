@@ -62,6 +62,7 @@ public sealed partial class Workspace
         if (!showAgent) { FocusEditor(); return; }
         Prompt.Focus(FocusState.Programmatic);
         await CheckAgents();
+        if (showAgent && AgentSetup.Visibility == Visibility.Visible) SetupButton.Focus(FocusState.Programmatic);
     }
     private void ExpandAgent(object sender, RoutedEventArgs e)
     {
@@ -129,6 +130,7 @@ public sealed partial class Workspace
         fields["effort"] = effort;
         fields["app"] = AppRequest.IsChecked == true;
         sending = true;
+        bool here = HasFocus(AgentPane);
         EnableChoices(false);
         Prompt.IsEnabled = SendButton.IsEnabled = false;
         Activity.Text = Tr("Starting…");
@@ -145,6 +147,7 @@ public sealed partial class Workspace
             if (model != "") name += " · " + model;
             if (effort != "") name += " · " + EffortLabel(effort);
             Messages.Children.Add(Column(new TextBlock { Text = name, Opacity = .7, TextWrapping = TextWrapping.Wrap }, answer));
+            ShowLastWords();
             SendButton.Content = Tr("Stop");
             Activity.Text = Tr("Running");
             Schedule(agentTimer, 280);
@@ -154,8 +157,14 @@ public sealed partial class Workspace
             sending = false;
             Prompt.IsEnabled = true;
             SendButton.IsEnabled = true;
+            if (here && !closed && showAgent) Prompt.Focus(FocusState.Programmatic);
             if (activeTask == null) { EnableChoices(true); Activity.Text = Tr("Could not start"); }
         }
+    }
+    private void ShowLastWords()
+    {
+        ThreadScroll.UpdateLayout();
+        ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true);
     }
     private async Task ReadAgent()
     {
@@ -167,8 +176,10 @@ public sealed partial class Workspace
             if (activeTask != id) return;
             if (answer != null && answer.Text != result.Text && result.Text != "")
             {
+                // Whoever scrolled up to read stays there.
+                bool follows = ThreadScroll.VerticalOffset >= ThreadScroll.ScrollableHeight - 24;
                 answer.Text = result.Text;
-                ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true);
+                if (follows) ShowLastWords();
             }
             if (!result.Closed) return;
             if (result.Success && !string.IsNullOrWhiteSpace(result.Session)) conversation = result.Session;

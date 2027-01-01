@@ -156,12 +156,13 @@ extension NSAttributedString.Key {
 
 extension Markdown {
     var hasPictures: Bool { links.contains { Self.isPicture($0.target) } }
-    private static func isPicture(_ target: String) -> Bool { NotePicture.types.contains(attachmentType(target) ?? "") }
+    static func isPicture(_ target: String) -> Bool { NotePicture.types.contains(attachmentType(target) ?? "") }
     /// The first pictures of the page, outside its tables.
     func pictures(in text: NSString) -> [NoteLink] {
-        Array(links.lazy.filter { link in
-            link.end <= text.length && link.end - link.start > 4 && text.character(at: link.start) == 33
-                && Self.isPicture(link.target) && !tables.contains { $0.start <= link.start && link.start < $0.end }
+        Array(links.lazy.filter { link -> Bool in
+            guard link.end <= text.length, link.end - link.start > 4, text.character(at: link.start) == 33, Self.isPicture(link.target),
+                  !isLong(NSRange(location: link.start, length: link.end - link.start)) else { return false }
+            return !tables.contains { $0.start <= link.start && link.start < $0.end }
         }.prefix(60))
     }
     /// A number behind the bar of a picture is its width, as other programs write it: `200` or `200x100`.
@@ -203,17 +204,13 @@ extension Markdown {
 }
 
 extension ReadingLayout {
-    /// The picture takes the place of the first character. One that cannot be read leaves its name.
-    static func draw(_ link: NoteLink, _ state: NotePicture.State, to storage: NSTextStorage,
-                     room: CGFloat, exact: Bool, clear: [NSAttributedString.Key: Any], name: [NSAttributedString.Key: Any]) {
+    /// The picture takes the place of the first character.
+    static func draw(_ link: NoteLink, _ picture: NotePicture, to storage: NSTextStorage,
+                     room: CGFloat, exact: Bool, clear: [NSAttributedString.Key: Any]) {
         let text = storage.mutableString
         let whole = NSRange(location: link.start, length: link.end - link.start)
-        let (file, label) = Markdown.pictureName(text.substring(with: whole) as NSString)
+        let label = Markdown.pictureName(text.substring(with: whole) as NSString).label
         storage.addAttributes(clear, range: whole)
-        guard case .drawn(let picture) = state else {
-            storage.addAttributes(name, range: NSRange(location: whole.location + file.location, length: file.length))
-            return
-        }
         storage.addAttribute(.picture, value: PlacedPicture(picture, room: room, exact: exact, label: label),
                              range: NSRange(location: whole.location, length: 1))
     }

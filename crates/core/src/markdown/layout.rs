@@ -5,6 +5,18 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 
+/// Where the paragraph ends that a text begins with.
+pub(super) fn blank(text: &str) -> Option<usize> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if at > 0 && line.trim_matches([' ', '\t', '>', '\r', '\n']).is_empty() {
+            return Some(at);
+        }
+        at += line.len();
+    }
+    None
+}
+
 /// An open element whose delimiters surround its content.
 struct Frame {
     range: Range<usize>,
@@ -27,6 +39,18 @@ pub(super) struct Layout<'a> {
     math: Vec<Formula>,
     level: u8,
     coloured: usize,
+    // What the text of a cell is inside of now.
+    look: Vec<&'static str>,
+    link: Option<usize>,
+    // Where the words between two pairs of equals signs begin.
+    mark: Option<usize>,
+    properties: bool,
+    // The end of the last piece of text, to tell the sign of an escape from a backslash.
+    prose: usize,
+    // Tags like `<b>` that wait for their end: the name, the look and where the tag stands.
+    html: Vec<(&'static str, &'static str, Range<usize>)>,
+    folds: Vec<super::Fold>,
+    entities: Vec<super::Entity>,
 }
 
 impl<'a> Layout<'a> {
@@ -44,6 +68,14 @@ impl<'a> Layout<'a> {
             math: vec![],
             level: 0,
             coloured: 0,
+            look: vec![],
+            link: None,
+            mark: None,
+            properties: false,
+            prose: 0,
+            html: vec![],
+            folds: vec![],
+            entities: vec![],
         }
     }
 
@@ -138,7 +170,19 @@ impl<'a> Layout<'a> {
             before.len(),
             self.trimmed_end(range),
         );
+        let end = self.trimmed_end(range);
+        let next = |at: usize| self.text[at..].find('\n').map(|n| at + n + 1);
+        if let Some(sign) = self.text[close.clone()].strip_prefix(']')
+            && !sign.is_empty()
+            && let Some(start) = next(title.end).filter(|start| *start < end)
+        {
+            let closed = sign == "-";
+            let end = next(end).unwrap_or(self.text.len());
+            self.folds.push(super::Fold { start, end, closed });
+        }
         if title.is_empty() {
+            // The name of the kind begins with a capital letter where a client can show it so.
+            self.span("titlecase", name.start, name.end);
             self.hide(open.start, open.end);
             self.hide(close.start, close.end);
             title = name;
@@ -150,7 +194,7 @@ impl<'a> Layout<'a> {
 
     fn item(&mut self, start: usize, end: usize) {
         // An item deeper than it has to be starts with the spaces that are too many.
-        let start = end - self.text[start..end].trim_start_matches([' ', '\t']).len();
+        let start = end - self.text[start..end].trim_start().len();
         let line = self.indentation(start).unwrap_or(start);
         let depth = self.numbered.len().min(6);
         self.span(format!("item{depth}"), line, end);
@@ -181,6 +225,59 @@ impl<'a> Layout<'a> {
         }
     }
 
+    // The signs of YAML around the value of a property: quotes, the brackets of a list and those
+    // of a link. The dash of an item is its bullet.
+    fn value(&mut self, line: &str, at: usize, from: usize) {
+        let text = &line[from..];
+        let mut start = from + text.len() - text.trim_start().len();
+        let end = from + text.trim_end().len();
+        if start >= end {
+            return;
+        }
+        if from == 0 {
+            if !line[start..end].starts_with("- ") {
+                return;
+            }
+            self.span("bullet", at + start, at + start + 1);
+            start += 2;
+        }
+        let inner = &line[start..end];
+        if inner.starts_with('[') && !inner.starts_with("[[") && inner.ends_with(']') {
+            self.hide(at + start, at + start + 1);
+            self.hide(at + end - 1, at + end);
+        }
+        let mut open: Option<(usize, char)> = None;
+        let mut before = ' ';
+        for (n, c) in inner.char_indices() {
+            let place = at + start + n;
+            match open {
+                Some((from, quote)) if c == quote && before != '\\' => {
+                    let rest = inner[n + 1..].trim_start();
+                    if rest.is_empty() || rest.starts_with([',', ']', '#']) {
+                        self.hide(from, from + 1);
+                        self.hide(place, place + 1);
+                    }
+                    open = None;
+                }
+                None if matches!(c, '"' | '\'') && matches!(before, ' ' | '[' | ',') => {
+                    open = Some((place, c));
+                }
+                _ => {}
+            }
+            before = c;
+        }
+        let mut from = 0;
+        while let Some(link) = inner[from..].find("[[").map(|n| from + n) {
+            let Some(close) = inner[link..].find("]]").map(|n| link + n) else {
+                break;
+            };
+            let name = inner[link..close].find('|').map_or(2, |bar| bar + 1);
+            self.hide(at + start + link, at + start + link + name);
+            self.hide(at + start + close, at + start + close + 2);
+            from = close + 2;
+        }
+    }
+
     fn open(&mut self, tag: &Tag<'_>, range: &Range<usize>) {
         match tag {
             Tag::List(first) => self.numbered.push(first.is_some()),
@@ -195,13 +292,28 @@ impl<'a> Layout<'a> {
             Tag::CodeBlock(kind) => {
                 self.span("block", range.start, self.trimmed_end(range));
                 if let CodeBlockKind::Fenced(info) = kind {
+                    // The spaces in front of the first fence go with it.
+                    self.indentation(range.start);
                     self.fences(range);
                     self.code = Some(Block::new(info));
                 }
             }
             Tag::MetadataBlock(_) => {
                 self.span("block", range.start, self.trimmed_end(range));
+                self.span("properties", range.start, self.trimmed_end(range));
                 self.fences(range);
+                let mut at = range.start;
+                for line in self.text[range.clone()].split_inclusive('\n') {
+                    let name = line.find(':').unwrap_or(0);
+                    let named = !line.starts_with([' ', '\t', '-', '#']) && name > 0;
+                    if named {
+                        self.span("property", at, at + name);
+                    }
+                    if !line.trim_start().starts_with('#') {
+                        self.value(line, at, if named { name + 1 } else { 0 });
+                    }
+                    at += line.len();
+                }
             }
             Tag::FootnoteDefinition(name) => {
                 let end = range.start + name.len() + "[^]:".len();
@@ -236,6 +348,7 @@ impl<'a> Layout<'a> {
                         start: range.start,
                         end: range.end,
                         target: None,
+                        pieces: vec![],
                     });
                 }
             }
@@ -298,6 +411,9 @@ impl<'a> Layout<'a> {
     }
 
     fn write(&mut self, value: &str) {
+        if value.is_empty() {
+            return;
+        }
         if let Some(cell) = self
             .tables
             .last_mut()
@@ -305,10 +421,157 @@ impl<'a> Layout<'a> {
             .and_then(|row| row.last_mut())
         {
             cell.text.push_str(value);
+            match cell.pieces.last_mut() {
+                Some(last) if last.look == self.look && last.link == self.link => {
+                    last.text.push_str(value);
+                }
+                _ => cell.pieces.push(super::Piece {
+                    text: value.to_owned(),
+                    look: self.look.clone(),
+                    link: self.link,
+                    ..Default::default()
+                }),
+            }
         }
     }
 
+    /// `==words==` are marked as with a pen. The signs count only as a pair around words of one
+    /// paragraph, so that a comparison in a sentence stays as it is.
+    fn marks(&mut self, range: &Range<usize>, value: &str, table: bool) {
+        let raw = &self.text[range.clone()];
+        let mut from = 0;
+        for (at, _) in raw.match_indices("==") {
+            let (before, after) = (
+                self.text[..range.start + at].chars().next_back(),
+                self.text[range.start + at + 2..].chars().next(),
+            );
+            let word = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && c != '=');
+            let begins = self.mark.is_none()
+                && before != Some('=')
+                && word(after)
+                && self.closes(range.start + at + 2, table);
+            let ends = self.mark.is_some() && word(before) && after != Some('=');
+            if !begins && !ends {
+                continue;
+            }
+            if table && raw == value {
+                self.write(&raw[from..at]);
+                from = at + 2;
+            }
+            let place = range.start + at;
+            self.hide(place, place + 2);
+            if let Some(start) = self.mark.take() {
+                self.span("mark", start, place + 2);
+                self.look.retain(|look| *look != "mark");
+            } else {
+                self.mark = Some(place);
+                self.look.push("mark");
+            }
+        }
+        if table {
+            self.write(if raw == value { &raw[from..] } else { value });
+        }
+    }
+    /// `<b>`, `<u>` and the like around words of one paragraph have the look they ask for. In a
+    /// table `<br>` begins a new line. Any other tag stays as it is written.
+    fn tag(&mut self, range: &Range<usize>, value: &str, table: bool) -> bool {
+        const LOOKS: [(&str, &str); 12] = [
+            ("b", "strong"),
+            ("strong", "strong"),
+            ("i", "italic"),
+            ("em", "italic"),
+            ("s", "strike"),
+            ("del", "strike"),
+            ("strike", "strike"),
+            ("mark", "mark"),
+            ("u", "underline"),
+            ("ins", "underline"),
+            ("kbd", "code"),
+            ("code", "code"),
+        ];
+        let inner = value.trim_start_matches('<').trim_end_matches('>');
+        let (ends, name) = match inner.strip_prefix('/') {
+            Some(name) => (true, name.trim_end()),
+            None => (false, inner.trim_end_matches('/').trim_end()),
+        };
+        if table && !ends && name.eq_ignore_ascii_case("br") {
+            self.hide(range.start, range.end);
+            self.write("\n");
+            return true;
+        }
+        let Some((name, look)) = LOOKS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else {
+            return false;
+        };
+        if ends {
+            if self.html.last().is_none_or(|(open, ..)| open != name) {
+                return false;
+            }
+            let Some((_, look, open)) = self.html.pop() else {
+                return false;
+            };
+            self.span(look, open.start, range.end);
+            self.hide(open.start, open.end);
+            self.hide(range.start, range.end);
+            if let Some(at) = self.look.iter().rposition(|l| *l == look) {
+                self.look.remove(at);
+            }
+            return true;
+        }
+        let rest = &self.text[range.end..];
+        let end = if table {
+            rest.find(['|', '\n'])
+        } else {
+            blank(rest)
+        };
+        let rest = rest[..end.unwrap_or(rest.len())].to_ascii_lowercase();
+        if rest.contains(&format!("</{name}>")) {
+            self.html.push((name, look, range.clone()));
+            self.look.push(look);
+            return true;
+        }
+        false
+    }
+    fn closes(&self, at: usize, table: bool) -> bool {
+        let rest = &self.text[at..];
+        let end = if table {
+            rest.find(['|', '\n'])
+        } else {
+            blank(rest)
+        };
+        let rest = &rest[..end.unwrap_or(rest.len())];
+        rest.match_indices("==").any(|(n, _)| {
+            let before = rest[..n].chars().next_back();
+            before.is_some_and(|c| !c.is_whitespace() && c != '=')
+                && !rest[n + 2..].starts_with('=')
+        })
+    }
+
     pub fn event(&mut self, event: &Event<'_>, range: &Range<usize>) {
+        match event {
+            Event::Start(Tag::MetadataBlock(_)) => self.properties = true,
+            Event::End(TagEnd::MetadataBlock(_)) => self.properties = false,
+            Event::Start(Tag::Strong) => self.look.push("strong"),
+            Event::Start(Tag::Emphasis) => self.look.push("italic"),
+            Event::Start(Tag::Strikethrough) => self.look.push("strike"),
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+                self.link = self.link.or(Some(range.start));
+            }
+            Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => {
+                self.look.pop();
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => self.link = None,
+            Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell,
+            ) => {
+                if self.mark.take().is_some() {
+                    self.look.retain(|look| *look != "mark");
+                }
+                for (_, look, _) in std::mem::take(&mut self.html) {
+                    self.look.retain(|open| *open != look);
+                }
+            }
+            _ => {}
+        }
         match event {
             Event::Start(tag) => self.open(tag, range),
             Event::End(end) => match end {
@@ -339,21 +602,57 @@ impl<'a> Layout<'a> {
                 if let Some(code) = &mut self.code {
                     code.add(range);
                 }
-                if self.inside_table(range) {
+                let table = self.inside_table(range);
+                let prose = self.code.is_none() && !self.properties;
+                if prose && matches!(event, Event::InlineHtml(_)) && self.tag(range, value, table) {
+                    return;
+                }
+                // The backslash before a sign that stands for itself.
+                let start = range.start;
+                if prose
+                    && matches!(event, Event::Text(_))
+                    && start > 0
+                    && self.prose != start
+                    && self.text.as_bytes()[start - 1] == b'\\'
+                    && self.text.as_bytes()[start].is_ascii_punctuation()
+                {
+                    self.hide(start - 1, start);
+                }
+                self.prose = range.end;
+                let raw = &self.text[range.clone()];
+                if prose && !table && raw.starts_with('&') && raw.ends_with(';') && **value != *raw
+                {
+                    self.entities.push(super::Entity {
+                        start: range.start,
+                        end: range.end,
+                        text: value.to_string(),
+                    });
+                }
+                if prose && matches!(event, Event::Text(_)) && value.contains("==") {
+                    self.marks(range, value, table);
+                } else if table {
                     self.write(value);
                 }
             }
             Event::InlineMath(tex) | Event::DisplayMath(tex) => {
                 self.reach(range);
-                if self.inside_table(range) {
-                    self.write(&self.text[range.clone()].to_owned());
-                    return;
-                }
                 let display = matches!(event, Event::DisplayMath(_));
                 // Two prices in one sentence are no formula: "$5 or $6".
                 let price =
                     !display && self.text[range.end..].starts_with(|c: char| c.is_ascii_digit());
-                if !price && !tex.trim().is_empty() {
+                let formula = !price && !tex.trim().is_empty();
+                if self.inside_table(range) {
+                    if formula {
+                        // Without a picture of it, a formula looks like code.
+                        self.look.extend(["code", "math"]);
+                        self.write(tex.trim());
+                        self.look.truncate(self.look.len() - 2);
+                    } else {
+                        self.write(&self.text[range.clone()].to_owned());
+                    }
+                    return;
+                }
+                if formula {
                     let before = &self.text[self.line_start(range.start)..range.start];
                     let after = self.text[range.end..].split('\n').next().unwrap_or("");
                     self.math.push(Formula {
@@ -376,7 +675,9 @@ impl<'a> Layout<'a> {
                     self.hide(range.end - ticks, range.end);
                 }
                 if self.inside_table(range) {
+                    self.look.push("code");
                     self.write(value);
+                    self.look.pop();
                 }
             }
             Event::FootnoteReference(name) => {
@@ -425,6 +726,26 @@ impl<'a> Layout<'a> {
                 .get(first)
                 .filter(|link| link.end <= cell.end)
                 .map(|link| link.target.clone());
+            for piece in &mut cell.pieces {
+                let Some(at) = piece.link else { continue };
+                let place = doc.links.binary_search_by_key(&at, |link| link.start);
+                piece.target = place.ok().map(|n| doc.links[n].target.clone());
+                let place = doc.web.binary_search_by_key(&at, |web| web.start);
+                piece.web = place.ok().map(|n| doc.web[n].address.clone());
+            }
+            // Spaces around the content are no part of it.
+            if let Some(first) = cell.pieces.first_mut() {
+                first.text = first.text.trim_start().to_owned();
+            }
+            if let Some(last) = cell.pieces.last_mut() {
+                last.text.truncate(last.text.trim_end().len());
+            }
+            let plain = |piece: &super::Piece| {
+                piece.look.is_empty() && piece.target.is_none() && piece.web.is_none()
+            };
+            if cell.pieces.iter().all(plain) {
+                cell.pieces.clear();
+            }
         }
         doc.spans.append(&mut self.spans);
         doc.spans.sort_by_key(|span| span.start);
@@ -438,5 +759,8 @@ impl<'a> Layout<'a> {
         }
         doc.tables = self.tables;
         doc.math = self.math;
+        doc.folds = self.folds;
+        doc.entities = self.entities;
+        super::comments::apart(self.text, doc);
     }
 }

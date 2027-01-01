@@ -193,7 +193,7 @@ public sealed partial class Workspace
         }
         if (status.Missing > 0)
         {
-            if (!await Confirm(deletion, Label(Tr("These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history.")), Tr("Delete"))) return;
+            if (!await Confirm(deletion, Label(Tr("These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history.")), Tr("Delete"), final: true)) return;
             await selectedVault.Run("deleteMissing", new() { ["count"] = status.Missing });
             await Synchronize();
         }
@@ -232,7 +232,7 @@ public sealed partial class Workspace
             recovery = (await vault.Call<CloudKey>("officialKey")).Key;
             if (!await Confirm(Tr("Save recovery key"), Column(
                 Label(Tr("For new vaults only. Losing this key and all your devices makes recovery impossible.")),
-                Body(Tr("Recovery key"), recovery)), Tr("I saved the key"))) return;
+                Body(Tr("Recovery key"), recovery)), Tr("I saved the key"), final: true)) return;
         }
         Token? token;
         if (qr.IsChecked == true) token = await DeviceLogin(settings!);
@@ -326,7 +326,7 @@ public sealed partial class Workspace
                 await OpenStripe((await vault.Call<PaymentUrl>("officialManage", new() { ["endpoint"] = endpoint, ["token"] = token })).Url);
                 return false;
             case var optionDelete when optionDelete == delete:
-                if (!await Confirm(Tr("Delete account"), Label(Tr("All vaults in Sanukite Sync will be permanently deleted. Local copies remain. Cancel store subscriptions separately.")), Tr("Request deletion"))) return false;
+                if (!await Confirm(Tr("Delete account"), Label(Tr("All vaults in Sanukite Sync will be permanently deleted. Local copies remain. Cancel store subscriptions separately.")), Tr("Request deletion"), final: true)) return false;
                 await vault.Run("officialDelete", new() { ["endpoint"] = endpoint, ["token"] = token, ["account"] = profile.Account });
                 if (linked)
                 {
@@ -505,13 +505,13 @@ public sealed partial class Workspace
         if (!Valid()) return;
         if (plan.Count == 0) { Message(Tr("No older versions")); return; }
         if (!await Confirm(Tr("Delete old versions?"), Label(Tr(
-            "Delete {0} older versions ({1} bytes) from “{2}” in Sanukite Sync? Current files and local history will be kept. This cannot be undone.",
-            plan.Count.ToString("N0"), plan.Bytes.ToString("N0"), owner.Name)), Tr("Delete")) || !Valid()) return;
+            "Delete the older versions ({0}, {1} bytes) from “{2}” in Sanukite Sync? Current files and local history will be kept. This cannot be undone.",
+            plan.Count.ToString("N0"), plan.Bytes.ToString("N0"), owner.Name)), Tr("Delete"), final: true) || !Valid()) return;
         var result = await owner.Call<HistorySize>("officialHistoryCleanup", new()
         {
             ["credentials"] = credentials, ["count"] = plan.Count, ["bytes"] = plan.Bytes, ["through"] = plan.Through
         });
-        if (owner == vault) Message(Tr("Deleted {0} older versions", result.Count.ToString("N0")), InfoBarSeverity.Success);
+        if (owner == vault) Message(Tr("Deleted older versions: {0}", result.Count.ToString("N0")), InfoBarSeverity.Success);
     }
 
     private string SavedCredentials() => vault.GetCredentials() ?? throw new IOException(Tr("Check your credentials."));
@@ -592,7 +592,7 @@ public sealed partial class Workspace
         {
             var text = new TextBlock
             {
-                Text = row.Kind switch { "local" => "− ", "remote" => "+ ", "gap" => "⋯ ", _ => "   " } + row.Text,
+                Text = row.Kind switch { "local" => "− ", "remote" => "+ ", "gap" => "⋯ ", _ => "   " } + LongLines.Brief(row.Text),
                 TextWrapping = TextWrapping.Wrap, Padding = new Thickness(6, 1, 6, 1),
                 Opacity = row.Kind == "gap" ? .7 : 1
             };
@@ -643,9 +643,12 @@ public sealed partial class Workspace
     private async Task ResolveConflicts()
     {
         var entries = await vault.Call<Conflict[]>("conflicts");
+        // What was merged by hand stays until its conflict is solved.
+        foreach (var solved in session.Merges.Keys.Except(entries.Select(c => c.Id)).ToArray()) session.Merges.Remove(solved);
         var all = Tr("Keep both for all ({0})", entries.Length);
         var paths = entries.Select(r => r.Path);
-        var path = await Pick(Tr("Resolve conflicts"), (entries.Length > 1 ? paths.Append(all) : paths).ToArray());
+        var path = await Pick(Tr("Resolve conflicts"), (entries.Length > 1 ? paths.Append(all) : paths).ToArray(),
+            choice => choice == all ? (all, "") : NoteRow(choice));
         if (path == null) return;
         if (path == all) { await KeepAllConflicts(all, entries); return; }
         var item = entries.First(c => c.Path == path);
@@ -655,24 +658,44 @@ public sealed partial class Workspace
         {
             "both" => Tr("Keep both"), "local" => Tr("Use this device's"), "remote" => Tr("Use the synced one"), _ => Tr("Merge by hand")
         }).ToArray();
-        var choices = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Header = Tr("Keep") };
+        string first = item.Local ?? item.Remote ?? "";
+        var kept = session.Merges.GetValueOrDefault(item.Id);
+        var choices = new ComboBox { ItemsSource = labels, SelectedIndex = kept == null ? 0 : Math.Max(0, Array.IndexOf(item.Choices, "manual")), Header = Tr("Keep") };
         var content = item.Compare is { } compare
             ? Column(Subheading(compare.Summary), Differences(compare),
                 new Expander { Header = Tr("Full text"), Content = Column(left, right), HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch }, choices)
             : Column(left, right, choices);
-        if (!await Confirm(path, content, Tr("Next"))) return;
+        if (!await Confirm(NoteTitle(path), content, Tr("Next"))) return;
         string choice = item.Choices[choices.SelectedIndex];
-        var manual = Body(Tr("Merged text"), item.Local ?? item.Remote ?? "", true);
-        if (choice == "manual" && !await Confirm(Tr("Merge by hand"), Column(right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"))) return;
+        var manual = Body(Tr("Merged text"), kept ?? first, true);
+        if (choice == "manual")
+        {
+            bool done = await Confirm(Tr("Merge by hand"), Column(right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"));
+            // Escape and a failed answer throw nothing away. The next look at the conflict shows it again.
+            string merged = manual.Text.ReplaceLineEndings("\n");
+            if (kept != null || merged != first.ReplaceLineEndings("\n"))
+            {
+                session.Merges[item.Id] = merged;
+                if (!IsSmoke) prefs.Persist();
+            }
+            if (!done) return;
+        }
         if (choice is "local" or "remote" && !await Confirm(Tr("Use this version?"), Label(Tr("This replaces the other version.")), Tr("Use this version"))) return;
-        await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") });
+        try { await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") }); }
+        catch (IOException error) when (choice == "manual")
+        {
+            Message(error.Message, InfoBarSeverity.Error, Tr("Merge by hand"), () => Navigate(ResolveConflicts));
+            return;
+        }
+        if (session.Merges.Remove(item.Id) && !IsSmoke) prefs.Persist();
         if (current?.Path == path)
         {
             if ((choice == "local" && item.Local == null) || (choice == "remote" && item.Remote == null))
             {
+                var beside = await Neighbour(path);
                 session.Tabs.Remove(path);
-                LoadNote(Blank());
+                LoadNote(beside);
             }
             else LoadNote(await vault.Read(path), Here);
         }

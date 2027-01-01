@@ -22,6 +22,8 @@
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="#B3261E"/>
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
+                        <SolidColorBrush x:Key="MarkBrush" Color="#6BF5C542"/>
+                        <SolidColorBrush x:Key="FoundBrush" Color="#F5B83D"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="#7A4F01"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
@@ -46,6 +48,8 @@
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="#FF9D94"/>
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
+                        <SolidColorBrush x:Key="MarkBrush" Color="#4DF5C542"/>
+                        <SolidColorBrush x:Key="FoundBrush" Color="#7A5200"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="#F5D48B"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
@@ -70,6 +74,8 @@
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                        <SolidColorBrush x:Key="MarkBrush" Color="{ThemeResource SystemColorHighlightColor}" Opacity="0.4"/>
+                        <SolidColorBrush x:Key="FoundBrush" Color="{ThemeResource SystemColorHighlightColor}" Opacity="0.6"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
@@ -103,6 +109,10 @@
                     <Setter Property="MinWidth" Value="32"/>
                     <Setter Property="MinHeight" Value="32"/>
                 </Style>
+                <!-- A row of a list to choose from. Its words are written in code: the name, and the folder smaller behind it. -->
+                <DataTemplate x:Key="ChoiceRow">
+                    <TextBlock TextTrimming="CharacterEllipsis"/>
+                </DataTemplate>
                 <Style x:Key="Group" TargetType="TextBlock">
                     <Setter Property="FontSize" Value="12"/>
                     <Setter Property="FontWeight" Value="SemiBold"/>
@@ -115,7 +125,7 @@
             <ColumnDefinition x:Name="Left" Width="0"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
-        <Grid x:Name="Rail" x:Load="False" Visibility="Collapsed" RequestedTheme="Dark" Background="{ThemeResource SidebarBrush}" Padding="12,0,12,12" RowSpacing="10">
+        <Grid x:Name="Rail" x:Load="False" Canvas.ZIndex="4" Visibility="Collapsed" RequestedTheme="Dark" Background="{ThemeResource SidebarBrush}" Padding="12,0,12,12" RowSpacing="10">
             <Grid.RowDefinitions>
                 <RowDefinition Height="48"/>
                 <RowDefinition Height="Auto"/>
@@ -196,15 +206,15 @@
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                             <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" Foreground="{ThemeResource SidebarDetailBrush}"/>
                             <StackPanel Grid.Column="1" Spacing="4">
-                                <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Path}"/>
-                                <TextBlock Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SidebarDetailBrush}" FontSize="12" Visibility="{x:Bind Details}"/>
+                                <TextBlock TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Hint}"><Run Text="{x:Bind Title}"/><Run Text="{x:Bind Place}" FontSize="12" Foreground="{ThemeResource SidebarDetailBrush}"/></TextBlock>
+                                <TextBlock TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SidebarDetailBrush}" FontSize="12" Visibility="{x:Bind Details}"><Run Text="{x:Bind Lead}"/><Run Text="{x:Bind Found}" FontWeight="Bold"/><Run Text="{x:Bind Tail}"/></TextBlock>
                             </StackPanel>
                         </Grid>
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
-            <StackPanel x:Name="EmptyList" Grid.Row="4" Visibility="Collapsed" VerticalAlignment="Top" Spacing="8" Padding="8,6,8,0">
-                <TextBlock x:Name="EmptyText" TextWrapping="Wrap" Foreground="{ThemeResource SidebarMutedBrush}" FontSize="13"/>
+            <StackPanel x:Name="EmptyList" Grid.Row="4" Visibility="Collapsed" VerticalAlignment="Center" Spacing="12" Padding="8,6,8,6">
+                <TextBlock x:Name="EmptyText" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource SidebarMutedBrush}" FontSize="13"/>
                 <StackPanel x:Name="FirstSteps" Spacing="4">
                     <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="NewNote" Content="{x:Bind local:UiText.Get('New note')}"/>
                     <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="OpenFolderClick" Content="{x:Bind local:UiText.Get('Open folder…')}"/>
@@ -268,7 +278,10 @@
                 <Button Grid.Column="4" Style="{StaticResource Tool}" Click="ToggleRight" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Outline and links')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Outline and links')}"><FontIcon Glyph="&#xE8FD;" FontSize="15"/></Button>
                 <Button Grid.Column="5" x:Name="NoteActions" Style="{StaticResource Tool}" Click="NoteMenu" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Note actions')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Note actions')}"><FontIcon Glyph="&#xE712;" FontSize="15"/></Button>
             </Grid>
-            <InfoBar x:Name="Notice" x:Load="False" Grid.Row="1" IsOpen="False" Severity="Warning" IsClosable="True" AutomationProperties.LiveSetting="Polite"/>
+            <!-- A problem stands above the page. News lies over its lower edge, so that the page does not move. -->
+            <Border x:Name="NoticeBox" x:Load="False" Grid.Row="1" Canvas.ZIndex="5" CornerRadius="4" Background="{ThemeResource CanvasBrush}" BorderBrush="{ThemeResource RuleBrush}">
+                <InfoBar x:Name="Notice" IsOpen="False" Severity="Warning" IsClosable="True" AutomationProperties.LiveSetting="Polite"/>
+            </Border>
             <Grid Grid.Row="2" x:Name="NoteArea">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="Right" Width="0"/></Grid.ColumnDefinitions>
                 <Grid x:Name="PageArea" Padding="24,14,24,8" RowSpacing="12">
@@ -314,6 +327,15 @@
                     </StackPanel>
                     <Grid x:Name="Panes" Grid.Row="1" ColumnSpacing="14">
                         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SourceColumn" Width="*"/><ColumnDefinition x:Name="PreviewColumn" Width="0"/></Grid.ColumnDefinitions>
+                        <!-- The grounds of callouts and code in live preview. The editor is clear. -->
+                        <Canvas x:Load="False" x:Name="LiveAreas" IsHitTestVisible="False"
+                            AutomationProperties.AccessibilityView="Raw"/>
+                        <!-- What live preview draws below the letters of the line with the caret. -->
+                        <Canvas x:Load="False" x:Name="ActiveStyles" IsHitTestVisible="False"
+                            AutomationProperties.AccessibilityView="Raw"/>
+                        <!-- What the search in the note found, behind the letters. -->
+                        <Canvas x:Load="False" x:Name="FoundMarks" IsHitTestVisible="False"
+                            AutomationProperties.AccessibilityView="Raw"/>
                         <!-- Give RichEdit one family and let DirectWrite handle fallback.
                              A comma-separated family list makes mixed Japanese runs slow to load. -->
                         <RichEditBox x:Name="Editor" FontSize="17" FontFamily="Yu Gothic UI" AcceptsReturn="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0" Padding="8,8,10,12"
@@ -331,6 +353,7 @@
                             <ScrollViewer>
                                 <Grid>
                                     <Canvas x:Name="PreviewAreas" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                    <Canvas x:Name="ReadMarks" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                                     <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}"/>
                                 </Grid>
                             </ScrollViewer>
@@ -354,11 +377,50 @@
                         </Popup>
                     </Grid>
                 </Grid>
-                <Border Grid.Column="1" x:Name="Inspector" x:Load="False" Visibility="Collapsed" Padding="12,0,12,10">
-                    <ScrollViewer>
+                <!-- What a panel that lies over the text dims. A press on it closes the panel. -->
+                <Border x:Name="InspectorShade" Grid.ColumnSpan="2" Canvas.ZIndex="3" Visibility="Collapsed" Background="#40000000" PointerPressed="PressShade" AutomationProperties.AccessibilityView="Raw"/>
+                <Border Grid.Column="1" x:Name="Inspector" x:Load="False" Canvas.ZIndex="4" Visibility="Collapsed" Padding="12,0,12,10" Background="{ThemeResource CanvasBrush}" BorderBrush="{ThemeResource RuleBrush}">
+                    <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <TextBlock Text="{x:Bind local:UiText.Get('Outline')}" Style="{StaticResource Group}"/>
+                    <!-- The arrows move along the list. The selected row is the part that is on the screen. -->
+                    <ListView x:Name="Outline" Grid.Row="1" MaxHeight="240" IsItemClickEnabled="True" ItemClick="ChooseHeading" SingleSelectionFollowsFocus="False" AutomationProperties.Name="{x:Bind local:UiText.Get('Outline')}">
+                        <ListView.Resources>
+                            <ResourceDictionary>
+                                <ResourceDictionary.ThemeDictionaries>
+                                    <ResourceDictionary x:Key="Light">
+                                        <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#E3EFEA"/>
+                                        <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="#057253"/>
+                                        <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#057253"/>
+                                    </ResourceDictionary>
+                                    <ResourceDictionary x:Key="Default">
+                                        <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#26443B"/>
+                                        <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="#7AE0BA"/>
+                                        <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#7AE0BA"/>
+                                    </ResourceDictionary>
+                                    <ResourceDictionary x:Key="HighContrast">
+                                        <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="{ThemeResource SystemColorWindowColor}"/>
+                                        <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="{ThemeResource SystemColorHotlightColor}"/>
+                                        <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="{ThemeResource SystemColorHotlightColor}"/>
+                                    </ResourceDictionary>
+                                </ResourceDictionary.ThemeDictionaries>
+                            </ResourceDictionary>
+                        </ListView.Resources>
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="MinHeight" Value="32"/>
+                                <Setter Property="Padding" Value="8,0,8,0"/>
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:Row">
+                                <TextBlock Text="{x:Bind Title}" Margin="{x:Bind Indent}" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock x:Name="OutlineEmpty" Grid.Row="1" Visibility="Collapsed" Text="{x:Bind local:UiText.Get('The headings of this note appear here.')}" FontSize="12" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource MutedBrush}" Margin="8,6,8,6"/>
+                    <ScrollViewer Grid.Row="2">
                         <StackPanel>
-                            <TextBlock Text="{x:Bind local:UiText.Get('Outline')}" Style="{StaticResource Group}"/>
-                            <StackPanel x:Name="Outline" Spacing="2"/>
                             <TextBlock Text="{x:Bind local:UiText.Get('Links')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="Links" Spacing="2"/>
                             <TextBlock x:Name="ReferenceTitle" Text="{x:Bind local:UiText.Get('Backlinks')}" Style="{StaticResource Group}"/>
@@ -369,8 +431,9 @@
                             </Expander>
                         </StackPanel>
                     </ScrollViewer>
+                    </Grid>
                 </Border>
-                <ContentControl x:Name="RightDivider" Grid.Column="1" Style="{StaticResource SidebarDivider}"
+                <ContentControl x:Name="RightDivider" Grid.Column="1" Canvas.ZIndex="4" Style="{StaticResource SidebarDivider}"
                                 HorizontalAlignment="Left" Margin="-5,0,0,0" AutomationProperties.Name="{x:Bind local:UiText.Get('Resize outline and links')}"/>
             </Grid>
             <!-- An HTML app or one of its source files. Nothing here loads before such a tab opens,
@@ -429,7 +492,12 @@
                 <ScrollViewer Grid.Row="1" x:Name="ThreadScroll">
                     <StackPanel x:Name="Messages" Spacing="8" Padding="4,6,14,6"/>
                 </ScrollViewer>
-                <Grid Grid.Row="2" ColumnSpacing="8">
+                <!-- Nothing answers yet: what the panel needs, and the way there. -->
+                <StackPanel Grid.Row="1" x:Name="AgentSetup" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12" MaxWidth="560">
+                    <TextBlock Text="{x:Bind local:UiText.Get('The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.')}" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource MutedBrush}"/>
+                    <Button x:Name="SetupButton" HorizontalAlignment="Center" Click="EditEndpoint" Content="{x:Bind local:UiText.Get('AI settings')}"/>
+                </StackPanel>
+                <Grid Grid.Row="2" x:Name="AgentInput" ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <TextBox x:Name="Prompt" PlaceholderText="{x:Bind local:UiText.Get('Message')}" MaxHeight="100" AcceptsReturn="True" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Send  Ctrl+Enter')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Message')}"/>
                     <ToggleButton x:Name="AppRequest" Grid.Column="1" VerticalAlignment="Bottom" Content="{x:Bind local:UiText.Get('Create app')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Request an HTML app')}"
@@ -452,7 +520,14 @@
                 </Grid>
             </Border>
         </Grid>
-        <ContentControl x:Name="LeftDivider" Style="{StaticResource SidebarDivider}" HorizontalAlignment="Right"
+        <!-- Takes the letters that are typed while a list opens and its field has no keyboard yet. -->
+        <TextBox x:Name="EarlyKeys" x:Load="False" Grid.ColumnSpan="2" Width="1" Height="1" MinWidth="0" MinHeight="0" Opacity="0" Visibility="Collapsed" IsHitTestVisible="False"
+                 IsSpellCheckEnabled="False" HorizontalAlignment="Left" VerticalAlignment="Top" AutomationProperties.AccessibilityView="Raw"/>
+        <!-- Has the keyboard while no note shall get what someone types. -->
+        <ContentControl x:Name="KeyRest" x:Load="False" Grid.ColumnSpan="2" Width="1" Height="1" MinWidth="0" MinHeight="0" Visibility="Collapsed" IsHitTestVisible="False"
+                        IsTabStop="True" UseSystemFocusVisuals="False" HorizontalAlignment="Left" VerticalAlignment="Top" AutomationProperties.AccessibilityView="Raw"/>
+        <Border x:Name="RailShade" Grid.ColumnSpan="2" Canvas.ZIndex="3" Visibility="Collapsed" Background="#40000000" PointerPressed="PressShade" AutomationProperties.AccessibilityView="Raw"/>
+        <ContentControl x:Name="LeftDivider" Canvas.ZIndex="4" Style="{StaticResource SidebarDivider}" HorizontalAlignment="Right"
                         Margin="0,0,-5,0" AutomationProperties.Name="{x:Bind local:UiText.Get('Resize sidebar')}"/>
     </Grid>
 </UserControl>

@@ -1,5 +1,5 @@
 use sanukite::execute;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 
 #[test]
@@ -143,6 +143,8 @@ fn moving_a_note_proposes_relative_links_and_keeps_ambiguous_titles_precise() {
             json!(["日記.md"])
         );
     }
+    let offered = call(json!({"op":"linkCandidates","query":"香川","table":true}));
+    assert_eq!(offered[0]["insert"], "./日記\\|香川");
 }
 
 #[test]
@@ -306,4 +308,98 @@ fn linked_mentions_quote_each_link_and_continue_over_pages() {
         .map(|hit| hit["snippet"].clone())
         .collect();
     assert_eq!(left, ["前の宿🥞", "朝食は別の話。", "旅館"]);
+}
+
+#[test]
+fn an_attachment_is_renamed_deleted_and_restored_like_a_note() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("vault");
+    fs::create_dir(&root).unwrap();
+    let state = directory.path().join("state");
+    let call = |mut request: Value| {
+        request["root"] = json!(root);
+        request["stateDir"] = json!(state);
+        request["language"] = json!("en");
+        execute(&request)
+    };
+    let picture = b"\x89PNG\r\n\x1a\nsea";
+    call(json!({"op":"attach","path":"添付/海.png","base64":STANDARD.encode(picture)})).unwrap();
+    call(json!({"op":"attach","path":"他/山.png","base64":STANDARD.encode(b"\x89PNG\r\n\x1a\nhill")}))
+        .unwrap();
+    for (path, text) in [
+        ("短い.md", "![[海.png|300]] と [[海.png]] と ![[山.png]]"),
+        ("長い.md", "![[添付/海.png]] ![[./添付/海.png]]"),
+        ("日誌/記法.md", "![海](../%E6%B7%BB%E4%BB%98/%E6%B5%B7.png)"),
+        ("無関係.md", "海.png"),
+    ] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    call(json!({"op":"index"})).unwrap();
+    let linking = json!(["日誌/記法.md", "短い.md", "長い.md"]);
+    assert_eq!(
+        call(json!({"op":"backlinks","path":"添付/海.png"})).unwrap(),
+        linking
+    );
+    let file = call(json!({"op":"attachmentFile","path":"海.png","version":true})).unwrap();
+    assert_eq!(file["path"], "添付/海.png");
+    let version = file["version"].clone();
+    let after = |to: &str| -> Vec<String> {
+        let found = call(json!({"op":"renamePreview","path":"添付/海.png","to":to})).unwrap();
+        let found = found.as_array().unwrap().iter();
+        found
+            .map(|n| {
+                format!(
+                    "{}: {}",
+                    n["path"].as_str().unwrap(),
+                    n["after"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        after("絵/波.png"),
+        [
+            "日誌/記法.md: ![海](../絵/波.png)",
+            "短い.md: ![[波.png|300]] と [[波.png]] と ![[山.png]]",
+            "長い.md: ![[絵/波.png]] ![[./絵/波.png]]",
+        ]
+    );
+    // The short name goes on where only the folder changes, and grows where it would mean another file.
+    assert_eq!(after("海.png").len(), 2);
+    assert!(after("絵/山.png")[1].starts_with("短い.md: ![[絵/山.png|300]]"));
+    for to in ["絵/波.jpg", "波.md", "他/山.png"] {
+        assert!(
+            call(json!({"op":"rename","path":"添付/海.png","to":to,"version":version})).is_err()
+        );
+    }
+    let renamed = call(
+        json!({"op":"rename","path":"添付/海.png","to":"絵/波.png","version":version,"suggestLinks":true}),
+    )
+    .unwrap();
+    assert_eq!(renamed["path"], "絵/波.png");
+    assert_eq!(renamed["version"], version);
+    assert_eq!(renamed["proposals"].as_array().unwrap().len(), 3);
+    assert_eq!(fs::read(root.join("絵/波.png")).unwrap(), picture);
+    assert!(!root.join("添付/海.png").exists());
+    let missing = |attachments: bool| {
+        call(json!({"op":"missingNotes","includeAttachments":attachments})).unwrap()
+    };
+    assert_eq!(missing(true), json!([]));
+    call(json!({"op":"delete","path":"絵/波.png","version":version})).unwrap();
+    assert!(!root.join("絵/波.png").exists());
+    assert_eq!(missing(false), json!([]));
+    assert_eq!(missing(true), json!(["絵/波.png"]));
+    let lost = call(json!({"op":"missingNote","path":"絵/波.png"})).unwrap();
+    assert_eq!(
+        (&lost["text"], &lost["size"]),
+        (&Value::Null, &json!(picture.len()))
+    );
+    call(json!({"op":"restoreMissing","path":"絵/波.png","version":version})).unwrap();
+    assert_eq!(fs::read(root.join("絵/波.png")).unwrap(), picture);
+    call(json!({"op":"delete","path":"絵/波.png","version":version})).unwrap();
+    call(json!({"op":"eraseMissing","path":"絵/波.png","version":version})).unwrap();
+    assert_eq!(missing(true), json!([]));
 }

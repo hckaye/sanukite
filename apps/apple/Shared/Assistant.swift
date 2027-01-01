@@ -20,13 +20,15 @@ struct Assistant: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            header
-            modelControls
-            conversation
-            if !panel.error.isEmpty {
-                Text(verbatim: panel.error).foregroundStyle(.danger).lineLimit(3).help(panel.error).textSelection(.enabled)
+            if panel.hasNobody && panel.turns.isEmpty { invitation } else {
+                header
+                modelControls
+                conversation
+                if !panel.error.isEmpty {
+                    Text(verbatim: panel.error).foregroundStyle(.danger).lineLimit(3).help(panel.error).textSelection(.enabled)
+                }
+                composer
             }
-            composer
         }
         .padding(14).frame(minHeight: 160, idealHeight: 300)
         .task(id: desk.core.root) { await panel.appear(in: desk.core) }
@@ -37,6 +39,30 @@ struct Assistant: View {
                 panel.connect(endpoint, key: key, saving: saves)
             }
         }
+    }
+
+    /// What the panel does, and the one way to begin.
+    private var invitation: some View {
+        VStack(spacing: 14) {
+            if !onSheet {
+                HStack {
+                    Spacer()
+                    Button { panel.isOpen = false } label: { Text(tr("Close")).frame(minHeight: Look.target) }
+                }
+            }
+            Spacer(minLength: 0)
+            Text(purpose).foregroundStyle(.muted).multilineTextAlignment(.center).frame(maxWidth: 460)
+            MainButton(tr("AI Settings")) { panel.editingAPI = true }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    private var purpose: String {
+        #if os(macOS)
+        tr("The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.")
+        #else
+        tr("The AI panel uses an OpenAI-compatible API. Enter its address in the settings.")
+        #endif
     }
 
     private var header: some View {
@@ -182,7 +208,6 @@ struct Assistant: View {
     private var message: some View {
         TextField("", text: $panel.draft, prompt: Text(tr("Message")), axis: .vertical)
             .accessibilityLabel(tr("Message"))
-            .help(tr("Message"))
             .lineLimit(1...5).textFieldStyle(.roundedBorder)
     }
     private var create: some View {

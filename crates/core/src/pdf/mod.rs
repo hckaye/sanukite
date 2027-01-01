@@ -15,6 +15,9 @@ use text::{Book, Line, Object, Piece, Style, Target, lines};
 mod page;
 mod text;
 
+/// The ground of code and of `==marked==` words.
+const CODE_GROUND: (u32, f32) = (MUTED, 0.12);
+const MARKER: (u32, f32) = (0xf5c542, 0.42);
 /// Bytes of one picture.
 const LARGEST: usize = 40 * 1024 * 1024;
 const BODY: f32 = 10.5;
@@ -51,7 +54,7 @@ fn body() -> Style {
         mono: false,
         strike: false,
         underline: false,
-        shaded: false,
+        shade: None,
         rise: 0.,
         link: None,
     }
@@ -166,21 +169,53 @@ impl Flow {
         let columns = table.align.len().max(1);
         let room = self.right() - left;
         let mut size = 9.5_f32;
-        let pieces = |text: &str, head: bool, link: bool, size: f32| {
+        let pieces = |cell: &markdown::Cell, head: bool, size: f32| -> Vec<Piece> {
             let style = Style {
                 size,
                 bold: head,
-                color: if link { ACCENT } else { INK },
                 ..body()
             };
-            [Piece::Text(text.trim().to_owned(), style)]
+            if cell.pieces.is_empty() {
+                return vec![Piece::Text(cell.text.trim().to_owned(), style)];
+            }
+            let piece = |piece: &markdown::Piece| {
+                let has = |look| piece.look.contains(&look);
+                let link = piece.target.is_some() || piece.web.is_some();
+                let mut style = Style {
+                    bold: head || has("strong"),
+                    italic: has("italic"),
+                    underline: has("underline"),
+                    strike: has("strike"),
+                    mono: has("code"),
+                    shade: if has("code") {
+                        Some(CODE_GROUND)
+                    } else {
+                        has("mark").then_some(MARKER)
+                    },
+                    color: if link { ACCENT } else { INK },
+                    link: piece
+                        .web
+                        .as_ref()
+                        .map(|web| Rc::new(Target::Web(web.clone()))),
+                    ..style.clone()
+                };
+                if has("math")
+                    && let Ok(formula) = math::set(&piece.text, false)
+                {
+                    // Only its source, where it cannot be drawn, looks like code.
+                    style.shade = has("mark").then_some(MARKER);
+                    return Piece::Object(Object::Formula(Rc::new(formula), size), style);
+                }
+                Piece::Text(piece.text.clone(), style)
+            };
+            cell.pieces.iter().map(piece).collect()
         };
         let mut wanted = vec![0_f32; columns];
         for (y, row) in table.rows.iter().enumerate() {
             for (x, cell) in row.iter().enumerate().take(columns) {
                 let line = lines(
                     &mut self.book,
-                    &pieces(&cell.text, y == 0, false, size),
+                    &pieces(cell, y == 0, size),
                     f32::MAX,
                     f32::MAX,
                 );
@@ -206,7 +241,7 @@ impl Flow {
                 .iter()
                 .zip(&widths)
                 .map(|(cell, width)| {
-                    let text = pieces(&cell.text, y == 0, cell.target.is_some(), size);
+                    let text = pieces(cell, y == 0, size);
                     let room = (width - 2. * PAD).max(size);
                     lines(&mut flow.book, &text, room, room)
                 })
@@ -318,7 +353,7 @@ impl Flow {
         for line in lines(&mut self.book, &title, room, room) {
             self.put(line, left + 12.);
         }
-        let doc = markdown::layout_at(text, None);
+        let doc = laid_out(text, None);
         self.note(text, &doc, &Extras::default(), left + 12., false);
         self.close(usize::MAX, self.areas.len().saturating_sub(1));
     }
@@ -333,6 +368,15 @@ impl Flow {
         // How far the words of the last item at each depth stand from its marker.
         let mut hangs = [20_f32; 8];
         while start < source.len() {
+            // Lines that hold nothing but a comment leave no gap.
+            let after = doc.comments.partition_point(|c| c.start <= start);
+            if let Some(comment) = doc.comments[..after].last()
+                && comment.end > start
+                && source[..comment.end].ends_with('\n')
+            {
+                start = comment.end;
+                continue;
+            }
             let stop = source[start..]
                 .find('\n')
                 .map_or(source.len(), |n| start + n);
@@ -479,7 +523,7 @@ impl Flow {
                         .find(|h| h.start >= start && h.start < end)
                 {
                     self.marks.push(Mark {
-                        title: heading.title.clone(),
+                        title: heading.plain.clone(),
                         level: heading.level,
                         page: self.pages.len() - 1,
                         y: self.y,
@@ -539,6 +583,14 @@ impl Flow {
         }
         self.close(usize::MAX, floor);
     }
+}
+
+/// A note for paper, which has no comments.
+fn laid_out(text: &str, path: Option<&str>) -> Document {
+    let mut doc = markdown::layout_at(text, path);
+    doc.hidden.extend(doc.comments.iter().cloned());
+    doc.hidden.sort_by_key(|range| (range.start, range.end));
+    doc
 }
 
 /// The parts of one line of the source that are shown, without the delimiters.
@@ -658,7 +710,10 @@ impl Reader<'_> {
             while !self.text.is_char_boundary(end) {
                 end += 1;
             }
-            let value = self.text[at..end].replace('\t', "    ");
+            let mut value = self.text[at..end].replace('\t', "    ");
+            if spans.iter().any(|s| s.kind == "titlecase" && s.start == at) {
+                value[..1].make_ascii_uppercase();
+            }
             // The indentation of the source is not part of the line, except in code.
             let value = if shown.pieces.len() == shown.marker && !block && !marked {
                 value.trim_start().to_owned()
@@ -685,9 +740,11 @@ impl Reader<'_> {
             match span.kind.as_str() {
                 "strong" => style.bold = true,
                 "italic" => style.italic = true,
+                "underline" => style.underline = true,
                 "strike" => style.strike = true,
-                "code" if !block => (style.mono, style.shaded) = (true, true),
+                "code" if !block => (style.mono, style.shade) = (true, Some(CODE_GROUND)),
                 "code" | "block" => style.mono = true,
+                "mark" => style.shade = style.shade.or(Some(MARKER)),
                 "quote" => quote = true,
                 "callout-title" => title = true,
                 "footnote" => {
@@ -759,11 +816,10 @@ impl Reader<'_> {
             .find(|l| l.start == range.start)
             .map(|l| &l.target);
         if let Some(target) = target {
-            if let Some(picture) = self
-                .extras
-                .pictures
-                .get(target)
-                .and_then(|bytes| picture(bytes.as_deref()?, self.room, self.tall))
+            if let Some(picture) =
+                self.extras.pictures.get(target).and_then(|bytes| {
+                    picture(bytes.as_deref()?, wanted(label), self.room, self.tall)
+                })
             {
                 shown.pieces.push(Piece::Object(
                     Object::Picture(Rc::new(picture)),
@@ -777,11 +833,23 @@ impl Reader<'_> {
             }
         }
         style.color = ACCENT;
-        let label = if label.trim().is_empty() { raw } else { label };
+        let embeds = &self.doc.embeds;
+        let label = embeds
+            .binary_search_by_key(&range.start, |embed| embed.start)
+            .map_or(raw, |n| &self.text[embeds[n].name.clone()]);
         shown
             .pieces
             .push(Piece::Text(label.to_owned(), style.clone()));
     }
+}
+
+/// The width that the name of a picture asks for, as in `![[sea.png|300]]` or `![Sea|300x200](…)`.
+/// A pixel of the screen is three quarters of a point.
+fn wanted(label: &str) -> Option<f32> {
+    let size = label.rsplit('|').next()?;
+    let width = size.split_once('x').map_or(size, |(width, _)| width);
+    let pixels: u16 = width.trim().parse().ok()?;
+    (pixels > 0).then(|| f32::from(pixels) * 0.75)
 }
 
 /// The orientation that a camera wrote into a JPEG file, 1 when there is none.
@@ -856,12 +924,14 @@ fn drawing(bytes: &[u8]) -> Option<usvg::Tree> {
     Tree::from_str(source, &options).ok()
 }
 
-fn picture(bytes: &[u8], room: f32, tall: f32) -> Option<text::Picture> {
+fn picture(bytes: &[u8], wanted: Option<f32>, room: f32, tall: f32) -> Option<text::Picture> {
     use krilla::image::Image;
     if let Some(tree) = drawing(bytes) {
         let size = tree.size();
         let (w, h) = (size.width() * 0.75, size.height() * 0.75);
-        let scale = (room / w).min(tall / h).min(1.);
+        let scale = (room / w)
+            .min(tall / h)
+            .min(wanted.map_or(1., |wanted| wanted / w));
         return Some(text::Picture {
             image: text::Image::Drawing(Box::new(tree)),
             width: w * scale,
@@ -886,7 +956,9 @@ fn picture(bytes: &[u8], room: f32, tall: f32) -> Option<text::Picture> {
     }
     // A pixel of the screen is three quarters of a point.
     let (w, h) = (w as f32 * 0.75, h as f32 * 0.75);
-    let scale = (room / w).min(tall / h).min(1.);
+    let scale = (room / w)
+        .min(tall / h)
+        .min(wanted.map_or(1., |wanted| wanted / w));
     Some(text::Picture {
         image: text::Image::Pixels(image),
         width: w * scale,
@@ -910,7 +982,7 @@ impl Vault {
                 field(&saved, "text")?
             }
         };
-        let doc = markdown::layout_at(source, Some(path));
+        let doc = laid_out(source, Some(path));
         let mut extras = Extras::default();
         let mut notes = vec![];
         for link in &doc.links {
@@ -1034,7 +1106,7 @@ fn export(r: &Value, title: &str, source: &str, doc: &Document, extras: &Extras)
         .filter(|(_, bytes)| {
             bytes
                 .as_deref()
-                .and_then(|b| picture(b, 100., 100.))
+                .and_then(|b| picture(b, None, 100., 100.))
                 .is_none()
         })
         .map(|(target, _)| target)

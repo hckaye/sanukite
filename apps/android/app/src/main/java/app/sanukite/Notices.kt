@@ -1,15 +1,13 @@
 package app.sanukite
 
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -21,39 +19,69 @@ import kotlinx.coroutines.delay
 /** A line that says what happened, with a button for what can follow. */
 class Notice(val text: String, val action: String? = null, val run: () -> Unit = {})
 
-/** A problem stays until someone closes it. News leaves by itself. A screen reader tells both. */
+/** A problem stays until someone closes it. It has a place of its own above or below the page. */
 @Composable
-internal fun Notices(d: Desk) {
+internal fun Problems(d: Desk) {
     val color = MaterialTheme.colorScheme
-    if (d.problem.isNotEmpty()) NoticeLine(d.failure, color.errorContainer, color.onErrorContainer, LiveRegionMode.Assertive) {
-        d.problem = ""
+    if (d.problem.isNotEmpty()) Surface(color = color.errorContainer, contentColor = color.onErrorContainer) {
+        NoticeLine(d.failure, d.busy, LiveRegionMode.Assertive) { d.problem = "" }
     }
-    if (d.attaching) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text(tr("Attaching…"), Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite })
-    }
-    d.news?.let { NoticeLine(it, color.surfaceContainerHighest, color.onSurface, LiveRegionMode.Polite) { d.news = null } }
 }
 
+/** Where a notice of some [height] begins in a page of [room]: at the lower edge, or above the [line] with the caret when it
+ *  would cover that. A page without room above the line keeps the usual place. */
+internal fun noticeTop(height: Int, room: Int, line: IntRange?): Int {
+    val usual = (room - height).coerceAtLeast(0)
+    if (line == null || line.last < usual || line.first > room) return usual
+    return (line.first - height).takeIf { it >= 0 } ?: usual
+}
+
+/** What leaves by itself lies over the lower edge of the page and does not move it, but not over the line that someone
+ *  writes in the [editor]. A screen reader tells both kinds. */
 @Composable
-private fun NoticeLine(notice: Notice, back: Color, front: Color, region: LiveRegionMode, close: () -> Unit) {
-    Surface(color = back, contentColor = front) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(notice.text, Modifier.weight(1f).padding(vertical = 6.dp).semantics { liveRegion = region },
-                maxLines = 6, overflow = TextOverflow.Ellipsis)
-            if (notice.action != null) TextButton({ close(); notice.run() }) { Text(notice.action) }
-            Action(tr("Close"), Icons.Default.Close, close)
+internal fun BoxScope.PassingNotices(d: Desk, editor: NativeEditor? = null) {
+    val news = d.news
+    if (news == null && !d.attaching) return
+    val color = MaterialTheme.colorScheme
+    LaunchedEffect(news, d.attaching) { editor?.locateCaret() }
+    val place = if (editor == null) Modifier.align(Alignment.BottomCenter) else Modifier.layout { measurable, space ->
+        val notice = measurable.measure(space.copy(minWidth = 0, minHeight = 0))
+        layout(space.maxWidth, space.maxHeight) {
+            notice.place((space.maxWidth - notice.width) / 2, noticeTop(notice.height, space.maxHeight, editor.caretLine))
+        }
+    }
+    Surface(place.padding(12.dp).widthIn(max = 560.dp), shape = MaterialTheme.shapes.medium,
+        color = color.surfaceContainerHighest, contentColor = color.onSurface, shadowElevation = 6.dp) {
+        Column {
+            if (d.attaching) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(tr("Attaching…"), Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            if (news != null) NoticeLine(news, d.busy, LiveRegionMode.Polite) { d.news = null }
         }
     }
 }
 
-/** Takes news away after a while, and later for people who asked Android for more time. */
 @Composable
-internal fun FadeNews(d: Desk) {
+private fun NoticeLine(notice: Notice, busy: Boolean, region: LiveRegionMode, close: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(notice.text, Modifier.weight(1f).padding(vertical = 6.dp).semantics { liveRegion = region },
+            maxLines = 6, overflow = TextOverflow.Ellipsis)
+        // What the button does would be lost while something else is still being done.
+        if (notice.action != null) TextButton({ close(); notice.run() }, enabled = !busy) { Text(notice.action) }
+        Action(tr("Close"), Icons.Default.Close, close)
+    }
+}
+
+/** Takes news away after a while, and later for people who asked Android for more time. The time begins once the app is in
+ *  [front], where somebody can read them. */
+@Composable
+internal fun FadeNews(d: Desk, front: Boolean) {
     val patience = LocalAccessibilityManager.current
-    LaunchedEffect(d.news) {
+    LaunchedEffect(d.news, front) {
         val shown = d.news ?: return@LaunchedEffect
+        if (!front) return@LaunchedEffect
         val usual = if (shown.action == null) 6_000L else 12_000L
         delay(patience?.calculateRecommendedTimeoutMillis(usual, containsText = true,
             containsControls = shown.action != null) ?: usual)

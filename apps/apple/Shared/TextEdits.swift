@@ -64,6 +64,22 @@ struct TextEdits {
     }
 }
 
+extension NSTextStorage {
+    /// Becomes another version of its text. Only what differs is replaced, so that the lines around it stay as they are.
+    func become(_ text: String) {
+        let now = Array(string.utf16), next = Array(text.utf16), shared = min(now.count, next.count)
+        var start = 0, tail = 0
+        while start < shared, now[start] == next[start] { start += 1 }
+        guard start < max(now.count, next.count) else { return }
+        while tail < shared - start, now[now.count - 1 - tail] == next[next.count - 1 - tail] { tail += 1 }
+        // No letter is cut.
+        if start > 0, UTF16.isLeadSurrogate(now[start - 1]) { start -= 1 }
+        if tail > 0, UTF16.isTrailSurrogate(now[now.count - tail]) { tail -= 1 }
+        replaceCharacters(in: NSRange(location: start, length: now.count - tail - start),
+                          with: String(decoding: next[start..<(next.count - tail)], as: UTF16.self))
+    }
+}
+
 // TextKit owns the live text, composition and Undo. Only read its storage on
 // the main actor. An explicit save or navigation always wins over idle work.
 @MainActor final class EditorBuffer: NSObject {
@@ -104,6 +120,7 @@ struct TextEdits {
         desk.composing = marked
         desk.changed()
         job?.cancel()
+        if !marked { desk.followTyping { [weak storage] in storage?.string } }
         guard let owner = desk.editor else { return }
         let large = storage.length > Markdown.windowThreshold, document = desk.document
         job = Task { [weak self, weak desk, weak storage, weak owner] in
@@ -126,6 +143,8 @@ struct TextEdits {
         guard desk.needsSnapshot || marked != desk.composing else { return }
         reset(length: storage.length)
         desk.snapshot(storage.string, marked: marked)
-        if !marked { keepStep(desk, in: storage) }
+        guard !marked else { return }
+        keepStep(desk, in: storage)
+        desk.followTyping { [weak storage] in storage?.string }
     }
 }

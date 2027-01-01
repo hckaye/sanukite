@@ -23,10 +23,40 @@ struct VaultDrag: Codable, Transferable {
         guard items.count == 1, let item = items.first, item.session == desk.syncID,
               desk.ready, !desk.busy, !desk.composing else { return nil }
         if let source = desk.treeRows.first(where: { $0.path == item.path }) {
-            return source.kind == .source ? nil : source
+            return source.kind == .source || source.kind == .hidden ? nil : source
         }
         if desk.hits.contains(where: { $0.path == item.path }) { return VaultEntry(path: item.path, kind: .note) }
         return nil
+    }
+}
+
+extension Markdown {
+    /// Where something goes that was let go at a place of live preview: not between signs that the page hides, nor
+    /// before those that begin a line, and not into a link or the properties.
+    func opening(at place: Int, in text: NSString) -> Int {
+        if let properties, NSMaxRange(properties) < text.length, NSLocationInRange(place, properties) || place == NSMaxRange(properties) {
+            return NSMaxRange(properties) + 1
+        }
+        let line = text.lineRange(for: NSRange(location: place, length: 0)), near = spans(around: place)
+        let signs = near.filter { ["hidden", "bullet", "number", "task", "link"].contains($0.kind) && $0.end <= NSMaxRange(line) && $0.start >= line.location }
+        var place = place, words = line.location
+        // A link comes before its own signs.
+        for sign in signs.sorted(by: { ($0.start, -$0.end) < ($1.start, -$1.end) }) {
+            let source = text.substring(with: NSRange(location: sign.start, length: sign.end - sign.start))
+            let begins = sign.kind == "hidden" ? source.contains { "#>".contains($0) } : sign.kind != "link"
+            let gap = sign.start > words ? text.substring(with: NSRange(location: words, length: sign.start - words)) : ""
+            if begins, gap.allSatisfy(\.isWhitespace) {
+                guard sign.end > words else { continue }
+                words = sign.end
+                if words < text.length, text.character(at: words) == 32 { words += 1 }
+            } else if sign.start < place, place < sign.end {
+                place = place - sign.start < sign.end - place ? sign.start : sign.end
+            }
+        }
+        if let name = entities.first(where: { $0.start < place && place < $0.end }) {
+            place = place - name.start < name.end - place ? name.start : name.end
+        }
+        return max(place, words)
     }
 }
 
@@ -43,7 +73,7 @@ struct LinkDrop: ViewModifier {
                     }
                 }
                 .dropDestination(for: VaultDrag.self) { items, point in
-                    desk.editor?.capture()
+                    desk.takeWord()
                     guard let source = VaultDrag.source(items, in: desk), let link = source.link,
                           desk.editable, desk.panel == nil,
                           let editor = desk.editor as? Editor.Coordinator, let view = editor.view else { return false }
@@ -51,13 +81,10 @@ struct LinkDrop: ViewModifier {
                     guard let scroll = view.enclosingScrollView else { return false }
                     let y = scroll.isFlipped ? point.y : scroll.bounds.height - point.y
                     let location = view.convert(CGPoint(x: point.x, y: y), from: scroll)
-                    let offset = view.characterIndexForInsertion(at: location)
                     #else
                     let location = CGPoint(x: point.x + view.bounds.minX, y: point.y + view.bounds.minY)
-                    guard let position = view.closestPosition(to: location) else { return false }
-                    let offset = view.offset(from: view.beginningOfDocument, to: position)
                     #endif
-                    guard offset >= 0, offset <= desk.source.utf16.count else { return false }
+                    guard let offset = editor.opening(at: location), offset >= 0, offset <= desk.source.utf16.count else { return false }
                     let edit = NoteEdit(range: NSRange(location: offset, length: 0), replacement: link,
                                         selection: NSRange(location: offset + link.utf16.count, length: 0))
                     editor.focus()
@@ -81,7 +108,7 @@ struct FolderDrop: ViewModifier {
             .background(targeted ? Color.jade.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 5))
             .dropDestination(for: VaultDrag.self) { items, _ in
                 guard let source = VaultDrag.source(items, in: desk), source.parent != folder,
-                      source.kind == .note || source.kind == .folder,
+                      source.kind != .source,
                       folder.isEmpty || desk.tree.destinations(for: source).contains(folder) else { return false }
                 let move = FileAction.move(source)
                 guard let path = move.destination(folder: folder, name: source.name) else { return false }
@@ -94,7 +121,7 @@ struct FolderDrop: ViewModifier {
 extension View {
     @MainActor @ViewBuilder
     func vaultDrag(_ entry: VaultEntry, in desk: Desk) -> some View {
-        if VaultDrag.available && entry.kind != .source {
+        if VaultDrag.available {
             let row = self.padding(.horizontal, 5)
                 #if os(iOS)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -102,12 +129,11 @@ extension View {
                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                 #endif
                 .contentShape(Rectangle())
-                .draggable(VaultDrag(session: desk.syncID, path: entry.path))
-                .listRowInsets(EdgeInsets())
-            if entry.kind == .folder {
-                row.modifier(FolderDrop(desk: desk, folder: entry.path))
-            } else {
-                row
+            let drag = VaultDrag(session: desk.syncID, path: entry.path)
+            switch entry.kind {
+            case .folder: row.draggable(drag).listRowInsets(EdgeInsets()).modifier(FolderDrop(desk: desk, folder: entry.path))
+            case .note, .attachment: row.draggable(drag).listRowInsets(EdgeInsets())
+            case .source, .hidden: row.listRowInsets(EdgeInsets())
             }
         } else {
             self

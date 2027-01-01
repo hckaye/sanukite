@@ -16,6 +16,12 @@ data class MissingCopy(val external: Boolean, val version: String)
 class MissingOriginal(val copy: MissingCopy) :
     IllegalStateException(tr("Previous file missing. Check both locations."))
 class FolderConflict : Exception(tr("Both files changed. Choose Keep both in Sync to save both copies."))
+/** What the listing of a folder says of a file: its size, and when it changed, which not every provider knows. */
+internal fun folderStamp(length: Long, changed: Long) = if (changed > 0) "$length|$changed" else null
+/** Whether a file has to be read to tell if another program added or changed it. One that is [known] is not read when its
+ *  stamp is the one from [before], and neither when there is none: comparing the whole folder reads it. */
+internal fun worthReading(known: Boolean, before: String?, now: String?) = !known || now != null && now != before
+
 const val MAX_FOLDER_FILE = 50L * 1024 * 1024
 const val MAX_PICKED_ATTACHMENT = 20L * 1024 * 1024
 class FolderSizeException(limit: Long) : Exception(tr("File size limit: {0} MiB", limit / (1024 * 1024)))

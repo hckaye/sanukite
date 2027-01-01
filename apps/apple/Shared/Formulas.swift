@@ -23,6 +23,29 @@ struct NoteFormula: Decodable {
     }
 }
 
+extension NoteTable.Cell {
+    var hasFormula: Bool { pieces?.contains { $0.look.contains("math") } ?? false }
+    /// The places of the formulas, which the core tells by their text. The same text can stand in some code before them.
+    func formulas(in source: NSString, codes: [NSRange]) -> [NoteFormula] {
+        var found: [NoteFormula] = [], from = start
+        for piece in pieces ?? [] where piece.look.contains("math") {
+            // In a table, a bar stands behind a backslash.
+            let tex = NSRegularExpression.escapedPattern(for: piece.text.replacingOccurrences(of: "|", with: "\\|"))
+            let pattern = #"(?<![\\\$])(\$\$?)\s*"# + tex + #"\s*\1(?!\$)"#
+            while from < end {
+                let place = source.range(of: pattern, options: .regularExpression, range: NSRange(location: from, length: end - from))
+                guard place.location != NSNotFound else { break }
+                from = NSMaxRange(place)
+                if codes.contains(where: { NSLocationInRange(place.location, $0) }) { continue }
+                let display = source.character(at: place.location + 1) == 36
+                found.append(NoteFormula(start: place.location, end: from, display: display, alone: false, heading: 0, tex: piece.text))
+                break
+            }
+        }
+        return found
+    }
+}
+
 /// How a formula is drawn. The same values give the same picture.
 struct FormulaLook: Hashable {
     let tex: String
@@ -64,6 +87,8 @@ final class FormulaPicture: NSObject {
     var dark = false
     var changed: () -> Void = {}
     private var known: [FormulaLook: Entry] = [:]
+    /// Those that the page has asked for since it was told of new ones.
+    private var used: Set<FormulaLook> = []
     private var wishes: Set<Wish> = []
     private var task: Task<Void, Never>?
     #if os(iOS)
@@ -74,6 +99,7 @@ final class FormulaPicture: NSObject {
 
     func picture(_ formula: NoteFormula, size: CGFloat, room: CGFloat, core: Core) -> FormulaPicture? {
         let look = FormulaLook(tex: formula.tex, display: formula.display, size: size, dark: dark)
+        used.insert(look)
         switch known[look] {
         case .unreadable: return nil
         case .drawn(let picture) where picture.fits(room): return picture
@@ -87,6 +113,8 @@ final class FormulaPicture: NSObject {
     private func draw(_ core: Core) async {
         // The rest of the page adds its formulas first.
         await Task.yield()
+        // Never those of this page, or it would ask for them again and again.
+        if known.count > 500 { known = known.filter { used.contains($0.key) } }
         while !wishes.isEmpty {
             guard let first = wishes.first else { break }
             let part = Array(wishes.filter {
@@ -114,12 +142,12 @@ final class FormulaPicture: NSObject {
                                           whole: item.whole / zoom, room: first.room)
                 }
             }.value
-            if known.count > 500 { known.removeAll() }
             // Without an answer the source stays, or the page would ask again and again.
             for (wish, picture) in zip(part, drawn ?? part.map { _ in nil }) { known[wish.look] = picture.map { .drawn($0) } ?? .unreadable }
         }
         wishes = []
         task = nil
+        used = []
         changed()
     }
 }
@@ -135,7 +163,16 @@ extension NSAttributedString.Key {
 final class PlacedFormula: NSObject {
     let picture: FormulaPicture
     let room: CGFloat
-    init(_ picture: FormulaPicture, room: CGFloat) { self.picture = picture; self.room = room }
+    let tex: String
+    init(_ picture: FormulaPicture, room: CGFloat, tex: String) {
+        self.picture = picture
+        self.room = room
+        self.tex = tex
+    }
+    /// The same beside smaller words.
+    func scaled(_ scale: CGFloat) -> PlacedFormula {
+        PlacedFormula(picture, room: min(room, picture.size.width) * scale, tex: tex)
+    }
 }
 
 final class CalloutMarks: NSObject {
@@ -154,42 +191,102 @@ final class CalloutMarks: NSObject {
         default: return nil
         }
     }
+    /// The grounds and the bars, one callout inside the other.
+    func draw(in area: CGRect, _ context: CGContext) {
+        for (depth, kind) in kinds.enumerated() {
+            guard let color = Self.color(kind) else { continue }
+            let left = CGFloat(depth) * Self.inset
+            let place = CGRect(x: area.minX + left, y: area.minY, width: max(0, area.width - left), height: area.height)
+            context.setFillColor(color.withAlphaComponent(0.1).cgColor)
+            context.fill(place)
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: place.minX, y: place.minY, width: 3, height: place.height))
+        }
+    }
 }
 
-/// A paragraph of a callout, with the areas and the bars of the callouts around it.
-final class CalloutFragment: NSTextLayoutFragment {
+/// A paragraph with the areas and the bars of the callouts around it, the grounds of its marked words, or with
+/// what is drawn in its place.
+final class BlockFragment: NSTextLayoutFragment {
     var marks = CalloutMarks([])
-    private var breadth: CGFloat { textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width }
+    var marked: [NSRange] = []
+    var drawings: [(place: Int, picture: LineDrawing)] = []
+    /// Whether the lines below this title are hidden, or nil where it does not fold.
+    var closed: Bool?
+    private var breadth: CGFloat {
+        let page = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
+        guard page > 100_000 else { return page }
+        // Long lines that do not wrap have a page without an end.
+        return textLineFragments.reduce(2_000) { max($0, $1.typographicBounds.maxX) }
+    }
+    /// The middle of the arrow of a title, from the corner of the fragment. A page without an end has it behind the words.
+    var arrowPlace: CGPoint? {
+        guard closed != nil, let line = textLineFragments.first?.typographicBounds else { return nil }
+        let padding = textLayoutManager?.textContainer?.lineFragmentPadding ?? 0, page = textLayoutManager?.textContainer?.size.width ?? 0
+        let right = page > 100_000 ? line.maxX + FoldArrow.room : breadth - padding - layoutFragmentFrame.minX
+        return CGPoint(x: right - FoldArrow.room / 2, y: line.midY)
+    }
     override var renderingSurfaceBounds: CGRect {
-        super.renderingSurfaceBounds.union(CGRect(x: -layoutFragmentFrame.minX, y: 0,
-                                                  width: breadth, height: layoutFragmentFrame.height))
+        guard !marks.kinds.isEmpty else { return super.renderingSurfaceBounds }
+        return super.renderingSurfaceBounds.union(CGRect(x: -layoutFragmentFrame.minX, y: 0,
+                                                         width: breadth, height: layoutFragmentFrame.height))
     }
     override func draw(at point: CGPoint, in context: CGContext) {
         let padding = textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
         context.saveGState()
-        for (depth, kind) in marks.kinds.enumerated() {
-            guard let color = CalloutMarks.color(kind) else { continue }
-            let left = padding + CGFloat(depth) * CalloutMarks.inset
-            let area = CGRect(x: point.x - layoutFragmentFrame.minX + left, y: point.y,
-                              width: max(0, breadth - padding - left), height: layoutFragmentFrame.height)
-            context.setFillColor(color.withAlphaComponent(0.1).cgColor)
-            context.fill(area)
-            context.setFillColor(color.cgColor)
-            context.fill(CGRect(x: area.minX, y: area.minY, width: 3, height: area.height))
-        }
+        marks.draw(in: CGRect(x: point.x - layoutFragmentFrame.minX + padding, y: point.y,
+                              width: max(0, breadth - 2 * padding), height: layoutFragmentFrame.height), context)
+        for range in marked { ground(range, at: point, in: context) }
         context.restoreGState()
+        if let closed, let arrow = arrowPlace {
+            FoldArrow.draw(at: CGPoint(x: point.x + arrow.x, y: point.y + arrow.y), closed: closed, in: context)
+        }
+        for drawing in drawings {
+            guard let line = textLineFragments.first(where: { NSLocationInRange(drawing.place, $0.characterRange) }) else { continue }
+            let bounds = line.typographicBounds
+            drawing.picture.draw(at: CGPoint(x: point.x + bounds.minX + line.locationForCharacter(at: drawing.place).x,
+                                             y: point.y + bounds.minY), in: context)
+        }
         super.draw(at: point, in: context)
+    }
+    /// The words can go on in the next line, and each line has a ground of its own.
+    private func ground(_ range: NSRange, at point: CGPoint, in context: CGContext) {
+        context.setFillColor(Look.marker.cgColor)
+        for line in textLineFragments {
+            let part = NSIntersectionRange(range, line.characterRange), bounds = line.typographicBounds
+            guard part.length > 0 else { continue }
+            let from = line.locationForCharacter(at: part.location).x
+            let to = NSMaxRange(part) < NSMaxRange(line.characterRange) ? line.locationForCharacter(at: NSMaxRange(part)).x : bounds.width
+            let area = CGRect(x: point.x + bounds.minX + min(from, to), y: point.y + bounds.minY, width: abs(to - from), height: bounds.height)
+            let corner = min(3, area.width / 2, area.height / 2)
+            guard corner > 0 else { continue }
+            context.addPath(CGPath(roundedRect: area, cornerWidth: corner, cornerHeight: corner, transform: nil))
+            context.fillPath()
+        }
     }
 }
 
 extension GlyphParagraphs: NSTextLayoutManagerDelegate {
     func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, textLayoutFragmentFor location: NSTextLocation,
                            in textElement: NSTextElement) -> NSTextLayoutFragment {
-        guard let paragraph = textElement as? NSTextParagraph, paragraph.attributedString.length > 0,
-              let marks = paragraph.attributedString.attribute(.callout, at: 0, effectiveRange: nil) as? CalloutMarks
-        else { return NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange) }
-        let fragment = CalloutFragment(textElement: textElement, range: textElement.elementRange)
-        fragment.marks = marks
+        let plain = { NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange) }
+        guard let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0 else { return plain() }
+        let marks = text.attribute(.callout, at: 0, effectiveRange: nil) as? CalloutMarks
+        let closed = text.attribute(.foldArrow, at: 0, effectiveRange: nil) as? Bool
+        var drawings: [(place: Int, picture: LineDrawing)] = []
+        text.enumerateAttribute(.drawing, in: NSRange(location: 0, length: text.length)) { value, place, _ in
+            if let value = value as? LineDrawing { drawings.append((place.location, value)) }
+        }
+        var marked: [NSRange] = []
+        text.enumerateAttribute(.marked, in: NSRange(location: 0, length: text.length)) { value, place, _ in
+            if value != nil { marked.append(place) }
+        }
+        guard marks != nil || closed != nil || !drawings.isEmpty || !marked.isEmpty else { return plain() }
+        let fragment = BlockFragment(textElement: textElement, range: textElement.elementRange)
+        if let marks { fragment.marks = marks }
+        fragment.drawings = drawings
+        fragment.closed = closed
+        fragment.marked = marked
         return fragment
     }
 }
@@ -212,13 +309,24 @@ extension ReadingLayout {
         storage.addAttribute(.foregroundColor, value: color, range: range)
     }
 
+    /// Without its picture, a formula in a table or of another note looks like code, and its signs are not shown.
+    static func plain(_ formula: NoteFormula, in storage: NSTextStorage, face: NoteFont, clear: [NSAttributedString.Key: Any]) {
+        let text = storage.mutableString, whole = NSRange(location: formula.start, length: formula.end - formula.start)
+        var sign = 0
+        while sign < 2, sign * 2 + 2 < whole.length, text.character(at: whole.location + sign) == 36,
+              text.character(at: NSMaxRange(whole) - 1 - sign) == 36 { sign += 1 }
+        guard sign > 0 else { return }
+        storage.addAttribute(.font, value: face, range: whole)
+        for place in [whole.location, NSMaxRange(whole) - sign] { storage.addAttributes(clear, range: NSRange(location: place, length: sign)) }
+    }
+
     /// The picture takes the place of the first character. The others are not shown.
     static func draw(_ formula: NoteFormula, _ picture: FormulaPicture, to storage: NSTextStorage,
                      room: CGFloat, clear: [NSAttributedString.Key: Any]) {
         let text = storage.mutableString
         let whole = NSRange(location: formula.start, length: formula.end - formula.start)
         storage.addAttributes(clear, range: whole)
-        storage.addAttribute(.formula, value: PlacedFormula(picture, room: room), range: NSRange(location: whole.location, length: 1))
+        storage.addAttribute(.formula, value: PlacedFormula(picture, room: room, tex: formula.tex), range: NSRange(location: whole.location, length: 1))
         guard formula.alone else { return }
         let first = text.paragraphRange(for: NSRange(location: whole.location, length: 0))
         let current = storage.attribute(.paragraphStyle, at: whole.location, effectiveRange: nil) as? NSParagraphStyle

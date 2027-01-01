@@ -13,6 +13,8 @@ class SearchPageTest {
         val third = checkNotNull(second.following(SearchResults(items, "another cursor")))
         val from = SearchPosition("旅", third, 3, 17, true, "讃岐.md")
         assertEquals("101–104", from.page.range(4))
+        assertEquals("Results (104)", from.page.found(4, more = false))
+        assertEquals("Results (50+)", SearchPage.first.found(50, more = true))
         val prior = checkNotNull(from.page.previous)
         assertEquals("51–100", prior.range(50))
         assertEquals(token, prior.cursor)

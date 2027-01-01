@@ -25,7 +25,7 @@ pub struct Style {
     pub strike: bool,
     pub underline: bool,
     /// A tint behind the text.
-    pub shaded: bool,
+    pub shade: Option<(u32, f32)>,
     /// How far above the baseline.
     pub rise: f32,
     pub link: Option<Rc<Target>>,
@@ -347,6 +347,38 @@ fn reads_leftwards(c: char) -> bool {
 /// Sets the pieces of one line of the source. The first line has `first` as its room, the
 /// others `rest`.
 pub fn lines(book: &mut Book, pieces: &[Piece], first: f32, rest: f32) -> Vec<Line> {
+    let mut parts = vec![vec![]];
+    for piece in pieces {
+        match piece {
+            Piece::Text(value, style) if value.contains('\n') => {
+                for (n, part) in value.split('\n').enumerate() {
+                    if n > 0 {
+                        parts.push(vec![]);
+                    }
+                    if let Some(last) = parts.last_mut() {
+                        last.push(Piece::Text(part.to_owned(), style.clone()));
+                    }
+                }
+            }
+            piece => {
+                if let Some(last) = parts.last_mut() {
+                    last.push(piece.clone());
+                }
+            }
+        }
+    }
+    let mut found = vec![];
+    for (n, part) in parts.iter().enumerate() {
+        found.extend(paragraph(
+            book,
+            part,
+            if n == 0 { first } else { rest },
+            rest,
+        ));
+    }
+    found
+}
+fn paragraph(book: &mut Book, pieces: &[Piece], first: f32, rest: f32) -> Vec<Line> {
     let mut text = String::new();
     let mut parts = vec![];
     for piece in pieces {
@@ -565,7 +597,7 @@ mod tests {
             mono: false,
             strike: false,
             underline: false,
-            shaded: false,
+            shade: None,
             rise: 0.,
             link: None,
         };

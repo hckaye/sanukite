@@ -99,9 +99,9 @@ impl Page {
                 size, color, rise, ..
             } = run.style;
             let above = size * 0.88;
-            if run.style.shaded {
+            if let Some((tint, alpha)) = run.style.shade {
                 let area = [left - 2., y - above - 1., run.width + 4., size * 1.12 + 2.];
-                self.area(u8::MAX, area, MUTED, 0.12, 2.5);
+                self.area(u8::MAX, area, tint, alpha, 2.5);
             }
             if let Some(link) = &run.style.link {
                 self.links

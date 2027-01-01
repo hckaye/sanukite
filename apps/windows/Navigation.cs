@@ -125,23 +125,30 @@ public sealed partial class Workspace
         return NeedsLookup() ? Search() : activeLookup;
     }
 
-    private static Row SearchRow(Match match, string query)
+    private static Row SearchRow(Match match)
     {
-        var title = Path.GetFileNameWithoutExtension(match.Path);
-        int slash = match.Path.LastIndexOf('/');
-        if (slash > 0) title += "  ·  " + match.Path[..slash];
-        string detail = match.Snippet.ReplaceLineEndings(" ");
-        int at = detail.IndexOf(match.MatchText ?? query, StringComparison.OrdinalIgnoreCase);
+        string folder = ParentPath(match.Path), lead = match.Lead.ReplaceLineEndings(" ");
+        string found = match.Name.ReplaceLineEndings(" "), tail = match.Tail.ReplaceLineEndings(" ");
         // Keep the match visible even in a narrow rail. Cut at a text element
         // boundary so an emoji or a combining sequence cannot be split in two.
-        if (at > 6)
+        if (found.Length > 0 && lead.Length > 6)
         {
-            int[] starts = System.Globalization.StringInfo.ParseCombiningCharacters(detail);
-            int hit = Array.BinarySearch(starts, at);
-            if (hit < 0) hit = ~hit - 1;
-            if (hit > 4) detail = "…" + detail[starts[hit - 4]..];
+            int[] starts = System.Globalization.StringInfo.ParseCombiningCharacters(lead);
+            if (starts.Length > 4) lead = "…" + lead[starts[^4]..];
         }
-        return new Row(match.Path, title, detail) { SearchMatch = match };
+        return new Row(match.Path, NoteTitle(match.Path), lead + found + tail)
+        {
+            SearchMatch = match, Place = folder == "" ? "" : "   " + folder, Lead = lead, Found = found, Tail = tail
+        };
+    }
+    // The words around a match, with the match itself in bold.
+    private static TextBlock Sentence(string lead, string found, string tail, int lines)
+    {
+        var words = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = lines, TextTrimming = TextTrimming.CharacterEllipsis };
+        words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = lead });
+        words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = found, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+        words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = tail });
+        return words;
     }
 
     private async Task<MatchPage> ReadMatches(Vault owner, string op, string value, string cursor, int limit, CancellationToken cancel)
@@ -170,19 +177,20 @@ public sealed partial class Workspace
         {
             var page = await ReadMatches(owner, "searchPage", q, starts[^1], PageSize, cancel.Token);
             if (closed || owner != vault || q != Query.Text.Trim() || cancel.IsCancellationRequested) return;
-            var found = page.Items.Select(m => SearchRow(m, q)).ToArray();
+            var found = page.Items.Select(SearchRow).ToArray();
             bool newPage = displayedQuery != q || !starts.SequenceEqual(pageStarts);
             if (displayedQuery == "") treeScroll = Scroller(FileList)?.VerticalOffset;
             pageStarts = starts;
             nextStart = page.Next;
             int first = (starts.Length - 1) * PageSize;
             bool paged = first > 0 || nextStart != null;
-            TreeTitle.Text = found.Length == 0 ? Tr("No results") : paged ? Tr("{0}–{1}", (first+1).ToString("N0"), (first+found.Length).ToString("N0")) : Tr("Results   {0}", found.Length);
+            TreeTitle.Text = Tr("Results ({0})", (first + found.Length).ToString("N0") + (nextStart == null ? "" : "+"));
             RefreshFiles.Visibility = Visible(!paged);
             SearchPages.Visibility = Visible(paged);
             TreeButtons.Visibility = Visibility.Collapsed;
-            PreviousPage.IsEnabled = first > 0;
-            NextPage.IsEnabled = nextStart != null;
+            void Back() => Query.Focus(FocusState.Programmatic);
+            Enable(PreviousPage, first > 0, Back);
+            Enable(NextPage, nextStart != null, Back);
             displayedQuery = q;
             if (newPage && Query.FocusState != FocusState.Unfocused) Announce(TreeTitle, TreeTitle.Text);
             var previous = returningTo?.Query.Trim() == q ? returningTo : null;
@@ -222,19 +230,24 @@ public sealed partial class Workspace
         void Add(string path, bool source) => Folder(ParentPath(path)).Items.Add(
             (path, source || !path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path), null, source));
         foreach (var path in folders) Folder(path);
-        foreach (var path in files) Add(path, false);
+        // What the list leaves out is counted for each folder.
+        var unlisted = new Dictionary<string, int>();
+        foreach (var path in session.ShowAttachments ? entries : files) Add(path, false);
         foreach (var path in sources) Add(path, true);
-        foreach (var path in attachments) Add(path, false);
+        if (!session.ShowAttachments)
+            foreach (var path in entries.Except(files)) unlisted[ParentPath(path)] = unlisted.GetValueOrDefault(ParentPath(path)) + 1;
         var rows = new List<Row>();
         void List(Branch branch, int depth)
         {
-            // The core sorted each kind: folders, notes, then the other files.
+            // The core sorted each kind: folders, notes with the attachments, then the files of apps.
             foreach (var (path, name, folder, source) in branch.Items.OrderByDescending(item => item.Folder != null))
             {
                 if (folder == null) { rows.Add(new(path, name, "", depth, Source: source, Bookmarked: bookmarks.Contains(path))); continue; }
                 bool hidden = session.Collapsed.Contains(path);
                 rows.Add(new(path, name, "", depth, true, hidden));
-                if (!hidden) List(folder, depth + 1);
+                if (!hidden && folder.Items.Count == 0 && unlisted.TryGetValue(path, out int count))
+                    rows.Add(new(path + Row.UnlistedName, "", "", depth + 1) { Unlisted = true, Place = count == 1 ? Tr("1 attachment") : Tr("{0} attachments", count.ToString("N0")) });
+                else if (!hidden) List(folder, depth + 1);
             }
         }
         List(root, 0);
@@ -243,7 +256,7 @@ public sealed partial class Workspace
         ShowEmpty(rows.Count == 0 && listed ? Tr("Write on the right to make the first note of this vault.") : null, start: true);
         bool returning = displayedQuery.Length > 0;
         displayedQuery = "";
-        bool keepSelection = !returning && treeDocument == ActiveTab;
+        bool moved = treeDocument != ActiveTab, keepSelection = !returning && !moved;
         treeDocument = ActiveTab;
         if (keepSelection && select == null) select = (FileList.SelectedItem as Row)?.Path;
         bool changed = UpdateRows(rows, keepScroll: !returning && !reveal);
@@ -251,7 +264,7 @@ public sealed partial class Workspace
         int index = visibleRows.IndexOfPath(select);
         if (index < 0) index = visibleRows.IndexOfPath(treeDocument);
         if (FileList.SelectedIndex != index) FileList.SelectedIndex = index;
-        if (reveal && index >= 0)
+        if ((reveal || moved) && index >= 0)
         {
             listRevision++; // A pending search scroll must not undo the explicit reveal.
             FileList.ScrollIntoView(visibleRows[index]);
@@ -262,7 +275,9 @@ public sealed partial class Workspace
     {
         if (displayedQuery.Length > 0 || Query.Text.Trim().Length > 0 || treeDocument == ActiveTab) return;
         treeDocument = ActiveTab;
-        FileList.SelectedIndex = visibleRows.IndexOfPath(treeDocument);
+        int index = visibleRows.IndexOfPath(treeDocument);
+        FileList.SelectedIndex = index;
+        if (index >= 0) FileList.ScrollIntoView(visibleRows[index]);
     }
     private void SelectRow(Row row)
     {
@@ -275,15 +290,31 @@ public sealed partial class Workspace
             Announce(FileList, opens ? Tr("Expanded folder") : Tr("Collapsed folder"));
         }
         else if (row.Source) Guard(() => OpenSheet(row.Path));
-        else if (row.Attachment) Guard(() => OpenAttachment(row.Path));
+        else if (row.Unlisted) ShowAttachments(true, entries.FirstOrDefault(path => ParentPath(path) == ParentPath(row.Path)));
+        else if (row.Attachment) Guard(() => OpenAttachment("./" + row.Path));
         else Guard(() => Open(row.Path, query: Query.Text.Trim(), hit: row.SearchMatch));
+    }
+    // The menu of the list, the settings and the line in a folder change the same choice.
+    private void ShowAttachments(bool shown, string? select = null)
+    {
+        if (session.ShowAttachments == shown) return;
+        session.ShowAttachments = shown;
+        bool here = select != null && HasFocus(FileList);
+        RefreshTree(select);
+        if (here) FocusTree();
+        if (!IsSmoke) prefs.Persist();
     }
     private void OpenItem(object sender, ItemClickEventArgs e) => SelectRow((Row)e.ClickedItem);
     private void QueryKey(object sender, KeyRoutedEventArgs e)
     {
         if (composingQuery) return;
         if (PageKey(e)) return;
-        if (e.Key == VirtualKey.Escape) { Query.Text = ""; FocusEditor(); e.Handled = true; }
+        if (e.Key == VirtualKey.Escape)
+        {
+            Query.Text = "";
+            if (!LeavePanel()) FocusText();
+            e.Handled = true;
+        }
         if (e.Key == VirtualKey.Enter)
         {
             e.Handled = true;
@@ -294,18 +325,27 @@ public sealed partial class Workspace
                 if (!composingQuery && query == Query.Text.Trim() && FileList.SelectedItem is Row row) SelectRow(row);
             });
         }
-        if (e.Key == VirtualKey.Down)
+        // The keyboard stays in the field, and Enter opens the row that the arrows chose.
+        if (e.Key is VirtualKey.Down or VirtualKey.Up && PressedKey(e.Key).Modifiers == VirtualKeyModifiers.None)
         {
-            if (FileList.SelectedIndex < 0 && FileList.Items.Count > 0) FileList.SelectedIndex = 0;
-            FileList.Focus(FocusState.Keyboard);
-            justDeleted = false;
+            StepResult(e.Key == VirtualKey.Down ? 1 : -1);
             e.Handled = true;
         }
+    }
+    private void StepResult(int direction)
+    {
+        int count = FileList.Items.Count, now = FileList.SelectedIndex;
+        if (count == 0) return;
+        FileList.SelectedIndex = now < 0 ? (direction > 0 ? 0 : count - 1) : Math.Clamp(now + direction, 0, count - 1);
+        justDeleted = false;
+        if (FileList.SelectedItem is not Row row) return;
+        FileList.ScrollIntoView(row);
+        // The keyboard is not on the row, so a screen reader is told.
+        Announce(FileList, row.ToString());
     }
     private void ListKey(object sender, KeyRoutedEventArgs e)
     {
         if (PageKey(e)) return;
-        if (e.Key == VirtualKey.Escape) { Query.Focus(FocusState.Keyboard); e.Handled = true; }
         if (e.Key != VirtualKey.Delete) justDeleted = false;
         var row = RowAt(e.OriginalSource) ?? FileList.SelectedItem as Row;
         if (row == null || displayedQuery != Query.Text.Trim()) return;
@@ -426,11 +466,36 @@ public sealed partial class Workspace
         Query.SelectAll();
     }
 
-    private Task Open(string path, string? heading = null, string? query = null, Match? hit = null) => Navigate(async () =>
+    private async Task Open(string path, string? heading = null, string? query = null, Match? hit = null)
     {
-        if (current?.Path != path || current.Version == "")
+        if (await Show(path, heading, query, hit)) return;
+        path = Settled(path);
+        // Another program took it away, and the list or a tab still has it.
+        var (owner, shown) = (vault, current?.Path);
+        string? now = await LookForTab(path);
+        if (closed || owner != vault || now != null && shown != current?.Path) return;
+        if (now == null || !await Show(now, heading, query, hit)) DropLost(now ?? path);
+    }
+    // False when the file is not there.
+    private async Task<bool> Show(string path, string? heading, string? query, Match? hit)
+    {
+        bool there = true;
+        await Navigate(async () => there = await ShowNote(path, heading, query, hit));
+        return there;
+    }
+    private async Task<bool> ShowNote(string path, string? heading, string? query, Match? hit)
+    {
+        // A new note can have got its name on the way here. Without one it has no file to read.
+        path = Settled(path);
+        if (current?.Path != path)
         {
-            var note = await vault.Read(path);
+            Note note;
+            try { note = await WithLooks(await vault.Read(path)); }
+            catch (IOException)
+            {
+                if (!await vault.Lacks(path)) throw;
+                return false;
+            }
             RememberBack(path);
             LoadNote(note);
         }
@@ -452,9 +517,17 @@ public sealed partial class Workspace
             if (found != null) Jump(found.Start);
             else Message(Tr("Heading not found."), InfoBarSeverity.Warning);
         }
+        // The list shows all notes again. The way back brings the search with it.
+        if (panelsReady && Query.Text.Length > 0)
+        {
+            returningTo = null;
+            Query.Text = "";
+        }
         RevealNotes();
+        LeavePanel();
         if (!IsSmoke) prefs.Persist();
-    });
+        return true;
+    }
     private void GoBack(object? sender = null, RoutedEventArgs? e = null) => Guard(ReturnToPrevious);
     private void GoForward(object? sender = null, RoutedEventArgs? e = null) => Guard(() => Revisit(forward, back));
     private Task ReturnToPrevious() => Revisit(back, forward);
@@ -471,7 +544,7 @@ public sealed partial class Workspace
                 Message(Tr("The previous note was deleted."));
                 return;
             }
-            var note = await vault.Read(previous.Path);
+            var note = await WithLooks(await vault.Read(previous.Path));
             if (current is { Version.Length: >0 }) to.Push(CurrentVisit());
             from.Pop();
             returningTo = previous;
@@ -490,11 +563,11 @@ public sealed partial class Workspace
     {
         if (current == null) return;
         string? front = sheetVisible ? sheet?.Path : null;
-        string display = front ?? (current.Version == "" ? Tr("Untitled") : current.Path);
+        string display = front ?? (current.Version == "" ? Tr("Untitled") : PlainPath(current.Path));
         window.Title = $"{display}   ·   {vault.Name}   /   Sanukite";
         Breadcrumb.Text = display.Replace("/", "  /  ");
-        BackButton.IsEnabled = back.Count > 0;
-        ForwardButton.IsEnabled = forward.Count > 0;
+        Enable(BackButton, back.Count > 0, FocusText);
+        Enable(ForwardButton, forward.Count > 0, FocusText);
         State.Text = dirty ? Tr("Editing") : (current.Version == "" && session.Peer == null ? "" : syncLabel);
         SelectCurrentFile();
         var state = (front ?? current.Path, current.Version == "" ? current.Path : null,
@@ -515,7 +588,7 @@ public sealed partial class Workspace
                 FontSize = 13, MaxWidth = 154, TextTrimming = TextTrimming.CharacterEllipsis,
                 FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
             };
-            var open = ToolButton(label, path, () => OpenTab(path));
+            var open = ToolButton(label, page || !active || current.Version != "" ? PlainPath(path) : label.Text, () => OpenTab(path));
             // The colours and the pin also stand in the name for a screen reader.
             string name = label.Text;
             if (session.Pinned.Contains(path)) name = Tr("{0}, pinned", name);
@@ -527,7 +600,9 @@ public sealed partial class Workspace
             tab.Children.Add(open);
             tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, Tr("Close {0}", label.Text), () => CloseTab(path)));
             Tabs.Children.Add(tab);
-            if (active) tab.Loaded += (_, _) => tab.StartBringIntoView();
+            if (!active) continue;
+            shownTab = tab;
+            tab.Loaded += (_, _) => ShowActiveTab();
         }
     }
     private Button ToolButton(object content, string hint, Func<Task> action)
@@ -542,26 +617,30 @@ public sealed partial class Workspace
     private Task CloseTab(string path) => Navigate(async () =>
     {
         path = Settled(path);
+        // Only the tab in front gives its place to another one. A page gives it to the note behind it.
+        bool front = path == ActiveTab && (!IsSource(path) || Unwritten);
+        string? next = front ? await Beside(path) : null;
+        bool page = next != null && IsSource(next);
         if (IsSource(path))
         {
+            var note = next != null && !page && next != current?.Path ? await WithLooks(await vault.Read(next)) : null;
             if (sheet?.Path == path && !await LeaveSheet()) return;
             RemoveTab(path);
-            UpdateTitle();
+            if (note != null) LoadNote(note);
+            else UpdateTitle();
         }
         else if (current?.Path == path)
         {
-            string? next = null;
-            foreach (string tab in session.Tabs.Where(p => p != path && !IsSource(p)).Reverse())
-                if (!await vault.Lacks(tab)) { next = tab; break; }
-            var note = next is null ? Blank() : await vault.Read(next);
+            var note = await Neighbour(path);
             RemoveTab(path);
-            LoadNote(note);
+            LoadNote(note, reveal: front && !page);
         }
         else
         {
             RemoveTab(path);
             UpdateTitle();
         }
+        if (page && !await OpenPage(next!)) DropLost(next!);
     });
 
     private static void Item(MenuFlyout menu, string title, Action action)
@@ -583,8 +662,10 @@ public sealed partial class Workspace
     }
     private async Task ExportVault()
     {
+        if (exporting) { Message(Tr("Export in progress.")); return; }
         var owner = vault;
-        if (await PickFolder() is not { } folder || closed || vault != owner) return;
+        if (await PickFolder() is not { } folder || closed || vault != owner || exporting) return;
+        bool saved = false;
         await Navigate(async () =>
         {
             if (sheetVisible && sheet is { Dirty: true } source)
@@ -592,12 +673,25 @@ public sealed partial class Workspace
                 await SaveSource();
                 if (source.Dirty || source.Saving) return;
             }
-            Message(Tr("Exporting vault…"), stays: true);
-            var result = await owner.Call<System.Text.Json.JsonElement>("exportVault", new() { ["directory"] = folder });
-            if (!closed && owner == vault)
-                Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
+            saved = true;
         });
+        if (!saved || closed || vault != owner) return;
+        // The copying needs nothing of the window, so reading and writing go on.
+        exporting = true;
+        string words = Tr("Exporting vault…");
+        Message(words, stays: true);
+        try
+        {
+            var result = await owner.Call<System.Text.Json.JsonElement>("exportVault", new() { ["directory"] = folder });
+            if (!closed) Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
+        }
+        finally
+        {
+            exporting = false;
+            if (!closed) CloseNotice(words);
+        }
     }
+    private bool exporting;
     private void NoteMenu(object sender, RoutedEventArgs e)
     {
         if (sheetVisible) { SheetMenu((FrameworkElement)sender); return; }

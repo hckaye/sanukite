@@ -43,6 +43,15 @@ class FolderChangesTest {
         assertTrue(codedVault("取込-1a2b3c4d") && codedVault("Import-00ff00ff"))
         assertFalse(codedVault("取込-メモ") || codedVault("Import-2026") || codedVault("日記"))
     }
+    @Test fun onlyWhatLooksDifferentIsReadAgain() {
+        val before = folderStamp(120, 1_700_000_000_000)
+        assertFalse(worthReading(true, before, folderStamp(120, 1_700_000_000_000)))
+        assertTrue(worthReading(true, before, folderStamp(121, 1_700_000_000_000)))
+        assertTrue(worthReading(true, before, folderStamp(120, 1_700_000_001_000)))
+        assertTrue("Never looked at", worthReading(true, null, before))
+        assertTrue("New", worthReading(false, null, null))
+        assertFalse("A provider without times leaves it to the full comparison", worthReading(true, before, folderStamp(120, 0)))
+    }
     @Test fun missingPreviouslySyncedEntriesDoNotTriggerWrites() {
         assertEquals(FolderChange.MISSING, folderChange("a|a", "b", null))
         assertEquals(FolderChange.MISSING, folderChange("a|a", null, "c"))

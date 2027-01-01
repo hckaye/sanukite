@@ -154,22 +154,44 @@ public sealed partial class Workspace
         return silent;
     }
 
-    private Task OpenSheet(string path) => Navigate(async () =>
+    private async Task OpenSheet(string path)
     {
-        if (sheet is { } open && open.Path == path && open.Owner == vault) { ShowSheet(); return; }
-        if (!await LeaveSheet()) return;
+        bool there = true;
+        await Navigate(async () => there = await OpenPage(path));
+        if (there) return;
+        var (owner, shown) = (vault, ActiveTab);
+        string? now = await LookForTab(path);
+        if (closed || owner != vault || now != null && shown != ActiveTab) return;
+        if (there = now != null) await Navigate(async () => there = await OpenPage(now!));
+        if (!there) DropLost(now ?? path);
+    }
+    // False when the file is not there.
+    private async Task<bool> OpenPage(string path)
+    {
+        if (sheet is { } open && open.Path == path && open.Owner == vault) { ShowSheet(); LeavePanel(); return true; }
         var owner = vault;
-        var file = await owner.Call<Note>("sourceRead", new() { ["path"] = path });
-        if (owner != vault || closed) return;
+        Note file;
+        // The page that is open stays when the other one cannot be read.
+        try { file = await owner.Call<Note>("sourceRead", new() { ["path"] = path }); }
+        catch (IOException)
+        {
+            if (!await owner.Lacks(path)) throw;
+            return owner != vault || closed;
+        }
+        if (owner != vault || closed || !await LeaveSheet()) return true;
         var next = sheet = new Sheet(owner, path, file);
         if (!session.Tabs.Contains(path)) session.Tabs.Add(path);
         ShowSheet();
         if (next.Html) Guard(() => StartApp(next));
         else LoadFile(next, file);
         UpdateSheet();
+        LeavePanel();
         if (!IsSmoke) prefs.Persist();
-    });
+        return true;
+    }
 
+    // A new note without a text has no tab while a page stands in front of it.
+    private bool Unwritten => current is { Version: "", Text: "" } && !dirty;
     private void ShowSheet()
     {
         if (sheet is not { } s) return;
@@ -177,6 +199,7 @@ public sealed partial class Workspace
         SourceEditor.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily(prefs.CodeFont);
         ConfigureSource();
         sheetVisible = true;
+        if (Unwritten) session.Tabs.Remove(current!.Path);
         CloseCompletions();
         NoteArea.Visibility = Visibility.Collapsed;
         pane.Visibility = Visibility.Visible;
@@ -190,13 +213,14 @@ public sealed partial class Workspace
     {
         if (!sheetVisible) return;
         sheetVisible = false;
+        if (Unwritten && !session.Tabs.Contains(current!.Path)) session.Tabs.Add(current.Path);
         AppPane.Visibility = Visibility.Collapsed;
         NoteArea.Visibility = Visibility.Visible;
         UpdateSheet();
         if (!panelsReady) return;
         ApplyMode();
         UpdateTitle();
-        if (ready) Schedule(syntax, 1);
+        if (ready) DrawNow();
     }
 
     // Unsaved source: save it, drop it, or stay.
@@ -477,7 +501,7 @@ public sealed partial class Workspace
     private async Task<AppNote?> ChooseNote(Sheet s)
     {
         if (!sheetVisible || !s.Running || s.App is not { } app) return null;
-        string? path = await Pick(Tr("Share a note with “{0}”", app.Entry), files);
+        string? path = await Pick(Tr("Share a note with “{0}”", app.Entry), files, NoteRow);
         if (path == null || s != sheet || s.App != app || !s.Running) return null;
         return await s.Owner.Call<AppNote>("appPick", new() { ["session"] = app.Session, ["path"] = path });
     }
@@ -539,7 +563,7 @@ public sealed partial class Workspace
     {
         if (sheet is not { App: { Scripts: true, CanGrant: true } app } s || s.Running || s.Starting) return;
         if (app.Granted) { await ShowApp(s, true); return; }
-        if (!await Confirm(Tr("Run “{0}”", app.Entry), GrantSummary(app), Tr("Run")) || s != sheet || s.App != app) return;
+        if (!await Confirm(Tr("Run “{0}”", app.Entry), GrantSummary(app), Tr("Run"), final: true) || s != sheet || s.App != app) return;
         await Grant(s);
     }
     // Only this native path records a grant. A page, an AI answer or a synced file cannot.
@@ -824,7 +848,7 @@ public sealed partial class Workspace
         string[] found = all.Contains(name) ? [name] : exact ? [] : all.Contains(folder + name) ? [folder + name]
             : all.Where(path => path.EndsWith("/" + name, StringComparison.Ordinal)).ToArray();
         if (found.Length == 0) return false;
-        string? path = found.Length == 1 ? found[0] : await Pick(Tr("Choose link destination"), found);
+        string? path = found.Length == 1 ? found[0] : await Pick(Tr("Choose link destination"), found, NoteRow);
         if (path != null) await OpenSheet(path);
         return true;
     }
@@ -834,6 +858,6 @@ public sealed partial class Workspace
         var all = await owner.Call<string[]>("sourceList");
         if (owner != vault) return;
         if (all.Length == 0) { Message(Tr("No HTML, CSS, JavaScript or JSON files.")); return; }
-        if (await Pick(Tr("HTML apps and source"), all) is { } path) await OpenSheet(path);
+        if (await Pick(Tr("HTML apps and source"), all, NoteRow) is { } path) await OpenSheet(path);
     }
 }

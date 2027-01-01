@@ -1,5 +1,6 @@
 package app.sanukite
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -51,7 +52,7 @@ private fun DifferenceRow(kind: String, text: String) {
         "remote" -> Color(0x3C288CDC)
         else -> Color.Transparent
     }
-    Text(mark + text, Modifier.fillMaxWidth().background(back).padding(horizontal = 10.dp, vertical = 2.dp),
+    Text(mark + remember(text) { shownLine(text) }, Modifier.fillMaxWidth().background(back).padding(horizontal = 10.dp, vertical = 2.dp),
         style = if (kind == "gap") MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
 }
 
@@ -100,8 +101,8 @@ internal fun ColumnScope.History(d: Desk) {
     }
     PanelTitle(tr("Drafts and history"), d::closePanel)
     if (d.hasSyncHistory) Item(tr("Sanukite Sync history")) { d.panel = Panel.SYNC_HISTORY }
-    if (d.versions.isEmpty()) Hint(tr("No earlier versions yet. They are kept as you write."))
-    LazyColumn(Modifier.weight(1f)) {
+    if (d.versions.isEmpty()) EmptyPlace(tr("No earlier versions yet. They are kept as you write."), Modifier.weight(1f).fillMaxWidth())
+    else LazyColumn(Modifier.weight(1f)) {
         items(d.versions) { item ->
             Item(item.title(dates), item.start) { chosen = item }
             HorizontalDivider()
@@ -126,13 +127,9 @@ private fun ColumnScope.VersionDetails(d: Desk, version: Version, title: String,
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(version.path, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        TextButton(back) { Text(tr("Back to list")) }
-    }
+    BackHandler { back() }
+    PanelTitle(title, d::closePanel, back)
+    Text(noteName(version.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button({ d.returnTo(version) }, enabled = !d.busy && now.let { it != null && it.text != version.text }) {

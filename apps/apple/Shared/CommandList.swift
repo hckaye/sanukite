@@ -19,8 +19,13 @@ struct CommandItem: Identifiable {
         }
     }
     let id, title: String
+    /// Other words that somebody may look for.
+    var words: [String] = []
     let part: Part
     let enabled: Bool
+    /// It is about the table with the caret. Such commands come behind the others, and elsewhere only when somebody
+    /// looks for them.
+    var ofTable = false
     let perform: () -> Void
 }
 
@@ -46,9 +51,10 @@ struct CommandItem: Identifiable {
         addChanges()
         addApp(openSettings)
     }
-    private mutating func add(_ part: CommandItem.Part, _ key: String, title: String? = nil, enabled: Bool = true,
-                              _ action: @escaping () -> Void) {
-        items.append(CommandItem(id: key, title: title ?? tr(key), part: part, enabled: enabled, perform: action))
+    private mutating func add(_ part: CommandItem.Part, _ key: String, title: String? = nil, words: [String] = [],
+                              enabled: Bool = true, ofTable: Bool = false, _ action: @escaping () -> Void) {
+        items.append(CommandItem(id: key, title: title ?? tr(key), words: words, part: part, enabled: enabled,
+                                 ofTable: ofTable, perform: action))
     }
 
     private mutating func addNotes() {
@@ -80,11 +86,12 @@ struct CommandItem: Identifiable {
     private mutating func addWriting(_ choose: @escaping (FileChoice) -> Void) {
         let desk = self.desk, editable = desk.editable
         for style in NoteStyle.allCases {
-            add(.writing, style.name, enabled: editable) {
+            add(.writing, style.name, words: style.otherName.map { [tr($0), $0] } ?? [], enabled: editable) {
                 desk.closePanel()
                 desk.format(style.rawValue)
                 desk.editor?.focus()
             }
+            if style == .table { addTable() }
         }
         add(.writing, "Insert Link", enabled: editable) {
             desk.closePanel()
@@ -101,6 +108,23 @@ struct CommandItem: Identifiable {
         add(.writing, "Toggle Task", enabled: !desk.source.isEmpty) {
             desk.closePanel()
             desk.toggleOrFollow()
+        }
+        for (name, action) in [("Move Line Up", "lineUp"), ("Move Line Down", "lineDown")] {
+            add(.writing, name, enabled: editable) {
+                desk.closePanel()
+                desk.format(action)
+                desk.editor?.focus()
+            }
+        }
+    }
+    private mutating func addTable() {
+        let desk = self.desk
+        for step in TableStep.allCases {
+            add(.writing, step.name, enabled: desk.offers(step), ofTable: true) {
+                desk.closePanel()
+                desk.format(step.rawValue)
+                desk.editor?.focus()
+            }
         }
     }
     private mutating func addNote() {

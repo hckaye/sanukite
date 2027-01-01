@@ -7,7 +7,8 @@ namespace Sanukite.Desktop;
 
 public sealed partial class Workspace
 {
-    private readonly Stack<string> recentlyClosed = [];
+    // With the places that they had in the strip.
+    private readonly Stack<(string Path, int Index)> recentlyClosed = [];
     private const string TabFormat = "app.sanukite.tab";
     private (Vault Owner, string Path)? draggingTab;
     private string? ActiveTab => sheetVisible ? sheet?.Path : current?.Path;
@@ -99,9 +100,21 @@ public sealed partial class Workspace
         }), true);
         // The width of the strip holds the button too, so showing it does not change the answer.
         void Fit() => TabList.Visibility = Visible(Tabs.ActualWidth > TabStrip.ActualWidth + 1);
-        Tabs.SizeChanged += (_, _) => Fit();
+        Tabs.SizeChanged += (_, _) => { Fit(); ShowActiveTab(); };
         TabStrip.SizeChanged += (_, _) => Fit();
+        TabScroller.SizeChanged += (_, _) => ShowActiveTab();
     }
+
+    private FrameworkElement? shownTab;
+    // Scrolls the strip to the open tab once the tabs have their places.
+    private void ShowActiveTab() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+    {
+        if (closed || shownTab is not { ActualWidth: > 0 } tab || !Tabs.Children.Contains(tab)) return;
+        double left = tab.TransformToVisual(Tabs).TransformPoint(default).X, right = left + tab.ActualWidth;
+        double shown = TabScroller.HorizontalOffset, width = TabScroller.ViewportWidth;
+        double wanted = left < shown || tab.ActualWidth > width ? left : right > shown + width ? right - width : shown;
+        if (Math.Abs(wanted - shown) >= 1) TabScroller.ChangeView(wanted, null, null, true);
+    });
 
     private void TabListClick(object sender, RoutedEventArgs e) => ListTabs();
     private MenuFlyout ListTabs()
@@ -124,19 +137,48 @@ public sealed partial class Workspace
 
     private async Task ReopenTab()
     {
-        while (recentlyClosed.TryPop(out var path))
+        string? away = null;
+        foreach (var tab in recentlyClosed.ToArray())
         {
-            if (session.Tabs.Contains(path) || await vault.Lacks(path)) continue;
-            await OpenTab(path);
+            if (session.Tabs.Contains(tab.Path)) { Unclose(tab.Path); continue; }
+            // Its file can come back, and then so can the tab.
+            if (await vault.Lacks(tab.Path)) { away ??= tab.Path; continue; }
+            Unclose(tab.Path);
+            await OpenTab(tab.Path);
+            if (ActiveTab == tab.Path) ReorderTab(tab.Path, tab.Index);
             return;
         }
+        if (away != null) Message(Tr("“{0}” was deleted.", NoteTitle(away)));
     }
+    private void Unclose(string path)
+    {
+        var others = recentlyClosed.Where(tab => tab.Path != path).Reverse().ToArray();
+        recentlyClosed.Clear();
+        foreach (var tab in others) recentlyClosed.Push(tab);
+    }
+    // What opens in the place of a tab that goes: the one after it, or else the nearest before it,
+    // whose file is still there.
+    private async Task<string?> Beside(string path, bool notes = false)
+    {
+        var tabs = session.Tabs.ToArray();
+        int index = Array.IndexOf(tabs, path);
+        if (index < 0) index = tabs.Length;
+        foreach (string tab in tabs.Skip(index + 1).Concat(tabs.Take(index).Reverse()))
+            if (!(notes && IsSource(tab)) && !(current is { Version.Length: 0 } && current.Path == tab) && !await vault.Lacks(tab)) return tab;
+        return null;
+    }
+    // The same for the note, which stands behind an HTML page too. Without any it is a new one.
+    private async Task<Note> Neighbour(string path) =>
+        await Beside(path, notes: true) is { } tab ? await WithLooks(await vault.Read(tab)) : Blank();
     private void RemoveTab(string path)
     {
-        if (!session.Tabs.Remove(path)) return;
+        int index = session.Tabs.IndexOf(path);
+        if (index < 0) return;
+        session.Tabs.RemoveAt(index);
         session.Pinned.Remove(path);
         pasts.RemoveAll(past => past.Path == path);
-        if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push(path);
+        seen.RemoveAll(note => note.Path == path);
+        if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push((path, index));
     }
 
     private void PinTab(string path)
@@ -160,15 +202,17 @@ public sealed partial class Workspace
     // Closes the tabs beside this one. Those with a fixed place stay.
     private async Task CloseOthers(string path)
     {
-        path = Settled(path);
         await OpenTab(path);
+        // A new note can have got its name by this.
+        path = Settled(path);
         if (ActiveTab != path) return;
         await Navigate(async () =>
         {
             if (sheet != null && sheet.Path != path && !session.Pinned.Contains(sheet.Path) && !await LeaveSheet()) return;
+            // Behind a page that stays alone waits a new note, which has no tab until it is shown.
+            if (IsSource(path) && current is { Version.Length: > 0 } note && !session.Pinned.Contains(note.Path)) LoadNote(Blank(), reveal: false);
             foreach (var other in session.Tabs.ToArray())
-                if (other != path && !session.Pinned.Contains(other) && (!IsSource(path) || current?.Path != other))
-                    RemoveTab(other);
+                if (other != path && !session.Pinned.Contains(other)) RemoveTab(other);
             UpdateTitle();
         });
     }

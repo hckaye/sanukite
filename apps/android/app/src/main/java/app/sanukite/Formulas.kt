@@ -49,13 +49,14 @@ internal fun lineAround(above: Int, below: Int, textAbove: Int, textBelow: Int, 
 }
 
 /** A picture stands on the baseline of its line. One that stands alone is centred on the page. */
-internal class FormulaSpan(private val picture: FormulaPicture, tex: String, private val room: Int,
+internal class FormulaSpan(private val picture: FormulaPicture, tex: String, room: Int,
                            private val alone: Boolean, private val spacing: Float) : ReplacementSpan() {
-    // A formula that is still wider than the page becomes smaller as a whole.
-    private val scale = minOf(1f, room / picture.bitmap.width.toFloat())
-    private val width = (picture.bitmap.width * scale).toInt().coerceAtLeast(1)
-    private val above = ceil((picture.bitmap.height - picture.depth) * scale).toInt()
-    private val below = ceil(picture.depth * scale).toInt()
+    /** The width of the page, or of the cell. A formula that is still wider becomes smaller as a whole. */
+    var room = room
+    private val scale get() = minOf(1f, room / picture.bitmap.width.toFloat())
+    private val width get() = (picture.bitmap.width * scale).toInt().coerceAtLeast(1)
+    private val above get() = ceil((picture.bitmap.height - picture.depth) * scale).toInt()
+    private val below get() = ceil(picture.depth * scale).toInt()
     init { if (Build.VERSION.SDK_INT >= 30) contentDescription = tex }
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
         if (fm != null) {

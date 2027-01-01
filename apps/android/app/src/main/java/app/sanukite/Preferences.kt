@@ -161,11 +161,21 @@ private fun Section(title: String) {
         style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp).semantics { heading() })
 }
 
+/** The arrow that takes back a changed setting, or null. It stands before the control, so that all controls end at
+ *  the same edge. */
+private val LocalReset = compositionLocalOf<(() -> Unit)?> { null }
+
+@Composable
+private fun ResetArrow(title: String) {
+    LocalReset.current?.let { Action(tr("Reset {0}", title), Icons.Default.Refresh, it) }
+}
+
 @Composable
 private fun Setting(title: String, value: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f))
+        ResetArrow(title)
         Text(value, Modifier.widthIn(max = 174.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         Icon(Icons.Default.ArrowDropDown, null)
@@ -190,6 +200,7 @@ internal fun Choice(title: String, value: String, options: Map<String, String>, 
 private fun Stepper(title: String, value: Int, range: IntRange, label: String, set: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f))
+        ResetArrow(title)
         val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
         OutlinedIconButton({ set(value - 1) }, enabled = value > range.first, border = border,
             modifier = Modifier.semantics { contentDescription = tr("Decrease {0}", title) }) { Text("−", fontSize = 20.sp) }
@@ -205,11 +216,13 @@ private fun Stepper(title: String, value: Int, range: IntRange, label: String, s
 private fun ChooseFont(title: String, own: List<FontOption>, chosen: String, choose: (String) -> Unit, close: () -> Unit) {
     val fonts by produceState(own) { value = withContext(Dispatchers.IO) { own + installedFonts } }
     var query by remember { mutableStateOf("") }
+    val shown = fonts.filter { tr(it.name).contains(query.trim(), ignoreCase = true) }
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
             OutlinedTextField(query, { query = it }, label = { Text(tr("Search fonts")) }, singleLine = true)
+            if (shown.isEmpty()) EmptyPlace(tr("No results"))
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                items(fonts.filter { tr(it.name).contains(query.trim(), ignoreCase = true) }, key = { it.key }) { font ->
+                items(shown, key = { it.key }) { font ->
                     Row(Modifier.fillMaxWidth().clickable { choose(font.key); close() }
                         .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(tr(font.name), Modifier.weight(1f))
@@ -271,7 +284,8 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
     val prefs = d.preferences
     val context = LocalContext.current
     val system = tr("System default")
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(d.wantedSetting) }
+    LaunchedEffect(Unit) { d.wantedSetting = "" }
     var chooseFont by remember { mutableStateOf(false) }
     var chooseCode by remember { mutableStateOf(false) }
     var chooseAttachments by remember(d.vaultName) { mutableStateOf(false) }
@@ -307,6 +321,7 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
             Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = change)
                 .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f))
+                ResetArrow(label)
                 Switch(enabled, null)
             }
         }
@@ -364,7 +379,7 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
     daily.now?.let { now ->
         fun path(field: NoteLocation) = add("Daily notes and templates", field.label, field.of(now).isNotEmpty(),
             { daily.keep(field.put(now, "")) }) {
-            Setting(it, field.of(now).ifEmpty { tr(field.fallback) }) { location = field }
+            Setting(it, noteName(field.of(now)).ifEmpty { tr(field.fallback) }) { location = field }
         }
         path(NoteLocation.DAILY)
         add("Daily notes and templates", "Date format", now.dateFormat != dateFormats.first(),
@@ -394,14 +409,11 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
         }
         for (field in fields) key(field.name) {
             val title = tr(field.name)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { field.field(title) }
-                if (field.changed) Action(tr("Reset {0}", title), Icons.Default.Refresh, field.reset)
-            }
+            CompositionLocalProvider(LocalReset provides (if (field.changed) field.reset else null)) { field.field(title) }
             if (field.name == "Line spacing") Sample(prefs, face, code)
         }
     }
-    if (options.isEmpty()) Text(tr("No results"))
+    if (options.isEmpty()) EmptyPlace(tr("No results"))
 }
 
 /** Text and code in the fonts, the size and the spacing that are chosen. */

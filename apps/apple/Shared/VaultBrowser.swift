@@ -7,16 +7,20 @@ struct Library: View {
     @State private var result: String?
     @State private var selected: String?
     @State private var requested: FileAction?
+    /// The open note, until its line is there to go to. After that the list stays where the person leaves it.
+    @State private var awaited: String?
 
     var body: some View {
         VStack {
             HStack {
                 ResultSearch(title: tr("Search Notes"), query: $desk.query, paths: choices,
-                             selected: $result, autofocus: desk.panel == .library) { choice in
+                             selected: $result, autofocus: desk.panel == .library, searching: desk.searching,
+                             spoken: { $0 == Self.creation ? offer : VaultEntry(path: $0, kind: .note).title }) { choice in
                     if choice == Self.creation { create() }
-                    else { desk.go(choice, fromSearch: !desk.searchPosition.term.isEmpty) }
+                    else { desk.visit(choice, fromSearch: !desk.searchPosition.term.isEmpty) }
                 }
-                if desk.indexing || desk.searching { ProgressView().controlSize(.small) }
+                // It has its room also while it is not there, so that the field keeps its width.
+                ZStack { if desk.indexing || desk.searching { ProgressView().controlSize(.small) } }.frame(width: 20)
                 Menu {
                     rootActions
                 } label: {
@@ -32,11 +36,15 @@ struct Library: View {
             if desk.searchPosition.term.isEmpty {
                 if desk.treeRows.isEmpty && !desk.indexing && desk.ready { EmptyVault(desk: desk) } else { browser }
             } else {
-                results
-                pagination
+                Text(resultCount).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal).accessibilityAddTraits(.isHeader)
+                if desk.hits.isEmpty && newName == nil && desk.answered { EmptyLine(tr("No results")) }
+                else { results }
+                if desk.hasNextPage || !desk.searchPosition.pages.isEmpty { pagination }
             }
         }
-        .sheet(item: $requested) { request in
+        .onChange(of: requested?.id) { old, _ in if old == nil { desk.keepFocus() } }
+        .sheet(item: $requested, onDismiss: { desk.returnFocus() }) { request in
             FileActionEditor(desk: desk, action: request)
         }
     }
@@ -45,7 +53,8 @@ struct Library: View {
     private static let creation = "\u{0}"
     /// The sheet begins with the notes that were on the screen last. The sidebar has the tabs for them.
     private var recent: [String] { onSheet ? desk.recent : [] }
-    private var newName: String? { desk.searching || desk.hasNextPage ? nil : desk.creatable(desk.searchPosition.term) }
+    private var newName: String? { desk.offered }
+    private var offer: String { tr("Create “{0}”", newName.map { VaultEntry(path: $0, kind: .note).shown } ?? "") }
     /// What the arrows and Return in the search field go through.
     private var choices: [String] {
         guard !desk.searchPosition.term.isEmpty else { return recent }
@@ -77,18 +86,18 @@ struct Library: View {
             .listStyle(.sidebar)
             .contextMenu(forSelectionType: String.self) { selection in
                 if let path = selection.first, let entry = desk.treeRows.first(where: { $0.path == path }) {
-                    actions(entry)
+                    // The line for the attachments of a folder has the menu of that folder.
+                    actions(entry.kind == .hidden ? VaultEntry(path: entry.parent, kind: .folder) : entry)
                 } else {
                     rootActions
                 }
             }
             .onChange(of: desk.note.path, initial: true) { _, path in
                 selected = path
-                if recent.isEmpty { proxy.scrollTo(path) }
+                awaited = path
+                arrive(proxy)
             }
-            .onChange(of: desk.indexing) { _, indexing in
-                if !indexing && recent.isEmpty { proxy.scrollTo(desk.note.path) }
-            }
+            .onChange(of: desk.treeRows) { _, _ in arrive(proxy) }
             .onKeyPress(.return) {
                 guard let selected, let entry = desk.treeRows.first(where: { $0.path == selected }) else {
                     return .ignored
@@ -99,24 +108,25 @@ struct Library: View {
         }
     }
 
+    private func arrive(_ proxy: ScrollViewProxy) {
+        guard let path = awaited, recent.isEmpty, desk.treeRows.contains(where: { $0.path == path }) else { return }
+        awaited = nil
+        proxy.scrollTo(path)
+    }
     private func recentRow(_ path: String) -> some View {
         let entry = VaultEntry(path: path, kind: .note)
-        return Button { desk.go(path) } label: {
+        return Button { desk.visit(path) } label: {
             HStack(spacing: 8) {
                 Image(systemName: "clock").foregroundStyle(.muted).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: entry.title).oneLine()
-                    if !entry.parent.isEmpty {
-                        Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).oneLine()
-                    }
-                }
+                EntryName(path)
             }
             .frame(maxWidth: .infinity, minHeight: Look.target, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(path)
+        .help(entry.hint)
         .contextMenu { actions(entry) }
+        .accessibilityAddTraits(result == path ? .isSelected : [])
         .listRowBackground(result == path ? Color.jade.opacity(0.2) : Color.clear)
     }
     private func row(_ entry: VaultEntry) -> some View {
@@ -136,16 +146,17 @@ struct Library: View {
                 Image(systemName: entry.symbol)
                     .frame(width: 18)
                     .foregroundStyle(active ? Color.jade : Color.muted)
-                Text(verbatim: entry.title).oneLine()
+                Text(verbatim: entry.title).oneLine().foregroundStyle(entry.kind == .hidden ? Color.muted : Color.primary)
             }
             .padding(.leading, CGFloat(entry.depth) * 14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(entry.path)
-        .accessibilityLabel(Text(verbatim: entry.name))
+        .help(entry.hint)
+        .accessibilityLabel(Text(verbatim: entry.title))
         .accessibilityValue(entry.kind == .folder ? (closed ? tr("Collapsed") : tr("Expanded")) : "")
+        .accessibilityHint(entry.kind == .hidden ? tr("Show Attachments") : "")
         .accessibilityAddTraits(active ? .isSelected : [])
         .listRowBackground(active ? Color.jade.opacity(0.12) : Color.clear)
     }
@@ -159,6 +170,7 @@ struct Library: View {
         Picker(tr("Sort By"), selection: Binding(get: { desk.sort }, set: { desk.sortList(by: $0) })) {
             ForEach(VaultSort.allCases, id: \.self) { Text($0.title).tag($0) }
         }.pickerStyle(.menu)
+        Toggle(tr("Show Attachments"), isOn: Binding(get: { desk.showsAttachments }, set: { desk.showAttachments($0) }))
         Button(tr("Collapse All")) { desk.setFoldersCollapsed(true) }.disabled(desk.tree.folders.isEmpty)
         Button(tr("Expand All")) { desk.setFoldersCollapsed(false) }.disabled(desk.collapsed.isEmpty)
         Button(tr("Refresh")) { desk.refreshLibrary() }
@@ -180,7 +192,7 @@ struct Library: View {
                 BookmarkButton(desk: desk, path: entry.path)
             }
         }
-        if entry.kind == .note || entry.kind == .folder {
+        if entry.kind != .source {
             Divider()
             Button(tr("Rename…")) { requested = .rename(entry) }
             Button(tr("Move to…")) { requested = .move(entry) }
@@ -216,7 +228,7 @@ struct Library: View {
         ScrollViewReader { proxy in
             List {
                 ForEach(desk.hits) { hit in found(hit) }
-                if let newName { offer(newName).id(Self.creation) }
+                if newName != nil { creator.id(Self.creation) }
             }
             .id(desk.searchPosition.offset)
             .onChange(of: result) { _, path in if let path { proxy.scrollTo(path) } }
@@ -235,22 +247,30 @@ struct Library: View {
             SearchHitLabel(hit: hit)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(result == hit.path ? .isSelected : [])
         .listRowBackground(result == hit.path ? Color.jade.opacity(0.2) :
                             desk.note.path == hit.path ? Color.jade.opacity(0.1) : Color.clear)
         .contextMenu { actions(entry, fromSearch: true) }
         .vaultDrag(entry, in: desk)
     }
-    private func offer(_ name: String) -> some View {
+    private var creator: some View {
         Button(action: create) {
-            Label(tr("Create “{0}”", name), systemImage: "square.and.pencil").foregroundStyle(.jade)
+            Label(offer, systemImage: "square.and.pencil").foregroundStyle(.jade)
                 .frame(maxWidth: .infinity, minHeight: Look.target, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(desk.busy)
+        .accessibilityAddTraits(result == Self.creation ? .isSelected : [])
         .listRowBackground(result == Self.creation ? Color.jade.opacity(0.2) : Color.clear)
     }
+    /// How many notes were found up to here. More pages can wait.
+    private var resultCount: String {
+        guard desk.answered || !desk.hits.isEmpty else { return tr("Searching…") }
+        let found = desk.searchPosition.offset + desk.hits.count
+        return tr("Results ({0})", String(found) + (desk.hasNextPage ? "+" : ""))
+    }
     private var rangeLabel: String {
-        if desk.hits.isEmpty { return desk.searching ? tr("Searching…") : tr("No results") }
+        guard !desk.hits.isEmpty else { return "" }
         let offset = desk.searchPosition.offset
         return tr("{0}–{1}", offset + 1, offset + desk.hits.count)
     }
@@ -305,20 +325,24 @@ struct NotePicker: View {
     let panel: Panel
     @State private var templates: [String] = []
     @State private var loading = true
+    /// No folder is set for the templates, and the vault has none with their name.
+    @State private var homeless = false
     @State private var query = ""
-    private var matches: [String] {
-        let paths = panel == .templates ? templates : desk.bookmarks
-        return query.isEmpty ? paths : paths.filter { $0.localizedCaseInsensitiveContains(query) }
+    @State private var files: [String] = []
+    /// What the files belong to.
+    @State private var answered: Question?
+    struct Question: Equatable {
+        let words: String
+        let paths: [String]
     }
+    private var question: Question { Question(words: query, paths: panel == .templates ? templates : desk.bookmarks) }
     var body: some View {
-        let files = matches
         List(loading ? [] : files, id: \.self) { path in
             Button {
                 if panel == .templates { desk.insertTemplate(path) }
-                else { desk.go(path) }
+                else { desk.visit(path) }
             } label: {
-                Text(verbatim: path).lineLimit(2).truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                EntryName(path).frame(minHeight: Look.target)
             }
             .buttonStyle(.plain)
             .disabled(desk.busy || (panel == .templates && !desk.editable))
@@ -327,22 +351,38 @@ struct NotePicker: View {
             }
         }
         .overlay {
-            if loading { ProgressView() }
+            if loading || (files.isEmpty && answered != question) { ProgressView() }
+            else if homeless {
+                VStack(spacing: 12) {
+                    Text(tr("No template folder is set.")).foregroundStyle(.muted).multilineTextAlignment(.center)
+                    Button(tr("Choose a folder…")) { desk.present(.noteOptions) }
+                }
+                .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             else if files.isEmpty {
-                Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one from the menu of a note.")) : tr("No results"))
-                    .foregroundStyle(.muted).multilineTextAlignment(.center).padding()
+                EmptyLine(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one from the menu of a note.")) : tr("No results"))
             }
         }
         .searchable(text: $query, prompt: Text(tr("Search Notes")))
+        .task(id: question) {
+            let asked = question, filter = CommandFilter(asked.words)
+            let found = await Task.detached(priority: .userInitiated) { filter.notes(asked.paths, most: .max) }.value
+            guard !Task.isCancelled else { return }
+            files = found
+            answered = asked
+        }
         .task(id: desk.panelSession) {
             guard desk.panel == panel else { return }
             loading = true
+            homeless = false
             query = ""
             do {
                 if panel == .templates {
                     let paths = try await desk.core.get([String].self, "templateList")
+                    let options = try await desk.core.get(NoteOptions.self, "noteOptions")
                     try Task.checkCancellation()
-                    templates = paths
+                    homeless = !options.hasTemplates(paths)
+                    templates = homeless ? [] : paths
                 } else {
                     try await desk.refreshBookmarks()
                 }
@@ -359,7 +399,8 @@ private extension VaultEntry {
         switch kind {
         case .folder: return "folder"
         case .note: return "doc.text"
-        case .attachment: return "paperclip"
+        case .attachment: return NotePicture.types.contains(Markdown.attachmentType(name) ?? "") ? "photo" : "paperclip"
+        case .hidden: return "paperclip"
         case .source: return "chevron.left.forwardslash.chevron.right"
         }
     }
@@ -371,6 +412,10 @@ struct FileActionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var folder: String
+    /// Why the vault cannot take the name.
+    @State private var problem = ""
+    /// The path that the vault said yes to.
+    @State private var checked: String?
     @FocusState private var focused: Bool
 
     init(desk: Desk, action: FileAction) {
@@ -380,10 +425,30 @@ struct FileActionEditor: View {
         _folder = State(initialValue: action.folder)
     }
     private var destination: String? { action.destination(folder: folder, name: name) }
+    private var wanted: String { folder + "/" + name }
     private func submit() {
-        guard let destination, !desk.busy else { return }
-        dismiss()
-        desk.apply(action, to: destination)
+        guard let destination, !desk.busy, problem.isEmpty else { return }
+        Task {
+            // The answer for the last letters can still be on its way.
+            if checked != destination { await check() }
+            guard checked == destination, self.destination == destination, !desk.busy else { return }
+            dismiss()
+            desk.apply(action, to: destination)
+        }
+    }
+    /// Says what is wrong with the name while it is written. An answer for other letters is dropped.
+    private func check() async {
+        let question = wanted
+        guard let path = destination else {
+            problem = action.objection(to: name)
+            checked = nil
+            return
+        }
+        let answer = try? await desk.core.get(String?.self, "checkName", ["path": path, "from": action.origin])
+        guard !Task.isCancelled, question == wanted else { return }
+        // Without an answer, the change itself tells what is wrong.
+        problem = answer ?? ""
+        checked = problem.isEmpty ? path : nil
     }
     var body: some View {
         NavigationStack {
@@ -394,13 +459,16 @@ struct FileActionEditor: View {
                     TextField(tr("Name"), text: $name)
                         .focused($focused).autocorrectionDisabled().onSubmit(submit)
                 }
+                if !problem.isEmpty { Text(verbatim: problem).font(.callout).foregroundStyle(.warning) }
                 let folders = desk.tree.destinations(for: action.entry)
                 if case .rename = action {
                     if !folder.isEmpty { LabeledContent(tr("Folder"), value: folder) }
                 } else if !folders.isEmpty {
-                    Picker(tr("Folder"), selection: $folder) {
-                        Text(desk.core.name).tag("")
-                        ForEach(folders, id: \.self) { path in Text(verbatim: path).tag(path) }
+                    NavigationLink {
+                        NotePathPicker(desk: desk, selection: $folder, empty: tr("Vault Root"), folders: folders)
+                            .navigationTitle(tr("Folder"))
+                    } label: {
+                        LabeledContent(tr("Folder")) { Text(verbatim: folder.isEmpty ? tr("Vault Root") : folder).oneLine() }
                     }
                 }
             }
@@ -410,16 +478,17 @@ struct FileActionEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button(tr("Cancel")) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(action.entry == nil ? tr("Create") : action.title, action: submit)
-                        .disabled(destination == nil || desk.busy)
+                        .disabled(destination == nil || !problem.isEmpty || desk.busy)
                 }
             }
+            .task(id: wanted) { await check() }
             .onAppear {
                 if case .move = action { return }
                 focused = true
             }
         }
         #if os(macOS)
-        .frame(minWidth: 380, minHeight: 180)
+        .frame(minWidth: 380, minHeight: 300)
         #else
         .presentationDetents([.medium, .large])
         #endif

@@ -10,6 +10,8 @@ struct KeyChord: Codable, Hashable {
         self.held = held.rawValue
     }
     static let none = KeyChord("", [])
+    /// A second key for the task at the caret, as long as nobody gives it to another command.
+    static let tick = KeyChord("l", .command)
     var modifiers: EventModifiers { EventModifiers(rawValue: held) }
     var isEmpty: Bool { key.isEmpty }
     var shortcut: KeyboardShortcut? { key.first.map { KeyboardShortcut(KeyEquivalent($0), modifiers: modifiers) } }
@@ -49,6 +51,7 @@ enum AppCommand: String, CaseIterable {
     case templates = "Insert Template…", properties = "Properties", tags = "Tags", graph = "Graph"
     case find = "Find in Note", replace = "Replace", findNext = "Next Match", findPrevious = "Previous Match"
     case link = "Insert Link", attach = "Attach File…", task = "Insert Task", toggle = "Toggle Task"
+    case lineUp = "Move Line Up", lineDown = "Move Line Down"
     case save = "Save", rename = "Rename…", move = "Move to…", duplicate = "Duplicate"
     case pdf = "Export as PDF…", delete = "Delete…"
     case nextTab = "Next Tab", previousTab = "Previous Tab", moveTabLeft = "Move Tab Left", moveTabRight = "Move Tab Right"
@@ -76,7 +79,7 @@ enum AppCommand: String, CaseIterable {
         #if os(iOS)
         switch self {
         case .find, .replace: return .system
-        case .toggle, .larger, .smaller, .usualSize: return .editor
+        case .toggle, .lineUp, .lineDown, .larger, .smaller, .usualSize: return .editor
         default: return .menu
         }
         #else
@@ -123,6 +126,8 @@ enum AppCommand: String, CaseIterable {
         case .link: return KeyChord("k", .command)
         case .task: return KeyChord("l", [.command, .shift])
         case .toggle: return KeyChord("\r", .command)
+        case .lineUp: return KeyChord("\u{F700}", [.command, .option])
+        case .lineDown: return KeyChord("\u{F701}", [.command, .option])
         case .larger: return KeyChord("+", .command)
         case .smaller: return KeyChord("-", .command)
         case .usualSize: return KeyChord("0", .command)
@@ -175,6 +180,7 @@ enum Shortcuts {
 
 extension EditorPreferences {
     func chord(for name: String) -> KeyChord { keys[name] ?? Shortcuts.usual(name) }
+    func isFree(_ chord: KeyChord) -> Bool { !Shortcuts.rows.contains { self.chord(for: $0.name) == chord } }
     /// Gives a key to a command, or none. Returns why that is not possible.
     func assign(_ chord: KeyChord, to name: String) -> String? {
         if !chord.isEmpty {
@@ -250,6 +256,8 @@ extension Desk {
         case .link: insertLink()
         case .task: format("tasks")
         case .toggle: toggleOrFollow()
+        case .lineUp: format("lineUp")
+        case .lineDown: format("lineDown")
         case .attach: chooseAttachment(.file)
         case .larger: preferences.resizeText(1, telling: self)
         case .smaller: preferences.resizeText(-1, telling: self)
@@ -316,7 +324,7 @@ struct ShortcutList: View {
     @State private var problem: (name: String, text: String)?
 
     var body: some View {
-        let words = query.lowercased().split(separator: " ")
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace)
         let rows = Shortcuts.rows.filter { row in
             let text = (tr(row.name) + " " + row.name + " " + preferences.chord(for: row.name).label).lowercased()
             return words.allSatisfy { text.contains($0) }
@@ -326,7 +334,7 @@ struct ShortcutList: View {
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                 .padding(.horizontal).padding(.vertical, 8)
             List(rows) { line($0) }
-                .overlay { if rows.isEmpty { Text(tr("No results")).foregroundStyle(.muted) } }
+                .overlay { if rows.isEmpty { EmptyLine(tr("No results")) } }
         }
         .onChange(of: query) { _, _ in listen(for: nil) }
         .onDisappear { listen(for: nil) }
@@ -345,11 +353,7 @@ struct ShortcutList: View {
             VStack(alignment: .leading, spacing: 2) {
                 SettingRow(name: row.name, changed: preferences.keys[row.name] != nil,
                            reset: { assign(Shortcuts.usual(row.name), to: row.name) }) {
-                    HStack {
-                        Text(tr(row.name))
-                        Spacer()
-                        chooser(row.name, label)
-                    }
+                    chooser(row.name, label)
                 }
                 if listening == row.name {
                     Text(tr("Press a shortcut, or Backspace to clear")).font(.footnote).foregroundStyle(.muted)

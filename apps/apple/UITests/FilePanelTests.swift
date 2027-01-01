@@ -22,7 +22,7 @@ final class FilePanelTests: XCTestCase {
         launch()
         choose("Sanukite UI")
         // A folder that no note of the app was opened in before opens on the list of its notes.
-        _ = element(starting(["既存のノート.md"]), "the note of the folder in the list")
+        _ = element(starting(["既存のノート"]), "the note of the folder in the list")
         closePanel()
         let editor = app.textViews["Markdown 本文"]
         tap(editor, "the text of the note")

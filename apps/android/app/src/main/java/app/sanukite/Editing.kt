@@ -5,6 +5,12 @@ import org.json.JSONObject
 import uniffi.sanukite.call
 
 const val LONG_NOTE = 64_000
+/** Up to this length the live preview reads a note again after every key. */
+const val QUICK_NOTE = 100_000
+
+/** How long to wait after a key before the text is read again. A [quick] look lets only the key itself be drawn first.
+ *  Any other one waits longer where reading the text [took] longer. All in milliseconds. */
+internal fun readingPause(quick: Boolean, took: Long): Long = if (quick) 8 else (2 * took).coerceIn(90, 1000)
 
 /** The lines that the selection touches, in the three parts that the core edits. The middle one is the selection. */
 internal data class EditLines(val before: String, val selected: String, val after: String) {
@@ -21,9 +27,8 @@ internal fun touchedLines(text: CharSequence, from: Int, to: Int): Pair<Int, Edi
 
 /** The same with the lines around them up to an empty one: Enter and Tab depend on the list or the table that a
  *  line belongs to. */
-internal fun touchedBlock(text: CharSequence, from: Int, to: Int): Pair<Int, EditLines> {
+internal fun touchedBlock(text: CharSequence, from: Int, to: Int, limit: Int = 20_000): Pair<Int, EditLines> {
     val (start, lines) = touchedLines(text, from, to)
-    val limit = 20_000
     fun filled(first: Int, last: Int) = last - first < limit && (first until last).any { !text[it].isWhitespace() }
     var first = start
     while (first > 0 && from - first < limit) {
@@ -42,6 +47,114 @@ internal fun touchedBlock(text: CharSequence, from: Int, to: Int): Pair<Int, Edi
         after = lines.after + text.substring(end, last))
 }
 
+/** The same with the line above and the one below, one of which changes places with them. */
+internal fun touchedBeside(text: CharSequence, from: Int, to: Int): Pair<Int, EditLines> {
+    val (start, lines) = touchedLines(text, from, to)
+    val first = if (start == 0) 0 else text.lastIndexOf('\n', start - 2) + 1
+    val end = start + lines.all.length
+    val last = if (end == text.length) end else text.indexOf('\n', end + 1).let { if (it < 0) text.length else it }
+    return first to lines.copy(before = text.substring(first, start) + lines.before, after = lines.after + text.substring(end, last))
+}
+
+/** The commands for the rows and the columns of a table. [action] is their name in the core. */
+internal enum class TableEdit(val label: String, val action: String, val refusal: String? = null) {
+    ROW_ABOVE("Insert row above", "rowAbove"),
+    ROW_BELOW("Insert row below", "rowBelow"),
+    ROW_DELETE("Delete row", "rowDelete", "The heading row cannot be deleted."),
+    COLUMN_BEFORE("Insert column before", "columnBefore"),
+    COLUMN_AFTER("Insert column after", "columnAfter"),
+    COLUMN_DELETE("Delete column", "columnDelete", "The last column cannot be deleted."),
+    LEFT("Align left", "alignLeft"),
+    CENTER("Align center", "alignCenter"),
+    RIGHT("Align right", "alignRight")
+}
+
+/** Whether a place is in a row of a table that begins with a bar, also in a quote. */
+internal fun inRow(text: CharSequence, at: Int): Boolean {
+    var start = text.lastIndexOf('\n', at - 1) + 1
+    while (start < text.length && text[start] in " \t>") start++
+    return start < text.length && text[start] == '|'
+}
+
+/** The lines that the core needs for a command. */
+internal fun linesFor(action: String, text: CharSequence, from: Int, to: Int): Pair<Int, EditLines> = when {
+    action == "enter" || action == "indent" || action == "outdent" -> touchedBlock(text, from, to)
+    action == "lineUp" || action == "lineDown" -> touchedBeside(text, from, to)
+    // A part of a table would leave the rest with other columns.
+    TableEdit.entries.any { it.action == action } -> touchedBlock(text, from, to, Int.MAX_VALUE)
+    else -> touchedLines(text, from, to)
+}
+
+/** Where [places] of a text are after another program or device changed it. A place stays in its line, also when lines
+ *  were put in or taken out before it, and at its words where only other words of the line changed. */
+internal fun carried(before: String, after: String, places: List<Int>): List<Int> {
+    val edit = propertyEdit(before, after)
+    if (edit.start == edit.end && edit.value.isEmpty()) return places
+    val first = before.lineStart(edit.start)
+    val last = before.lineEnd(edit.end)
+    val more = after.length - before.length
+    val old = before.substring(first, last).split('\n')
+    val new = after.substring(first, last + more).split('\n')
+    fun starts(lines: List<String>): IntArray {
+        var at = first
+        return IntArray(lines.size) { line -> at.also { at += lines[line].length + 1 } }
+    }
+    val (from, to) = starts(old) to starts(new)
+    val same = commonLines(old, new)
+    /** The same place in other words: behind what changed, or as far from the end as before. */
+    fun within(was: String, now: String, at: Int) = propertyEdit(was, now).map(at).coerceIn(0, now.length)
+    return places.map { place ->
+        if (place < first) return@map place
+        if (place > last) return@map place + more
+        val line = from.binarySearch(place).let { if (it >= 0) it else -it - 2 }
+        if (same[line] >= 0) return@map to[same[line]] + place - from[line]
+        // The lines between two that stayed are other ones now.
+        val above = (line downTo 0).firstOrNull { same[it] >= 0 } ?: -1
+        val below = (line until old.size).firstOrNull { same[it] >= 0 } ?: old.size
+        val top = if (above < 0) 0 else same[above] + 1
+        val bottom = if (below == old.size) new.size else same[below]
+        when {
+            // They are gone, and the line after them is the next best place.
+            top == bottom -> if (top < new.size) to[top] else (last + more + 1).coerceAtMost(after.length)
+            bottom - top == below - above - 1 -> (top + line - above - 1).let { to[it] + within(old[line], new[it], place - from[line]) }
+            else -> to[top] + within(old.subList(above + 1, below).joinToString("\n"), new.subList(top, bottom).joinToString("\n"),
+                place - from[above + 1])
+        }
+    }
+}
+
+/** For each line the one that it is in the other text, or -1. The most lines that both have in the same order count. */
+private fun commonLines(old: List<String>, new: List<String>): IntArray {
+    val pairs = IntArray(old.size) { -1 }
+    // So many changed lines are another text.
+    if (old.size.toLong() * new.size > 1_000_000) return pairs
+    val wide = new.size + 1
+    val most = IntArray((old.size + 1) * wide)
+    for (a in old.indices.reversed()) for (b in new.indices.reversed())
+        most[a * wide + b] = if (old[a] == new[b]) most[(a + 1) * wide + b + 1] + 1
+            else maxOf(most[(a + 1) * wide + b], most[a * wide + b + 1])
+    var a = 0
+    var b = 0
+    while (a < old.size && b < new.size) when {
+        old[a] == new[b] -> pairs[a++] = b++
+        most[(a + 1) * wide + b] >= most[a * wide + b + 1] -> a++
+        else -> b++
+    }
+    return pairs
+}
+
+/** Where a note begins below its properties, so that they are drawn and not shown as source. */
+internal fun afterProperties(text: String): Int {
+    if (text.substring(0, text.lineEnd(0)).trimEnd() != "---") return 0
+    var at = text.lineEnd(0) + 1
+    while (at < text.length) {
+        val end = text.lineEnd(at)
+        if (text.substring(at, end).trimEnd().let { it == "---" || it == "..." }) return minOf(end + 1, text.length)
+        at = end + 1
+    }
+    return 0
+}
+
 /** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. */
 internal fun editLines(action: String, lines: EditLines, tab: Int = 4): EditLines? {
     val parts = JSONObject().put("before", lines.before).put("selected", lines.selected).put("after", lines.after)
@@ -58,6 +171,19 @@ internal fun startsWithMarker(line: CharSequence): Boolean {
     if (line[start] in "-+*>|") return true
     val end = (start until line.length).firstOrNull { line[it] !in '0'..'9' } ?: return false
     return end > start && line[end] in ".)"
+}
+
+/** Whether a place is in a table, for a text that was not read yet: the core finds a row to put another one below. */
+internal fun inTable(text: CharSequence, at: Int): Boolean =
+    '|' in touchedLines(text, at, at).second.all && editLines("rowBelow", linesFor("rowBelow", text, at, at).second) != null
+
+/** Whether the core has to say what Enter does: with the caret in a list, a quote or a table, unless nobody wants [lists] to
+ *  go on, and with a part of one row selected, which a line break would take out of its cell. [row] tells the rows without a
+ *  bar at their start. */
+internal fun enterAsks(text: CharSequence, from: Int, to: Int, lists: Boolean = true, row: (Int) -> Boolean = { inRow(text, it) }): Boolean {
+    if (from < to) return text.indexOf('\n', from).let { it < 0 || it >= to } && row(from)
+    val start = text.lastIndexOf('\n', from - 1) + 1
+    return lists && from > start && from - start <= 4096 && (startsWithMarker(text.subSequence(start, from)) || row(from))
 }
 
 /** Words as the system divides them, also in Japanese, and characters without line breaks. */
@@ -107,6 +233,13 @@ class EditBuffer {
         revision++
         accept(revision, value, false)
     }
+    /** The same for a view that holds the text of revision [held]. False when another text was loaded since: the key went
+     *  into the text before it and says nothing about this one. */
+    fun changed(held: Long, start: Int, removed: Int, inserted: Int, size: Int): Boolean {
+        if (held != revision) return false
+        changed(start, removed, inserted, size)
+        return true
+    }
     fun changed(start: Int, removed: Int, inserted: Int, size: Int) {
         revision++
         pending = true
@@ -136,7 +269,7 @@ class EditBuffer {
     fun captured(version: Long) = revision == version && !pending
 }
 
-/** The texts of open tabs with what the editor knows of them, above all their undo history. It stays in memory
+/** The texts of open tabs with what the editor or the core knows of them, above all their undo history. It stays in memory
  *  and forgets the tab that was shown longest ago when the texts have more than [limit] characters. */
 internal class TabTexts(private val limit: Int = 4_000_000) {
     private class Kept(val size: Int, val state: Any)
@@ -155,6 +288,7 @@ internal class TabTexts(private val limit: Int = 4_000_000) {
         }
     }
     fun take(path: String) = kept.remove(path)?.state
+    fun look(path: String) = kept[path]?.state
     fun move(from: String, to: String) {
         if (shown == from) shown = to
         kept.remove(from)?.let { kept[to] = it }
@@ -168,12 +302,69 @@ internal class TabTexts(private val limit: Int = 4_000_000) {
 
 interface MarkRange { val start: Int; val end: Int }
 
+/** A line with more letters than this has no looks. Android measures it as a whole after every key, and once more for each
+ *  look in it. */
+internal const val LONG_LINE = 20_000
+/** The lines that are too long for looks. */
+internal fun longLines(text: String): MarkIndex<Span> = MarkIndex(buildList {
+    var at = 0
+    while (at < text.length) {
+        val end = text.lineEnd(at)
+        if (end - at > LONG_LINE) add(Span("long", at, end))
+        at = end + 1
+    }
+})
+/** Leaves out what begins or ends in one of the [lines]. With [whole], also what has one of them inside. */
+internal fun <T : MarkRange> List<T>.outside(lines: MarkIndex<Span>, whole: Boolean = false): List<T> = if (lines.empty) this else filter {
+    var free = true
+    if (whole) lines.forEach(it.start, it.end) { free = false }
+    else free = lines.at(it.start) == null && lines.at(it.end - 1) == null
+    free
+}
+
+/** Stands for an address that holds a whole file. */
+internal const val FILE_ADDRESS = "data:…"
+/** The addresses in a part of a text that hold a picture or another file themselves. They can have millions of letters
+ *  without a break, and no letter says anything to a person. The ends do not belong to the addresses. */
+internal fun fileAddresses(text: CharSequence, from: Int = 0, to: Int = text.length): List<Pair<Int, Int>> {
+    if (to - from < 200) return emptyList()
+    val found = ArrayList<Pair<Int, Int>>()
+    var at = text.indexOf("data:", from)
+    while (at in 0 until to) {
+        var end = at
+        while (end < to && text[end] > ' ' && text[end] !in "()<>[]\"'`") end++
+        if (end - at >= 200) found += at to end
+        at = text.indexOf("data:", maxOf(end, at + 1))
+    }
+    return found
+}
+/** A text to read, without those addresses. */
+internal fun withoutFiles(text: String): String {
+    val files = fileAddresses(text)
+    if (files.isEmpty()) return text
+    return buildString {
+        var at = 0
+        for ((start, end) in files) {
+            append(text, at, start).append(FILE_ADDRESS)
+            at = end
+        }
+        append(text, at, text.length)
+    }
+}
+/** A line of a comparison, cut where no screen shows the rest. */
+internal fun shownLine(line: String) = withoutFiles(line).let { if (it.length > LONG_LINE) it.take(LONG_LINE) + "…" else it }
+
+/** The nearest one that begins after a place, or before it on the way [back]. */
+internal fun <T : MarkRange> List<T>.beside(place: Int, back: Boolean): T? =
+    if (back) filter { it.start < place }.maxByOrNull { it.start } else filter { it.start > place }.minByOrNull { it.start }
+
 /** Interval tree over parser ranges. A long outer quote or code block can start
  * far above the viewport, so a binary search on start offsets alone is insufficient. */
 class MarkIndex<T : MarkRange>(ranges: List<T>) {
     private val entries = if ((1 until ranges.size).all { ranges[it - 1].start <= ranges[it].start })
         ranges else ranges.sortedBy { it.start }
     private val maxEnd = IntArray(entries.size)
+    val empty get() = entries.isEmpty()
     init { build(0, entries.size) }
     private fun build(from: Int, to: Int): Int {
         if (from >= to) return 0
@@ -210,6 +401,24 @@ fun linkQuery(text: CharSequence, caret: Int): String? {
     if (marker < 0) return null
     val typed = recent.substring(marker + 2)
     return typed.takeIf { query -> query.none { it == ']' || it == '[' || it == '|' || it == '\n' || it == '\r' } }
+}
+
+/** What a chosen candidate makes of the link that is typed before the caret: the part of the text and what takes its place.
+ *  Inside a link that is there already, that is the whole link, and the words it shows stay. In a table, the bar before them
+ *  has a backslash, or it would end the cell. [row] is whether the caret is in one. */
+internal fun completedLink(text: CharSequence, caret: Int, insert: String, row: Boolean = inRow(text, caret)): PropertyEdit? {
+    val start = caret - 2 - (linkQuery(text, caret) ?: return null).length
+    val rest = text.subSequence(caret, minOf(text.length, caret + 1000)).toString().substringBefore('\n')
+    val close = rest.indexOf("]]")
+    if (close < 0 || rest.indexOf("[[").let { it in 0 until close }) return PropertyEdit(start, caret, "[[$insert]]")
+    val words = rest.substring(0, close).substringAfter('|', "")
+    val target = insert.substringBefore('|').removeSuffix("\\")
+    return PropertyEdit(start, caret + close + 2,
+        if (words.isEmpty()) "[[$insert]]" else "[[$target${if (row) "\\|" else "|"}$words]]")
+}
+/** What is selected, as the inside of a link at this place. */
+internal fun linkWords(text: CharSequence, from: Int, to: Int, row: Boolean = inRow(text, from)): String = text.substring(from, to).let {
+    if (row) it.replace(Regex("(?<!\\\\)\\|"), "\\\\|") else it
 }
 
 /** Lowercase extension of a link target without its "#fragment" or "|size" suffix. */

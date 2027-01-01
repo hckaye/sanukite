@@ -151,6 +151,7 @@ public sealed partial class Workspace
             if (loading || !fetch.IsEnabled) return;
             Service.SelectedIndex = Array.IndexOf(Agents, "openai");
             loading = true;
+            bool here = fetch.FocusState != FocusState.Unfocused, found = false;
             Service.IsEnabled = address.IsEnabled = key.IsEnabled = model.IsEnabled = false;
             status.Text = Tr("Fetching models…");
             Validate();
@@ -162,7 +163,7 @@ public sealed partial class Workspace
                 string current = Model;
                 SetModels(model, list, current == "" && list.Length == 1 ? list[0] : current, false);
                 status.Text = Tr("Models: {0}", list.Length);
-                model.IsEnabled = true;
+                found = model.IsEnabled = true;
                 model.Focus(FocusState.Programmatic);
                 model.IsDropDownOpen = true;
             }
@@ -174,6 +175,7 @@ public sealed partial class Workspace
                     Service.IsEnabled = address.IsEnabled = key.IsEnabled = model.IsEnabled = true;
                     loading = false;
                     Validate();
+                    if (here && !found) fetch.Focus(FocusState.Programmatic);
                 }
             }
         }

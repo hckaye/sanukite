@@ -14,10 +14,29 @@ fn number(chars: &mut Peekable<Chars>) -> (usize, String) {
 
 /// Compares two paths. A folder's own entries stay together.
 pub fn compare(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    // The ending of a note is no part of its name: "milk" stands before "milk 2".
+    let name = |path: &'_ str| {
+        path.len()
+            - if path.to_lowercase().ends_with(".md") {
+                3
+            } else {
+                0
+            }
+    };
+    let (mut x, mut y) = (
+        a[..name(a)].chars().peekable(),
+        b[..name(b)].chars().peekable(),
+    );
     let mut zeros = Ordering::Equal;
     loop {
         let (Some(&c), Some(&d)) = (x.peek(), y.peek()) else {
+            // What a folder holds stands before a note with the name of the folder.
+            let note = |path: &str, end: usize| end < path.len();
+            match (x.peek(), y.peek()) {
+                (None, Some('/')) if note(a, name(a)) => return Ordering::Greater,
+                (Some('/'), None) if note(b, name(b)) => return Ordering::Less,
+                _ => (),
+            }
             let rest = x.peek().is_some().cmp(&y.peek().is_some());
             // Two names that read the same still have one order.
             return rest.then(zeros).then_with(|| a.cmp(b));
@@ -98,5 +117,7 @@ mod tests {
         let long = "9".repeat(60);
         assert!(compare(&long, &format!("1{long}")).is_lt());
         assert!(compare("same", "same").is_eq());
+        assert!(compare("milk.md", "milk 2.md").is_lt());
+        assert!(compare("milk/a.md", "milk.md").is_lt());
     }
 }

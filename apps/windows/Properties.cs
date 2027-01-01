@@ -16,7 +16,9 @@ public sealed partial class Workspace
         var path = current.Path;
         var tick = serial;
         var before = Snapshot();
-        bool Valid() => !closed && owner == vault && current?.Path == path && tick == serial && CanEdit;
+        // A new note can get its name meanwhile.
+        bool Valid() => !closed && owner == vault && current?.Path == Settled(path) && tick == serial && CanEdit;
+        void Lost() => Message(Tr("The note changed. Reopen its properties."), InfoBarSeverity.Warning);
         var properties = await owner.Call<NoteProperty[]>("properties", new() { ["text"] = before });
         if (!Valid()) return;
         NoteProperty? property = null;
@@ -29,7 +31,8 @@ public sealed partial class Workspace
             }).ToArray();
             var add = Tr("Add property");
             var picked = await Pick(Tr("Properties"), [..rows, add]);
-            if (picked == null || !Valid()) return;
+            if (picked == null) return;
+            if (!Valid()) { Lost(); return; }
             if (picked != add)
             {
                 property = properties[Array.IndexOf(rows, picked)];
@@ -89,13 +92,17 @@ public sealed partial class Workspace
                     finally { deferral.Complete(); }
                 };
             });
-        if (choice == ContentDialogResult.None || !Valid()) return;
+        if (choice == ContentDialogResult.None) return;
+        if (!Valid()) { Lost(); return; }
         if (choice == ContentDialogResult.Secondary && property != null)
         {
-            if (!await Confirm(Tr("Delete property?"), Label(property.Name), Tr("Delete")) || !Valid()) return;
+            if (!await Confirm(Tr("Delete property?"), Label(property.Name), Tr("Delete"))) return;
+            if (!Valid()) { Lost(); return; }
             after = await PropertyChange(owner, before, property.Name, property.Kind, property.Value, property.Name, remove: true);
         }
-        if (after != null && Valid()) ApplyPropertyChange(before, after);
+        if (after == null) return;
+        if (Valid()) ApplyPropertyChange(before, after);
+        else Lost();
     }
 
     private static async Task<string> PropertyChange(Vault owner, string before, string name, string kind, string value,
@@ -114,10 +121,13 @@ public sealed partial class Workspace
         if (!CanEdit || before == after || Snapshot() != before) return;
         var (start, end, next) = ChangedRange(before, after);
         var doc = Editor.TextDocument;
+        long tick = serial;
         int Shift(int n) => Math.Clamp(n < start ? n : n >= end ? n + next - end : next, 0, after.Length);
         var a = Shift(doc.Selection.StartPosition);
         var b = Shift(doc.Selection.EndPosition);
         doc.GetRange(start, end).SetText(TextSetOptions.None, after[start..next]);
         doc.Selection.SetRange(a, b);
+        // The reading view hides the text control, which may then not tell that it changed.
+        if (tick == serial) Edited();
     }
 }

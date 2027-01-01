@@ -1,3 +1,4 @@
 <resources>
     <item name="activate_line" type="id" />
+    <item name="table_commands" type="id" />
 </resources>

@@ -121,7 +121,7 @@ public sealed partial class Workspace
             if (decision.Action == ReviewAction.RestoreCopy)
             {
                 var item = decision.Items.Single();
-                if (await Confirm(Tr("Restore previous version"), Column(Label(item.Path), Body(Tr("Save as new note"), item.Before)), Tr("Save a copy")))
+                if (await Confirm(Tr("Restore previous version"), Column(Label(PlainPath(item.Path)), Body(Tr("Save as new note"), item.Before)), Tr("Save a copy")))
                 {
                     await CopyRevision(item.Before);
                     return false;
@@ -145,7 +145,7 @@ public sealed partial class Workspace
             }
             var successes = outcomes.Where(r => r.Success).Select(r => r.Item).ToArray();
             var failures = outcomes.Where(r => !r.Success).Select(r => r.Item).ToArray();
-            var status = string.Join("\n\n", outcomes.Select(r => $"{(r.Success ? Tr("Done") : Tr("Pending"))}   {r.Item.Path}\n{r.Detail}"));
+            var status = string.Join("\n\n", outcomes.Select(r => $"{(r.Success ? Tr("Done") : Tr("Pending"))}   {PlainPath(r.Item.Path)}\n{r.Detail}"));
             bool canUndo = decision.Action == ReviewAction.Approve && successes.Length > 0;
             var answer = await Ask(Tr("Completed: {0}   Pending: {1}", successes.Length, failures.Length),
                 new ScrollViewer { MaxHeight = 360, Content = Label(status) },
@@ -235,7 +235,7 @@ public sealed partial class Workspace
             else
             {
                 var paragraph = new Paragraph();
-                paragraph.Inlines.Add(new Run { Text = page.SelectedIndex switch { 0 => Tr("Loading…"), 1 => item.Before, 2 => actual, _ => item.After } });
+                paragraph.Inlines.Add(new Run { Text = page.SelectedIndex switch { 0 => Tr("Loading…"), 1 => LongLines.Brief(item.Before), 2 => LongLines.Brief(actual), _ => LongLines.Brief(item.After) } });
                 text.Blocks.Clear();
                 text.Blocks.Add(paragraph);
                 detail.Content = text;
@@ -261,12 +261,12 @@ public sealed partial class Workspace
                 if (stamp != ticket || closed || owner != vault) return;
                 actual = saved.Text;
                 var reason = ChangedReason(item, saved, undo);
-                status.Text = item.Path + "    " + (reason ?? (undo ? Tr("Matches approved version") : Tr("Matches proposed version")));
+                status.Text = PlainPath(item.Path) + "    " + (reason ?? (undo ? Tr("Matches approved version") : Tr("Matches proposed version")));
             }
             catch (IOException ex)
             {
                 if (stamp != ticket || closed || owner != vault) return;
-                actual = status.Text = item.Path + "    " + ex.Message;
+                actual = status.Text = PlainPath(item.Path) + "    " + ex.Message;
             }
             if (page.SelectedIndex == 2) ShowPage();
         }
@@ -294,7 +294,7 @@ public sealed partial class Workspace
                     var item = group[i];
                     var check = new CheckBox
                     {
-                        Content = new TextBlock { Text = item.Path, TextTrimming = TextTrimming.CharacterEllipsis },
+                        Content = new TextBlock { Text = PlainPath(item.Path), TextTrimming = TextTrimming.CharacterEllipsis },
                         IsChecked = group.Length == 1 || undo && approvals.Contains(item.Id),
                         HorizontalAlignment = HorizontalAlignment.Stretch
                     };

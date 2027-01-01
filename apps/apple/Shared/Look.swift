@@ -7,6 +7,8 @@ enum Look {
     static let muted = CodeColors.pair(0x665E5C, 0xB1BBB8)
     static let danger = CodeColors.pair(0xB3261E, 0xFFB4AB)
     static let warning = CodeColors.pair(0x7A4F01, 0xF5D48B)
+    /// The ground of words that are marked as with a pen.
+    static let marker = CodeColors.pair(0xF5C542, 0xF5C542, opacity: (0.42, 0.3))
     /// The button that begins something, with its ink. Both stay the same on a dark page.
     static let fill = CodeColors.pair(0xA1F3CD, 0xA1F3CD)
     static let ink = CodeColors.pair(0x132421, 0x132421)
@@ -16,6 +18,15 @@ enum Look {
     #else
     static let target: CGFloat = 28, bar: CGFloat = 40
     #endif
+}
+
+private struct BarHeight: EnvironmentKey { static let defaultValue: CGFloat = Look.bar }
+extension EnvironmentValues {
+    /// The height of the buttons of a bar. It is lower where the keyboard leaves little room for the text.
+    var barHeight: CGFloat {
+        get { self[BarHeight.self] }
+        set { self[BarHeight.self] = newValue }
+    }
 }
 
 private extension NoteColor {

@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.json.JSONObject
 import uniffi.sanukite.call
+import java.io.File
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -40,8 +41,47 @@ class LocalTest {
         val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "web-" + UUID.randomUUID()).parse(text, "旅.md")
         assertEquals(listOf("https://example.com/a", "https://example.com/b", "https://example.com/c"), parsed.web.map { it.target })
         assertEquals("https://example.com/b", text.substring(parsed.web[1].start, parsed.web[1].end))
-        assertEquals("https://example.com/c", parsed.tables.single().rows[1].single().web)
+        assertEquals("https://example.com/c", parsed.tables.single().rows[1].single().pieces.single().web)
         assertEquals(null, parsed.destinations.at(text.indexOf("朝")))
+    }
+
+    @Test fun theCellsOfATableTellTheirLooksAndWhatLivePreviewDraws() {
+        val text = "> | 場所 | メモ |\n> |--|--:|\n> | **北**の浜 | [[日誌]]と`6:15` |\n\n文 \$x\$\n\n\$\$\ny\n\$\$\n\n![[旅]]\n"
+        val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "cells-" + UUID.randomUUID()).parse(text, "旅.md")
+        val table = parsed.tables.single()
+        assertEquals(listOf(CellPiece("北", listOf("strong")), CellPiece("の浜", emptyList())), table.rows[1][0].pieces)
+        assertEquals(listOf(CellPiece("日誌", emptyList(), target = "日誌"), CellPiece("と", emptyList()), CellPiece("6:15", listOf("code"))),
+            table.rows[1][1].pieces)
+        assertEquals(emptyList<CellPiece>(), table.rows[0][0].pieces)
+        assertEquals(emptyList<String>(), table.formulas)
+        assertEquals(listOf("| **北**の浜", "`6:15`"), listOf(text.substring(text.indexOf("| **"), table.ends[1][0]),
+            text.substring(text.indexOf("`6"), table.ends[1][1])))
+        assertEquals(listOf(text.substring(0, text.indexOf("\n\n")), "\$x\$", "\$\$\ny\n\$\$", "![[旅]]"),
+            parsed.drawable.map { text.substring(it.start, it.end) })
+    }
+
+    @Test fun aCellTellsItsFormulasAndTheCoreDrawsThem() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "formulas-" + UUID.randomUUID())
+        val table = db.parse("| 式 \$a\$ |\n|--|\n| \$\\frac{1}{2}\$ と `\$b\$` |\n", "旅.md").tables.single()
+        assertEquals(listOf("a", "\\frac{1}{2}"), table.formulas)
+        assertEquals("式 a", table.rows[0][0].text)
+        val drawn = db.formulas((table.formulas + "\\nope{").map { FormulaLook(it, false, 40f, 0xFF112233.toInt()) }, 300)
+        assertEquals(listOf(true, true, false), drawn.map { it != null })
+        assertTrue(drawn[1]!!.bitmap.height > drawn[0]!!.bitmap.height)
+    }
+
+    @Test fun aMovedNoteIsFoundByWhatTheIndexKnowsAndADeletedOneIsNot() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "moved-" + UUID.randomUUID())
+        fun write(path: String, text: String) = File(db.vault, path).run { parentFile!!.mkdirs(); writeText(text) }
+        for (name in listOf("一", "二", "三")) write("前/$name.md", "# $name\n")
+        write("後/三.md", "# 別\n")
+        db.run("index")
+        assertEquals("前/一.md", db.whereabouts("前/一.md", null))
+        for (name in listOf("一", "二")) assertTrue(File(db.vault, "前/$name.md").renameTo(File(db.vault, "後/$name.md")))
+        assertEquals("Nobody has read it", "後/一.md", db.whereabouts("前/一.md", null))
+        assertEquals("It changed since it was read", "後/二.md", db.whereabouts("前/二.md", Note("前/二.md", "二\n", "0".repeat(64))))
+        assertTrue(File(db.vault, "前/三.md").delete())
+        assertEquals("Another note has its name there", null, db.whereabouts("前/三.md", null))
     }
 
     @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {
@@ -145,7 +185,7 @@ class LocalTest {
         val created = db.obj("save", "path" to path, "text" to source, "version" to "").note()
         fun read() = db.obj("read", "path" to path).note()
         val title = db.parse(source, path).outline.single()
-        assertEquals(0, title.second)
+        assertEquals(0 to "日本語 👨🏽‍💻", title.start to title.plain)
         val started = System.nanoTime()
         val pending = db.command(created, BundledCommand.MARKDOWN_LIST, source.indexOf('・'), source.length)
         val elapsedUs = (System.nanoTime() - started) / 1_000

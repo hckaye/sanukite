@@ -14,7 +14,18 @@ struct News: Identifiable {
 }
 
 extension Desk {
-    func inform(_ text: String, undo: (@MainActor () -> Void)? = nil) {
+    /// Whether somebody can see what the window shows.
+    private var isInFront: Bool {
+        let window = (sourceEditor as? Editor.Coordinator)?.view?.window
+        #if os(iOS)
+        if let scene = window?.windowScene { return scene.activationState == .foregroundActive }
+        return UIApplication.shared.applicationState == .active
+        #else
+        return NSApp.isActive && window?.isKeyWindow != false
+        #endif
+    }
+    /// With `untilSeen`, the time of the message begins when somebody comes back to the window.
+    func inform(_ text: String, undo: (@MainActor () -> Void)? = nil, untilSeen: Bool = false) {
         let item = News(text: text, undo: undo)
         news = item
         newsHeld = false
@@ -27,18 +38,31 @@ extension Desk {
         #endif
         guard undo == nil || !listening else { return }
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(undo == nil ? 8 : 12))
-            while self?.newsHeld == true { try? await Task.sleep(for: .seconds(1)) }
+            let time = undo == nil ? 8 : 12
+            var left = time, away = false
+            while left > 0 || self?.newsHeld == true {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.news?.id == item.id else { return }
+                if untilSeen && !self.isInFront {
+                    left = time
+                    away = true
+                    continue
+                }
+                if away { announce(text) }
+                away = false
+                left -= 1
+            }
             if self?.news?.id == item.id { self?.news = nil }
         }
     }
     /// Tells what was done, with a button that takes it back.
-    func offerUndo(_ text: String, _ body: @escaping @MainActor () async throws -> Void) {
+    func offerUndo(_ text: String, leaving: Bool = false, untilSeen: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
         let root = core.root
-        inform(text) { [weak self] in
+        let undo: @MainActor () -> Void = { [weak self] in
             guard let self, self.core.root == root else { return }
-            self.transition(body)
+            self.transition(leaving: leaving, body)
         }
+        inform(text, undo: undo, untilSeen: untilSeen)
     }
 }
 
@@ -86,44 +110,57 @@ struct KeptText {
 }
 #endif
 
-/// The line that says what happened: a problem until someone closes it, news for some seconds.
-struct Notices: View {
+/// What goes by itself: the work that is going on, and news for some seconds. It lies over the lower edge of the page
+/// and moves nothing.
+struct PassingNews: View {
     @ObservedObject var desk: Desk
     var body: some View {
-        if let progress = desk.progress {
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text(progress).font(.callout)
-                Spacer()
+        VStack(spacing: 8) {
+            if let progress = desk.progress {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(progress).font(.callout)
+                }
+                .padding(.vertical, 8).modifier(NewsCard())
             }
-            .padding(.horizontal).padding(.vertical, 8)
-            .background(Color.secondary.opacity(0.12))
-        }
-        if !desk.problem.isEmpty { Notice(desk: desk) }
-        if let news = desk.news {
-            HStack(spacing: 10) {
-                Image(systemName: "info.circle").foregroundStyle(.muted).accessibilityHidden(true)
-                Text(news.text).font(.callout)
-                Spacer()
-                if let undo = news.undo {
-                    Button(tr("Undo")) {
+            if let news = desk.news {
+                HStack(spacing: 10) {
+                    Image(systemName: "info.circle").foregroundStyle(.muted).accessibilityHidden(true)
+                    Text(news.text).font(.callout)
+                    if let undo = news.undo {
+                        Button(tr("Undo")) {
+                            desk.news = nil
+                            undo()
+                            desk.refocus()
+                        }.disabled(desk.busy)
+                    }
+                    Button {
                         desk.news = nil
-                        undo()
-                    }.disabled(desk.busy)
+                        desk.refocus()
+                    } label: {
+                        Image(systemName: "xmark").frame(minWidth: Look.target, minHeight: Look.target).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tr("Dismiss This Message"))
                 }
-                Button { desk.news = nil } label: {
-                    Image(systemName: "xmark").frame(minWidth: Look.target, minHeight: Look.target).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tr("Dismiss This Message"))
+                .modifier(NewsCard())
+                .onHover { desk.newsHeld = $0 }
             }
-            .padding(.horizontal).padding(.vertical, 8)
-            .background(Color.secondary.opacity(0.12))
-            .onHover { desk.newsHeld = $0 }
         }
+        .padding(12)
     }
 }
 
+private struct NewsCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(.horizontal, 14).padding(.vertical, 4)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.muted.opacity(0.4)) }
+            .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+    }
+}
+
+/// A problem, until someone closes it.
 struct Notice: View {
     @ObservedObject var desk: Desk
     var body: some View {
@@ -157,11 +194,16 @@ struct Notice: View {
             Button(tr("Save as Another Note")) { desk.recover(desk.source) }
             if desk.core.selectedFolder { Button(tr("Save a Local Copy")) { desk.saveLocally() } }
         } else if desk.draftsWait {
-            Button(tr("Review Drafts")) {
+            Button(tr("Review")) {
                 desk.problem = ""
                 desk.history()
             }
+        } else if desk.folderWaits {
+            Button(tr("Reconnect Folder")) { desk.reconnect() }.disabled(desk.busy)
         }
-        Button(tr("Close")) { desk.problem = "" }
+        Button(tr("Close")) {
+            desk.problem = ""
+            desk.refocus()
+        }
     }
 }

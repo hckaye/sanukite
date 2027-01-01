@@ -10,7 +10,9 @@ namespace Sanukite.Desktop;
 
 internal record Note(string Path, string Text, string Version);
 internal record Revision(string Id, string Path, string Text, string Version, long? Until = null);
-internal record Match(string Path, string Snippet, int? MatchStart = null, int? MatchEnd = null, string? MatchText = null)
+// The snippet is the lead, the words that were found and the tail, without Markdown.
+internal record Match(string Path, string Snippet, int? MatchStart = null, int? MatchEnd = null, string? MatchText = null,
+    string Lead = "", string Name = "", string Tail = "")
 {
     internal (int Start, int Length)? Selection(string text)
     {
@@ -30,37 +32,45 @@ internal record GraphNode(string Path, string Label, double X, double Y, int Deg
 internal record GraphEdge(int Source, int Target);
 internal record LinkGraph(GraphNode[] Nodes, GraphEdge[] Edges, bool Truncated);
 internal record MatchPage(Match[] Items, string? Next);
-// A sentence of another note, split around the words of its link to the open note.
-internal record Mention(string Path, string Snippet, string Lead, string Name, string Tail,
-    int? MatchStart, int? MatchEnd, string? MatchText) : Match(Path, Snippet, MatchStart, MatchEnd, MatchText);
-internal record MentionPage(Mention[] Items, string? Next, int Notes);
+// Sentences of other notes around their links to the open note, and how many notes there are.
+internal record MentionPage(Match[] Items, string? Next, int Notes);
 internal record NoteEmbed(string Target, string Path, string Text, bool Truncated);
 internal record Span(string Kind, int Start, int End);
-internal record Heading(string Title, int Level, int Start);
+// Title is the source, for a link to the heading. Plain has no Markdown, for the outline.
+internal record Heading(string Title, int Level, int Start, string Plain = "");
 internal record Link(string Target, int Start, int End);
 // An address of the web or of mail, for the browser or the mail program of the system.
 internal record WebLink(string Address, int Start, int End);
 internal record Part(int Start, int End);
-internal record Cell(string Text, string? Target, int Start, int End);
+internal record Cell(string Text, string? Target, int Start, int End, CellPiece[]? Pieces = null);
+// A part of a cell with a look or a link of its own. Only cells with such a part have pieces.
+internal record CellPiece(string Text, string[] Look, string? Target = null, string? Web = null);
 internal record Table(int Start, int End, string[] Align, Cell[][] Rows);
 internal record FormulaPicture(byte[] Png, double Width, double Height, double Depth, double Whole);
 // Alone: nothing else stands on its lines. Heading: the level of the heading around it, or 0.
 internal record Formula(int Start, int End, bool Display, bool Alone, int Heading, string Tex);
-internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math, WebLink[] Web)
+// The body of a callout that can be folded, as whole lines. Closed ones begin folded.
+internal record Fold(int Start, int End, bool Closed);
+// A picture, a file or a note that stands in the text, and the part of the source that names it.
+internal record Embed(int Start, int End, Part Name);
+// The name of a character, such as "&amp;", and the character that it stands for.
+internal record Entity(int Start, int End, string Text);
+internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math, WebLink[] Web,
+    Part[] Comments, Fold[] Folds, Embed[] Embeds, Entity[] Entities)
 {
 
     // Everything the reading view draws. Spans keeps only the styles inside a line, for live preview.
     [System.Text.Json.Serialization.JsonIgnore]
     public Span[] Layout { get; init; } = [];
     internal static bool Inline(Span span) => span.Kind is not
-        ("bullet" or "number" or "rule" or "block" or "footnote" or "continued") &&
+        ("bullet" or "number" or "rule" or "block" or "footnote" or "continued" or "properties" or "property") &&
         !span.Kind.StartsWith("item") && !span.Kind.StartsWith("code-") && !span.Kind.StartsWith("callout-");
 
     // One stable conversion per parse, before the result reaches the dispatcher.
     // A heading, its emphasis and its links can overlap and share byte boundaries.
     internal Parsed ForEditor(string text)
     {
-        if (Spans.Length == 0 && Headings.Length == 0 && Links.Length == 0 && Tables.Length == 0 && Math.Length == 0) return this;
+        if (Spans.Length + Headings.Length + Links.Length + Hidden.Length + Tables.Length + Math.Length + Entities.Length == 0) return this;
         var map = new TextMap(text);
         var ordered = Spans.OrderBy(s => s.Start).ToArray();
         for (int i = 0; i < ordered.Length; ++i)
@@ -88,6 +98,20 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
             Web[i] = Web[i] with { Start = map.CharAt(Web[i].Start), End = map.CharAt(Web[i].End) };
         for (int i = 0; i < Math.Length; ++i)
             Math[i] = Math[i] with { Start = map.CharAt(Math[i].Start), End = map.CharAt(Math[i].End) };
+        for (int i = 0; i < Comments.Length; ++i)
+            Comments[i] = new(map.CharAt(Comments[i].Start), map.CharAt(Comments[i].End));
+        for (int i = 0; i < Folds.Length; ++i)
+            Folds[i] = Folds[i] with { Start = map.CharAt(Folds[i].Start), End = map.CharAt(Folds[i].End) };
+        for (int i = 0; i < Embeds.Length; ++i)
+        {
+            var (start, end, name) = Embeds[i];
+            Embeds[i] = new(map.CharAt(start), map.CharAt(end), new(map.CharAt(name.Start), map.CharAt(name.End)));
+        }
+        for (int i = 0; i < Entities.Length; ++i)
+            Entities[i] = Entities[i] with { Start = map.CharAt(Entities[i].Start), End = map.CharAt(Entities[i].End) };
+        // The properties at the top of a note are no code.
+        if (ordered.FirstOrDefault(s => s.Kind == "properties") is { } top)
+            ordered = [.. ordered.Where(s => s.Kind is not ("block" or "code") || s.Start != top.Start)];
         return this with { Spans = ordered.Where(Inline).ToArray(), Layout = ordered };
     }
 
@@ -131,20 +155,34 @@ internal record Erased(bool Complete, string? Note = null);
 internal record ResourceId(string Id);
 internal record Attached(string Path);
 internal record Candidate(string Insert, string Label, string Detail, string Kind);
-internal record AttachmentFile(string Path, string Type, long Size, string File);
+// The version is there when it is asked for. Without one no copy of the file can be kept.
+internal record AttachmentFile(string Path, string Type, long Size, string File, string? Version = null);
+// A note that was deleted, or an attachment, which has a size in place of a text.
+internal record Missing(string Path, string? Text, string Version, long Size = 0);
 
 public sealed record Row(string Path, string Title, string Detail = "", int Depth = 0,
     bool IsFolder = false, bool Closed = false, bool Source = false, bool Bookmarked = false)
 {
     internal Match? SearchMatch { get; init; }
-    public bool Attachment => !IsFolder && !Source && !Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
-    public bool Editable => !Source && !Attachment;
-    public string Glyph => Bookmarked ? "\uE735" : Attachment ? "\uE723" : IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
+    // The folder of a result, and its text around the words that were found.
+    public string Place { get; init; } = "";
+    public string Lead { get; init; } = "";
+    public string Found { get; init; } = "";
+    public string Tail { get; init; } = "";
+    // The line that tells how many attachments a folder has, when it has nothing else and the list
+    // leaves them out. Its path is one that no file has.
+    public bool Unlisted { get; init; }
+    public const string UnlistedName = "/\u0002";
+    public bool Attachment => !IsFolder && !Source && !Unlisted && !Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+    public bool Editable => !Source && !Unlisted;
+    public string Glyph => Bookmarked ? "\uE735" : Attachment && Workspace.IsPicture(Path) ? "\uE8B9" : Attachment || Unlisted ? "\uE723" : IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
+    // The whole place of an entry. A note is called by its name.
+    public string Hint => Unlisted ? Tr("Show attachments") : !IsFolder && !Source && !Attachment ? Path[..^3] : Path;
     public Thickness Indent => new(Math.Min(80, Depth * 14), 0, 0, 0);
     public Visibility Details => Detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     // The name of the row for a screen reader.
     public override string ToString() => IsFolder ? $"{Title}  {(Closed ? Tr("Collapsed folder") : Tr("Expanded folder"))}"
-        : Detail.Length == 0 ? Title : $"{Title}  {Detail}";
+        : string.Join("  ", new[] { Title, Place.Trim(), Detail, Unlisted ? Tr("Show attachments") : "" }.Where(part => part.Length > 0));
 }
 
 internal sealed class Vault(string root)
@@ -164,12 +202,26 @@ internal sealed class Vault(string root)
 
     // A provider-backed path may block even in Directory.Exists. Probe it on
     // the pool and never let a late read change the active editor by itself.
-    public Task<Note?> FirstNote(string? active, bool create = false) => Task.Run(async () =>
+    // When only the last note is gone, a tab beside it opens in its place, or else the first note.
+    public Task<Note?> FirstNote(VaultSession? last, bool create = false)
     {
-        if (create) Directory.CreateDirectory(Root);
-        else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Check the vault folder."));
-        return active == null ? null : await Read(active);
-    });
+        string? active = last?.Active;
+        string[] tabs = last == null ? [] : [.. last.Tabs];
+        return Task.Run(async () =>
+        {
+            if (create) Directory.CreateDirectory(Root);
+            else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Check the vault folder."));
+            if (active == null) return null;
+            bool There(string path) => File.Exists(Path.Combine(Root, path));
+            try { return await Read(active); }
+            catch (IOException) when (!There(active)) { }
+            int index = Array.IndexOf(tabs, active);
+            var beside = tabs.Skip(index + 1).Concat(tabs.Take(Math.Max(0, index)).Reverse())
+                .FirstOrDefault(tab => tab.EndsWith(".md", StringComparison.OrdinalIgnoreCase) && There(tab));
+            beside ??= (await Call<string[]>("list")).FirstOrDefault();
+            return beside == null ? null : await Read(beside);
+        });
+    }
 
     // Move JSON serialization, FFI, disk and network requests off the dispatcher.
     // Every result is owned by Rust until copied and released with sanukite_free.
@@ -214,8 +266,21 @@ internal sealed class Vault(string root)
     public Task Run(string op, JsonObject? fields = null) => Call<JsonElement>(op, fields);
     public Task<Note> Read(string path) => Call<Note>("read", new() { ["path"] = path });
     /// <summary>Whether the folder shows its files and this one is not among them.</summary>
-    public Task<bool> Lacks(string path) => Task.Run(() => Directory.Exists(Root) &&
-        Directory.EnumerateFileSystemEntries(Root).Any() && !File.Exists(Path.Combine(Root, path)));
+    public async Task<bool> Lacks(string path) => (await Lacking([path])).Length > 0;
+    public Task<string[]> Lacking(string[] paths) => Task.Run(() => Directory.Exists(Root) && Directory.EnumerateFileSystemEntries(Root).Any()
+        ? paths.Where(path => !File.Exists(Path.Combine(Root, path))).ToArray() : []);
+    /// <summary>Where another program put a note that is away, its own path when it is there again, or null. The
+    /// core looks for what the note said last here, and then for what its index knows of it.</summary>
+    public async Task<string?> Moved(string path, Note? last)
+    {
+        if (!path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) return null;
+        string? to = last == null ? null : (await Call<JsonElement>("moved", new()
+            { ["path"] = path, ["version"] = last.Version, ["text"] = last.Text })).GetString();
+        // It can have changed since it was read here, or nobody has read it.
+        to ??= (await Call<JsonElement>("moved", new() { ["path"] = path, ["version"] = "" })).GetString();
+        // A file that is no note any more is as good as gone.
+        return to?.EndsWith(".md", StringComparison.OrdinalIgnoreCase) == true ? to : null;
+    }
     // The file a proposal changes: a note, or a source file that may not exist yet.
     public Task<Note> Target(string path) => Call<Note>("proposalTarget", new() { ["path"] = path });
     public async Task<string> InviteOrigin(string invite) =>
@@ -411,15 +476,21 @@ internal sealed class VaultSession
     public Dictionary<string, Plugin> Plugins { get; set; } = [];
     public HashSet<string> Pinned { get; set; } = [];
     public HashSet<string> Collapsed { get; set; } = [];
+    // Texts that were merged by hand, by the conflict that they are for, until it is solved.
+    public Dictionary<string, string> Merges { get; set; } = [];
     public bool NewNoteInFolder { get; set; }
     public FileOrder? Order { get; set; }
+    // The list has the attachments among the notes.
+    public bool ShowAttachments { get; set; }
     public string AttachmentFolder { get; set; } = Tr("Attachments");
     public string? Peer { get; set; }
     public string? Provider { get; set; }
     public bool OsFolder { get; set; }
 }
 
-internal record Position(int Caret, double Scroll);
+// A line of the note, by a character of it, and how far below the edge of the page it stands.
+internal record Spot(int At, double Below);
+internal record Position(int Caret, double Scroll, Spot? Place = null);
 // In pixels of the whole desktop. A maximized window keeps the size that it returns to.
 internal sealed record WindowPlace(int X, int Y, int Width, int Height, bool Maximized);
 
@@ -446,8 +517,8 @@ internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>
         else root = settings.Vaults.FirstOrDefault(v => !v.Hidden)?.Root;
         bool create = !Workspace.IsSmoke && root == null;
         if (create) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Sanukite");
-        var active = settings.Vaults.FirstOrDefault(s => s.Root == root)?.Active;
-        return new(settings, root, root == null ? null : new Vault(root).FirstNote(active, create));
+        var last = settings.Vaults.FirstOrDefault(s => s.Root == root);
+        return new(settings, root, root == null ? null : new Vault(root).FirstNote(last, create));
     }
 }
 

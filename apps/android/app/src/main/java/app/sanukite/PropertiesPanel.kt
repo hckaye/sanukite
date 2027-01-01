@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -72,7 +73,7 @@ internal fun ColumnScope.PropertiesPanel(d: Desk, editor: NativeEditor) {
             Icon(Icons.Default.Add, null)
             Text(tr("Add property"))
         }
-        if (fields.orEmpty().isEmpty() && !writable) Text(tr("No properties"))
+        if (fields.orEmpty().isEmpty() && !writable) EmptyPlace(tr("No properties"))
         LazyColumn(Modifier.weight(1f)) {
             items(fields.orEmpty()) { field ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
@@ -121,7 +122,8 @@ private fun PropertyDialog(d: Desk, editor: NativeEditor, source: PropertySource
             finally { saving = false }
         }
     }
-    AlertDialog(onDismissRequest = close,
+    // A tap beside it does not throw away what was typed.
+    AlertDialog(onDismissRequest = close, properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text(when {
             removing -> tr("Delete property “{0}”?", original?.name)
             original == null -> tr("Add property")

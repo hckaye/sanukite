@@ -1320,7 +1320,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private suspend fun tagsFor(text: String, offset: Int, path: String): List<Candidate> {
         // A line can be a whole chapter. The core looks at the last word of it.
         val line = text.substring(maxOf(text.lastIndexOf('\n', offset - 1) + 1, offset - 200), offset)
-        return try { io { it.tagCandidates(line, path) } }
+        return try { io { it.tagCandidates(line, path, if (text.length <= 200_000) text else "") } }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { emptyList() }
     }

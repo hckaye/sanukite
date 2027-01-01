@@ -1375,6 +1375,16 @@ fn a_tag_that_is_typed_offers_those_that_it_can_become() {
     assert_eq!(ask("（#買"), found("買", "買い物"));
     assert_eq!(ask("#home/"), found("home/", "home/garden home/kitchen"));
     assert_eq!(ask("#gar"), found("gar", "home/garden"));
+    // The saved copy can hold letters that are gone from the text again.
+    d.save("#projectt", &json!(""));
+    let own = |line: &str, text: &str| {
+        let request = json!({"op":"tagCandidates","line":line,"path":"記録.md","text":text});
+        d.call(request)["tags"].clone()
+    };
+    assert_eq!(own("#project", "#project"), json!([]));
+    let text = "#projectt\n\n#project";
+    assert_eq!(own("#project", text), json!([{"tag":"projectt","count":1}]));
+    assert_eq!(own("#project", "#projectt #project\n#project"), json!([]));
     for line in [
         "#home", "#", "## ho", "x#ho", "[a](#ho", "a #ho ", "#1", "ho",
     ] {

@@ -92,23 +92,38 @@ pub(super) fn candidates(db: &Connection, r: &Value) -> Result<Value> {
         return none();
     }
     // A tag that is complete leaves Enter its own meaning. The note may be saved already with the
-    // letters that were typed so far, and they are no tag yet.
+    // letters that were typed so far, and they are no tag. So only its text tells what it has.
     let name = key(typed);
+    let path = r["path"].as_str().unwrap_or("");
+    let own = r["text"].as_str().unwrap_or("");
     let complete: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM tags WHERE name=?1 AND path<>?2)",
-        params![name, r["path"].as_str().unwrap_or("")],
+        params![name, path],
         |row| row.get(0),
     )?;
-    if complete {
+    let twice = || {
+        let whole = own
+            .match_indices('#')
+            .filter(|(at, _)| tag_prefix(&own[at + 1..]).is_some_and(|tag| key(tag) == name));
+        whole.take(2).count() == 2
+    };
+    if complete || twice() {
         return none();
     }
     let mut q = db.prepare_cached(
-        "SELECT min(label),count(*),substr(name,1,length(?1))=?1 AS first FROM tags
+        "SELECT min(label),count(*),substr(name,1,length(?1))=?1 AS first,max(path<>?2) FROM tags
         WHERE name<>?1 AND (first OR instr(name,'/'||?1)>0)
-        GROUP BY name ORDER BY first DESC,count(*) DESC,length(name),name LIMIT ?2",
+        GROUP BY name ORDER BY first DESC,count(*) DESC,length(name),name",
     )?;
-    let rows = q.query_map(params![name, limit], |row| {
-        Ok(json!({"tag":row.get::<_,String>(0)?, "count":row.get::<_,i64>(1)?}))
-    })?;
-    Ok(json!({"typed":typed,"tags":rows.collect::<rusqlite::Result<Vec<_>>>()?}))
+    let mut rows = q.query(params![name, path])?;
+    let mut tags = vec![];
+    while tags.len() < limit
+        && let Some(row) = rows.next()?
+    {
+        let (tag, others): (String, bool) = (row.get(0)?, row.get(3)?);
+        if others || own.contains(&tag) {
+            tags.push(json!({"tag":tag, "count":row.get::<_,i64>(1)?}));
+        }
+    }
+    Ok(json!({"typed":typed,"tags":tags}))
 }

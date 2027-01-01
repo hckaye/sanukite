@@ -1902,6 +1902,7 @@ public sealed partial class Workspace
     {
         var request = new JsonObject { ["line"] = text[LineStart(text, caret)..caret], ["limit"] = 8 };
         if (current is { } note) request["path"] = note.Path;
+        if (text.Length <= 200_000) request["text"] = text;
         return [.. (await owner.Call<TagOffer>("tagCandidates", request)).Tags.Select(tag => new Candidate(tag.Tag, "#" + tag.Tag, $"{tag.Count:N0}", "tag"))];
     }
     private async Task<Candidate[]> NamesFor(Vault owner, string text, int start, int caret)

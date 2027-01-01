@@ -257,9 +257,10 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             it.getString("target") to note
         }
 
-    /** The tags that the one at the end of [line] can become, which is what stands before the caret. */
-    fun tagCandidates(line: String, path: String): List<Candidate> =
-        obj("tagCandidates", "line" to line, "path" to path).getJSONArray("tags").objects().map {
+    /** The tags that the one at the end of [line] can become, which is what stands before the caret. Unsaved [text] tells
+     *  which tags the note itself has. */
+    fun tagCandidates(line: String, path: String, text: String = ""): List<Candidate> =
+        obj("tagCandidates", "line" to line, "path" to path, "text" to text).getJSONArray("tags").objects().map {
             val tag = it.getString("tag")
             Candidate(tag, "#$tag", it.getLong("count").toString())
         }

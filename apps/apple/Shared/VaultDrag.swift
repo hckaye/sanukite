@@ -23,7 +23,7 @@ struct VaultDrag: Codable, Transferable {
         guard items.count == 1, let item = items.first, item.session == desk.syncID,
               desk.ready, !desk.busy, !desk.composing else { return nil }
         if let source = desk.treeRows.first(where: { $0.path == item.path }) {
-            return source.kind == .source ? nil : source
+            return source.kind == .source || source.kind == .hidden ? nil : source
         }
         if desk.hits.contains(where: { $0.path == item.path }) { return VaultEntry(path: item.path, kind: .note) }
         return nil
@@ -105,7 +105,7 @@ struct FolderDrop: ViewModifier {
             .background(targeted ? Color.jade.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 5))
             .dropDestination(for: VaultDrag.self) { items, _ in
                 guard let source = VaultDrag.source(items, in: desk), source.parent != folder,
-                      source.kind == .note || source.kind == .folder,
+                      source.kind != .source,
                       folder.isEmpty || desk.tree.destinations(for: source).contains(folder) else { return false }
                 let move = FileAction.move(source)
                 guard let path = move.destination(folder: folder, name: source.name) else { return false }
@@ -118,7 +118,7 @@ struct FolderDrop: ViewModifier {
 extension View {
     @MainActor @ViewBuilder
     func vaultDrag(_ entry: VaultEntry, in desk: Desk) -> some View {
-        if VaultDrag.available && entry.kind != .source {
+        if VaultDrag.available {
             let row = self.padding(.horizontal, 5)
                 #if os(iOS)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -126,12 +126,11 @@ extension View {
                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                 #endif
                 .contentShape(Rectangle())
-                .draggable(VaultDrag(session: desk.syncID, path: entry.path))
-                .listRowInsets(EdgeInsets())
-            if entry.kind == .folder {
-                row.modifier(FolderDrop(desk: desk, folder: entry.path))
-            } else {
-                row
+            let drag = VaultDrag(session: desk.syncID, path: entry.path)
+            switch entry.kind {
+            case .folder: row.draggable(drag).listRowInsets(EdgeInsets()).modifier(FolderDrop(desk: desk, folder: entry.path))
+            case .note, .attachment: row.draggable(drag).listRowInsets(EdgeInsets())
+            case .source, .hidden: row.listRowInsets(EdgeInsets())
             }
         } else {
             self

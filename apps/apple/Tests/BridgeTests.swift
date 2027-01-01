@@ -1266,6 +1266,81 @@ final class BridgeTests: XCTestCase {
         try XCTUnwrap(desk.news?.undo)()
         try await waitForDesk(desk, inventory: true)
         XCTAssertEqual(try Data(contentsOf: file), bytes)
+        // Later the list of what was deleted has it too.
+        try await confirmDeletion(desk, VaultEntry(path: "資料/報告.pdf", kind: .attachment))
+        try await waitForDesk(desk, inventory: true)
+        let missing = try await desk.core.get([String].self, "missingNotes", ["includeAttachments": true])
+        XCTAssertEqual(missing, ["資料/報告.pdf"])
+        let last = try await desk.core.get(MissingFile.self, "missingNote", ["path": "資料/報告.pdf"])
+        XCTAssertNil(last.text)
+        XCTAssertEqual(last.size, Int64(bytes.count))
+        desk.restoreMissing(last)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertNil(desk.news)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
+    @MainActor
+    func testAttachmentsStandAmongTheNotesWhenSomebodyWantsThemThere() async throws {
+        let files = ["a.png", "文/d.md", "文/e.pdf", "絵/b.png", "絵/c.mp3"]
+        let plain = VaultTree(folders: ["文", "絵"], files: files, sources: ["x.html"])
+        XCTAssertEqual(plain.rows(collapsed: []).map(\.path), ["文", "文/d.md", "文/e.pdf", "絵", "絵/b.png", "絵/c.mp3", "a.png", "x.html"])
+        let short = plain.rows(collapsed: [], attachments: false)
+        XCTAssertEqual(short.map(\.title), ["文", "d", "絵", tr("{0} attachments", 2), "x.html"])
+        XCTAssertEqual(short[3].parent, "絵")
+        XCTAssertNil(short[3].link)
+        XCTAssertEqual(plain.rows(collapsed: ["絵"], attachments: false).map(\.path), ["文", "文/d.md", "絵", "x.html"])
+        // The ending stays, whatever somebody writes.
+        let rename = FileAction.rename(VaultEntry(path: "絵/b.PNG", kind: .attachment))
+        XCTAssertEqual(rename.suggestedName, "b.PNG")
+        for (typed, path) in [("浜辺", "絵/浜辺.PNG"), ("浜辺.png", "絵/浜辺.png"), ("浜辺.jpg", "絵/浜辺.jpg.PNG")] {
+            XCTAssertEqual(rename.destination(folder: rename.folder, name: typed), path)
+        }
+        XCTAssertNil(rename.destination(folder: rename.folder, name: "b"))
+        XCTAssertNil(rename.destination(folder: rename.folder, name: ".png"))
+
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("attach", ["path": "絵/海.png", "base64": Data("絵".utf8).base64EncodedString()])
+        try await desk.core.run("save", ["path": "旅.md", "text": "![[絵/海.png]]\n", "version": ""])
+        try await desk.core.run("createFolder", ["path": "添付"])
+        try await desk.core.run("index")
+        desk.ready = true
+        desk.refreshLibrary()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.treeRows.map(\.kind), [.folder, .folder, .hidden, .note])
+        desk.openEntry(try XCTUnwrap(desk.treeRows.first { $0.kind == .hidden }))
+        XCTAssertTrue(desk.showsAttachments)
+        XCTAssertTrue(defaults.bool(forKey: "showAttachments." + root.path))
+        let picture = try XCTUnwrap(desk.treeRows.first { $0.path == "絵/海.png" })
+        XCTAssertEqual(VaultDrag.source([VaultDrag(session: desk.syncID, path: picture.path)], in: desk)?.link, "![[絵/海.png]]")
+        // The notes with it get their links to the new place proposed, and nothing is left of that after the way back.
+        desk.apply(.move(picture), to: "添付/海.png")
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertTrue(desk.tree.contains("添付/海.png"))
+        XCTAssertEqual(desk.news?.text, tr("Moved to {0}.", "添付"))
+        var proposals = try await desk.core.get([Proposal].self, "proposals")
+        XCTAssertEqual(proposals.map(\.after), ["![[添付/海.png]]\n"])
+        desk.panel = nil
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk, inventory: true)
+        proposals = try await desk.core.get([Proposal].self, "proposals")
+        XCTAssertEqual(proposals.map(\.after), [])
+        XCTAssertTrue(desk.tree.contains("絵/海.png"))
+        desk.requestDeletion(picture)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.deletion?.links, 1)
+        desk.showAttachments(false)
+        XCTAssertEqual(desk.treeRows.map(\.kind), [.folder, .folder, .hidden, .note])
     }
 
     @MainActor

@@ -107,7 +107,7 @@ struct Proposal: Decodable, Identifiable {
 }
 /// A note under its new name, with the changes to links in other notes that wait for approval.
 struct Renamed: Decodable {
-    let path, text, version: String
+    let path, version: String
     let proposals: [Proposal]
     let skipped: [String]
 }
@@ -188,6 +188,15 @@ struct Attachment: Decodable { let path: String }
 struct AttachmentFile: Decodable {
     let path, type, file: String
     let size: Int64
+    /// Nil where nobody asked for it, and for a file that is too large to keep a copy of.
+    let version: String?
+}
+/// A note or an attachment that was deleted, as it was last.
+struct MissingFile: Decodable {
+    let path, version: String
+    /// Nil for an attachment, which has a size instead.
+    let text: String?
+    let size: Int64?
 }
 struct Span: Decodable {
     let kind: String
@@ -550,7 +559,7 @@ struct Core {
     func followMove(_ defaults: UserDefaults) {
         guard !external, !isScratch, let earlier = try? decoded([String].self, "movedFrom", [:]) else { return }
         for old in earlier where old != root.path {
-            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments."]
+            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments.", "showAttachments."]
             where defaults.object(forKey: key + root.path) == nil {
                 guard let value = defaults.object(forKey: key + old) else { continue }
                 defaults.set(value, forKey: key + root.path)

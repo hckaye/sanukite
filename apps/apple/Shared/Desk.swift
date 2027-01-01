@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import SwiftUI
 #if os(iOS)
@@ -401,6 +400,8 @@ extension EditorLink {
     @Published private(set) var treeRows: [VaultEntry] = []
     /// Remembered for each vault.
     @Published private(set) var sort = VaultSort.name
+    /// The list has the attachments among the notes. Remembered for each vault too.
+    @Published private(set) var showsAttachments = false
     @Published private(set) var bookmarks: [String] = []
     /// The suggested changes that nobody has decided about.
     @Published private(set) var waiting = 0
@@ -675,6 +676,7 @@ extension EditorLink {
         closeQuickLook()
         core = next
         sort = VaultSort(rawValue: defaults.string(forKey: "sort." + next.root.path) ?? "") ?? .name
+        showsAttachments = defaults.bool(forKey: "showAttachments." + next.root.path)
         defaults.set(bookmark, forKey: "folder")
         if let bookmark {
             defaults.set(bookmark, forKey: "lastFolder")
@@ -1292,7 +1294,7 @@ extension EditorLink {
             if created {
                 inventoryRevision += 1
                 tree.addNote(result.path, sort: sort)
-                treeRows = tree.rows(collapsed: collapsed)
+                drawRows()
                 search()
             }
             refresh()
@@ -1487,11 +1489,11 @@ extension EditorLink {
     }
     func toggleFolder(_ path: String) {
         if !collapsed.insert(path).inserted { collapsed.remove(path) }
-        treeRows = tree.rows(collapsed: collapsed)
+        drawRows()
     }
     func setFoldersCollapsed(_ value: Bool) {
         collapsed = value ? Set(tree.folders) : []
-        treeRows = tree.rows(collapsed: collapsed)
+        drawRows()
     }
     func refreshBookmarks() async throws {
         let id = UUID()
@@ -1521,7 +1523,14 @@ extension EditorLink {
         guard !collapsed.isEmpty else { return }
         let before = collapsed.count
         collapsed = collapsed.filter { !path.hasPrefix($0 + "/") }
-        if collapsed.count != before { treeRows = tree.rows(collapsed: collapsed) }
+        if collapsed.count != before { drawRows() }
+    }
+    private func drawRows() { treeRows = tree.rows(collapsed: collapsed, attachments: showsAttachments) }
+    func showAttachments(_ shown: Bool) {
+        guard shown != showsAttachments else { return }
+        showsAttachments = shown
+        defaults.set(shown, forKey: "showAttachments." + core.root.path)
+        drawRows()
     }
     func sortList(by order: VaultSort) {
         guard order != sort else { return }
@@ -1542,7 +1551,7 @@ extension EditorLink {
                 try await Task.sleep(for: .milliseconds(120))
                 var build = index
                 while true {
-                    let generation = inventoryRevision, order = sort, before = treeRows, closed = collapsed
+                    let generation = inventoryRevision, order = sort, before = treeRows, closed = collapsed, all = showsAttachments
                     let (inventory, rows) = try await Task.detached(priority: .utility) { () throws -> (VaultTree, [VaultEntry]?) in
                         let folders = try current.decoded([String].self, "folders", ["sort": order.folders.rawValue])
                         try Task.checkCancellation()
@@ -1550,7 +1559,7 @@ extension EditorLink {
                         try Task.checkCancellation()
                         let sources = try current.decoded([String].self, "sourceList", [:])
                         let tree = VaultTree(folders: folders, files: files, sources: sources)
-                        let rows = tree.rows(collapsed: closed.intersection(folders))
+                        let rows = tree.rows(collapsed: closed.intersection(folders), attachments: all)
                         // Nothing is drawn again for a list that stays the same.
                         return (tree, rows == before ? nil : rows)
                     }.value
@@ -1561,7 +1570,7 @@ extension EditorLink {
                         for path in tabs where path != note.path && !inventory.contains(path) { forget(path) }
                         let folded = collapsed.intersection(inventory.folders)
                         if folded != collapsed { collapsed = folded }
-                        if collapsed != closed.intersection(inventory.folders) || treeRows != before { treeRows = tree.rows(collapsed: collapsed) }
+                        if collapsed != closed.intersection(inventory.folders) || showsAttachments != all || treeRows != before { drawRows() }
                         else if let rows { treeRows = rows }
                         search()
                         if !note.version.isEmpty, !inventory.contains(note.path) { try? await reloadCurrent() }
@@ -1757,10 +1766,11 @@ extension EditorLink {
         case .folder: toggleFolder(entry.path)
         case .note: visit(entry.path, fromSearch: fromSearch, inNewTab: inNewTab)
         case .source: openSource(entry.path)
+        case .hidden: showAttachments(true)
         case .attachment:
             let current = core
             perform {
-                let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": entry.path])
+                let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": "./" + entry.path])
                 guard current.root == self.core.root else { return }
                 self.showQuickLook(URL(fileURLWithPath: file.file), in: current)
             }
@@ -1838,6 +1848,14 @@ extension EditorLink {
             reviewLinks(moved.proposals, skipped: moved.skipped)
             return moved.proposals
         }
+        if entry.kind == .attachment {
+            let version = try await self.version(ofFile: entry.path)
+            let moved = try await core.get(Renamed.self, "rename",
+                ["path": entry.path, "version": version, "to": name, "suggestLinks": true])
+            lookForPictures()
+            reviewLinks(moved.proposals, skipped: moved.skipped)
+            return moved.proposals
+        }
         let old = try await read(entry.path)
         guard !old.version.isEmpty else {
             let created = try await core.get(Note.self, "save", ["path": name, "text": old.text, "version": ""])
@@ -1850,32 +1868,32 @@ extension EditorLink {
         reviewLinks(moved.proposals, skipped: moved.skipped)
         return moved.proposals
     }
-    /// The content of an attachment with the version that the core gives to it.
-    private func attachment(_ path: String) async throws -> (bytes: Data, version: String) {
-        let current = core
-        let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": path])
+    /// The version of an attachment, which its deletion and its new name ask for.
+    private func version(ofFile path: String) async throws -> String {
+        let file = try await core.get(AttachmentFile.self, "attachmentFile", ["path": "./" + path, "version": true])
         guard file.path == path else { throw Failure(tr("File not found.")) }
-        return try await Task.detached(priority: .userInitiated) {
-            let access = current.root.startAccessingSecurityScopedResource()
-            defer { if access { current.root.stopAccessingSecurityScopedResource() } }
-            let bytes = try Data(contentsOf: URL(fileURLWithPath: file.file))
-            return (bytes, SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
-        }.value
+        guard let version = file.version else { throw Failure(tr("Files over 50 MiB cannot be renamed, moved or deleted here.")) }
+        return version
+    }
+    /// A file came, went or has another name, so the page asks for its pictures once more.
+    private func lookForPictures() {
+        pictures.forget()
+        if structure.hasPictures { paint += 1 }
     }
     func requestDeletion(_ target: VaultEntry? = nil) {
         let entry = target ?? VaultEntry(path: note.path, kind: .note)
-        guard ready, deletion == nil, entry.kind != .source else { return }
+        guard ready, deletion == nil, entry.kind != .source, entry.kind != .hidden else { return }
         let vault = syncID, session = panelSession, generation = document
         transition {
             let entry = entry.kind == .note ? VaultEntry(path: self.settled(entry.path), kind: .note) : entry
             let version: String
             switch entry.kind {
-            case .folder, .source: version = ""
-            case .attachment: version = try await self.attachment(entry.path).version
+            case .folder, .source, .hidden: version = ""
+            case .attachment: version = try await self.version(ofFile: entry.path)
             case .note: version = try await self.read(entry.path).version
             }
             var links = 0
-            if entry.kind == .note, !version.isEmpty {
+            if !version.isEmpty {
                 // Without the count, the question is asked all the same.
                 links = (try? await self.core.get([String].self, "backlinks", ["path": entry.path]))?.count ?? 0
             }
@@ -1899,13 +1917,11 @@ extension EditorLink {
                     self.relist(entry.path)
                 }
             } else if entry.kind == .attachment {
-                let file = try await self.attachment(entry.path)
-                guard file.version == request.version else { throw Failure(tr("The file changed. Try again.")) }
-                try await self.core.run("delete", ["path": entry.path, "version": file.version])
+                try await self.core.run("delete", ["path": entry.path, "version": request.version])
+                self.lookForPictures()
                 self.offerUndo(tr("Deleted {0}.", entry.name)) {
-                    let bytes = file.bytes
-                    let content = await Task.detached { bytes.base64EncodedString() }.value
-                    try await self.core.run("attach", ["path": entry.path, "base64": content])
+                    try await self.core.run("restoreMissing", ["path": entry.path, "version": request.version])
+                    self.lookForPictures()
                     self.relist(entry.path)
                 }
             } else {
@@ -2126,7 +2142,18 @@ extension EditorLink {
             self.olderThan = page.count == 100 ? page.last?.id : nil
         }
     }
-    func restoreMissing(_ preview: Note) {
+    func restoreMissing(_ preview: MissingFile) {
+        guard preview.text != nil else {
+            transition {
+                try await self.core.run("restoreMissing", ["path": preview.path, "version": preview.version])
+                // The word that it was deleted is no longer true.
+                self.news = nil
+                self.panel = nil
+                self.lookForPictures()
+                self.relist(preview.path)
+            }
+            return
+        }
         transition(leaving: true) {
             let saved = try await self.core.get(Note.self, "restoreMissing",
                 ["path": preview.path, "version": preview.version])

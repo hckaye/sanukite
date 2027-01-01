@@ -1516,7 +1516,18 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** What a page shows in the place of links, by their target, for the main thread. */
     internal val livePictures = HashMap<String, Loaded<Bitmap>>()
     /** The width and the height of every picture that was read, also of those that are not kept. */
-    internal val pictureSizes = HashMap<String, Pair<Int, Int>>()
+    internal val pictureSizes = HashMap<String, PictureSize>()
+    /** Keeps the pictures of a page within its memory. Only their sizes stay of the others, and of the [last] one that was
+     *  read if there is no room for it. */
+    internal fun letGo(wanted: Wanted, last: String? = null) {
+        val held = HashMap<String, Int>()
+        for ((target, picture) in livePictures) picture.item?.let { held[target] = it.allocationByteCount }
+        if (livePictures.keys.removeAll(surplus(held, wanted.seen, last, wanted.memory))) forgetDecoded()
+    }
+    private fun forgetDecoded() {
+        val kept = livePictures.values.mapNotNull { it.item }
+        decoded = decoded.filterValues { picture -> kept.any { it === picture } }
+    }
     internal val liveNotes = HashMap<String, Loaded<NoteText>>()
     /** Counts the times that files of the vault may have changed. What was loaded before is looked up again. */
     internal var vaultAge by mutableIntStateOf(0)
@@ -1539,18 +1550,18 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     if (note.path == path) for (target in part) liveNotes[target] = Loaded(found[target], age)
                     blocksLoaded()
                 }
-                val before = decoded
                 for (target in wanted.pictures) {
+                    val before = decoded
                     val now = mutableMapOf<String, Bitmap>()
                     val found = io { db -> decode(db, target, before, now) }
                     livePictures[target] = Loaded(found, age)
-                    if (found == null) pictureSizes.remove(target) else pictureSizes[target] = found.width to found.height
+                    if (found == null) pictureSizes.remove(target) else pictureSizes[target] = PictureSize(found.width, found.height, found.allocationByteCount)
                     decoded = decoded + now
+                    if (found != null) letGo(wanted, target)
                     blocksLoaded()
                 }
                 if (livePictures.size > MOST_PICTURES) livePictures.keys.retainAll(wanted.seen)
-                val kept = livePictures.values.mapNotNull { it.item }
-                decoded = decoded.filterValues { picture -> kept.any { it === picture } }
+                forgetDecoded()
                 keepFormulas(wanted.formulas.toList()) { blocksLoaded() }
                 true
             } catch (cancel: CancellationException) {

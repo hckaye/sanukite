@@ -1239,7 +1239,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             val known = if (anew) null else before[look]?.removeFirstOrNull()
             val shown = known ?: Shown(look, when {
                 note != null -> NoteEmbedSpan(NoteEmbed(link, note), about as CardLook, ink(), accent, muted, codeFace, lineSpacingMultiplier)
-                size != null -> PictureSpan(link, size.first, size.second, block.width, available,
+                size != null -> PictureSpan(link, size.across, size.down, block.width, available,
                     resources.displayMetrics.density, lineSpacingMultiplier)
                 else -> continue
             })
@@ -1266,27 +1266,30 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         decorate(near = !away)
         if (misses()) scheduleRestyle()
     }
-    /** What the links in the part that can be seen lack, and then those a page above it and one below. */
+    /** What the links in the part that can be seen lack, and then those a page above it and one below, the nearest first. */
     private fun linksNearby(parsed: Structure): Wanted {
-        val wanted = Wanted()
+        val wanted = Wanted(memory = PICTURE_MEMORY)
         val lines = layout
         unplaced = lines == null || height <= 0
         if (lines == null || unplaced) return wanted
         val seen = lines.getLineForVertical(scrollY)..lines.getLineForVertical(scrollY + height)
-        val first = lines.getLineStart(lines.getLineForVertical((scrollY - height).coerceAtLeast(0)))
-        val last = lines.getLineEnd(lines.getLineForVertical(scrollY + 2 * height))
-        searched = first..last
+        var first = lines.getLineStart(lines.getLineForVertical((scrollY - height).coerceAtLeast(0)))
+        var last = lines.getLineEnd(lines.getLineForVertical(scrollY + 2 * height))
         val page = lines.getLineStart(seen.first)..lines.getLineEnd(seen.last)
-        val near = parsed.shown.filter { it.end > first && it.start <= last && !folded(it.start) }
-        for (block in near.sortedBy { if (it.start in page) 0 else 1 }) {
-            val target = (block.item as NoteLink).target
-            if (block.note) {
-                if (desk.liveNotes[target]?.age != desk.vaultAge) wanted.notes.add(target)
-            } else if (target in wanted.seen || wanted.seen.size < NEAR_PICTURES) {
-                wanted.seen.add(target)
-                if (desk.livePictures[target]?.age != desk.vaultAge) wanted.pictures.add(target)
-            }
+        val (notes, pictures) = parsed.shown.filter { it.end > first && it.start <= last && !folded(it.start) }
+            .sortedBy { maxOf(page.first - it.start, it.start - page.last, 0) }.partition { it.note }
+        fun LiveBlock.target() = (item as NoteLink).target
+        notes.map { it.target() }.filterTo(wanted.notes) { desk.liveNotes[it]?.age != desk.vaultAge }
+        val chosen = fitting(pictures.map { it.target() }.distinct().take(NEAR_PICTURES), wanted.memory) { desk.pictureSizes[it]?.bytes }
+        wanted.seen.addAll(chosen)
+        chosen.filterTo(wanted.pictures) { desk.livePictures[it]?.age != desk.vaultAge }
+        // A picture that has to wait has its turn as soon as it can be seen.
+        for (block in pictures) if (block.target() !in chosen) {
+            if (block.start > page.last) last = minOf(last, block.start - 1)
+            else if (block.end < page.first) first = maxOf(first, block.end)
         }
+        searched = first..last
+        desk.letGo(wanted)
         return wanted
     }
     /** Something is there by now, or another part can be seen. */

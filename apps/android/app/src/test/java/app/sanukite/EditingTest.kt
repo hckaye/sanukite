@@ -122,6 +122,35 @@ class EditingTest {
         assertNull(texts.take("e.md"))
     }
 
+    @Test fun thePicturesOfAPageStayWithinItsMemory() {
+        val sizes = mapOf("a" to 4, "b" to 4, "c" to 1, "d" to 9)
+        assertEquals(listOf("a", "b", "c"), fitting(listOf("a", "b", "c"), 9, sizes::get).toList())
+        assertEquals("The nearest first, and a small one in the rest", listOf("b", "c"), fitting(listOf("b", "a", "c"), 5, sizes::get).toList())
+        assertEquals("One of unknown size is tried", setOf("a", "new"), fitting(listOf("a", "new", "b"), 5, sizes::get))
+        assertEquals(emptySet<String>(), surplus(mapOf("a" to 4, "b" to 4), emptySet(), "b", 8))
+        assertEquals(setOf("a"), surplus(mapOf("a" to 4, "b" to 4), setOf("b"), "b", 5))
+        assertEquals("Those nearby stay and the new one waits", setOf("b"), surplus(mapOf("a" to 4, "b" to 4), setOf("a", "b"), "b", 5))
+        assertEquals(emptySet<String>(), surplus(mapOf("a" to 4), setOf("a"), null, Long.MAX_VALUE))
+        // However many are near, looking and loading come to an end.
+        val held = LinkedHashMap<String, Int>()
+        val known = HashMap<String, Int>()
+        val near = List(20) { "$it" }
+        var rounds = 0
+        while (true) {
+            val chosen = fitting(near, 10, known::get)
+            val missing = chosen.filter { it !in held }
+            if (missing.isEmpty()) break
+            assertTrue(++rounds < 5)
+            for (target in missing) {
+                held[target] = 1 + target.toInt() % 4
+                known[target] = 1 + target.toInt() % 4
+                held.keys.removeAll(surplus(held, chosen, target, 10))
+                assertTrue(held.values.sum() <= 10)
+            }
+        }
+        assertEquals(setOf("0", "1", "2", "3"), held.keys)
+    }
+
     @Test fun aPlaceStaysAtItsWordsWhenAnotherProgramChangesTheText() {
         /** The bar is the place. */
         fun check(before: String, after: String) {

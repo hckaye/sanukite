@@ -1266,6 +1266,37 @@ class DeskTest {
         }
     }
 
+    @Test fun manyLargePicturesNearbyStayWithinTheirMemory() {
+        val id = UUID.randomUUID().toString()
+        val text = (1..30).joinToString(" ") { "![[図-$id-$it.png|40]]" } + "\n"
+        withNote(text) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val files = (1..30).map { File(file.parentFile, "図-$id-$it.png") }
+            fun pictures() = editor.text.getSpans(0, editor.length(), PictureSpan::class.java).toList()
+            try {
+                val large = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888)
+                files.first().outputStream().use { large.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                files.drop(1).forEach { files.first().copyTo(it) }
+                onMain { desk.refreshLibrary(); desk.mode = Mode.READ }
+                var most = 0L
+                until("a place for every picture") {
+                    val (count, bytes) = onMain { pictures().size to pictures().mapNotNull { it.bitmap }.sumOf { it.allocationByteCount.toLong() } }
+                    most = maxOf(most, bytes)
+                    count == 30
+                }
+                until("the pictures that fit") { onMain { pictures().count { it.bitmap != null } >= 3 } }
+                Thread.sleep(1000)
+                val drawn = onMain { pictures().mapNotNull { it.bitmap } }
+                most = maxOf(most, drawn.sumOf { it.allocationByteCount.toLong() })
+                assertTrue("$most bytes", most <= PICTURE_MEMORY)
+                assertTrue("Some are there", drawn.size >= 3)
+            } finally {
+                files.forEach { it.delete() }
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
     @Test fun aFormulaInACellIsDrawnInBothViews() {
         val text = "| 場所 |\n|--|\n| 浜 |\n| \$\\begin{matrix}1\\\\2\\\\3\\\\4\\end{matrix}\$ と |\n\n終わり\n"
         withNote(text) { desk, editor, _ ->

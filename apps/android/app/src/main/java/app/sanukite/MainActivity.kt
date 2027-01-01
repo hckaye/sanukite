@@ -229,6 +229,11 @@ class MainActivity : ComponentActivity() {
         if (writes && !editor.hasFocus()) return false
         editor.settle()
         editor.snapshot()
+        // Ctrl+Enter opens the link that the caret is on. The other keys are for the task.
+        if (shortcut == Shortcut.ACTIVATE && event.keyCode != KeyEvent.KEYCODE_ENTER && editor.hasFocus()) {
+            editor.activate(links = false)
+            return true
+        }
         return perform(desk, editor, shortcut)
     }
 }
@@ -770,6 +775,14 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
     if (writes) {
         EditorTool.listed.forEach(::write)
+        // Outside of a table they only show in a search.
+        val inTable = editor.inTable
+        if (inTable || query.isNotBlank()) for (edit in TableEdit.entries) command(tr(edit.label), inTable) {
+            d.closePanel()
+            editor.format(edit.action)
+        }
+        keyed(Shortcut.LINE_UP)
+        keyed(Shortcut.LINE_DOWN)
         command(tr("Attach file…")) { d.closePanel(); pickers.file() }
         command(tr("Add photo…")) { d.closePanel(); pickers.picture() }
         pickers.photo?.let { command(tr("Take a photo…")) { d.closePanel(); it() } }

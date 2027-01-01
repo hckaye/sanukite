@@ -240,6 +240,31 @@ class EditingTest {
         assertEquals(1 to EditLines("", "", ""), parts("\n\n", 1))
     }
 
+    @Test fun aTableIsHandedOverAsAWholeAndALineWithItsNeighbours() {
+        val rows = (1..3000).joinToString("\n") { "| $it | 波 |" }
+        val text = "前\n\n| 番号 | 名前 |\n| --- | --- |\n$rows\n\n後"
+        val at = text.indexOf("| 1500 |")
+        for (edit in TableEdit.entries) {
+            val (first, lines) = linesFor(edit.action, text, at, at)
+            assertEquals(3, first)
+            assertEquals(text.substring(3, text.length - 3), lines.all)
+            assertEquals(text.substring(3, at), lines.before)
+        }
+        fun parts(text: String, from: Int, to: Int = from) = linesFor("lineUp", text, from, to)
+        assertEquals(3 to EditLines("b\nc", "", "c\nd"), parts("aa\nb\ncc\nd\ne", 6))
+        assertEquals(0 to EditLines("a", "", "\nb"), parts("a\nb\nc", 1))
+        assertEquals(2 to EditLines("b\n", "", "c"), parts("a\nb\nc", 4))
+        assertEquals(0 to EditLines("", "", ""), parts("", 0))
+        assertEquals("Empty lines are lines as well", 1 to EditLines("\n", "", "\n"), parts("a\n\n\n\nb".drop(1), 2))
+        assertEquals(0 to EditLines("a\n", "b\nc", "\nd"), parts("a\nb\nc\nd", 2, 6))
+        assertEquals(0 to EditLines("", "**", ""), linesFor("bold", "**\nb", 0, 2))
+    }
+
+    @Test fun theCaretIsInATableUpToTheEndOfItsLastLine() {
+        val parsed = Structure(emptyList(), emptyList(), emptyList(), tables = listOf(NoteTable(5, 20, listOf("left"), emptyList())))
+        assertEquals(listOf(false, true, true, false), listOf(4, 5, 20, 21).map(parsed::inTable))
+    }
+
     @Test fun enterAsksTheCoreOnlyInListsAndQuotes() {
         for (line in listOf("- 牛乳", "  * a", "+ x", "9. 九", "\t10) x", "> 引用", "- ", "| a")) assertTrue(line, startsWithMarker(line))
         for (line in listOf("", "   ", "文章", "2026年", "2026", ".", "# 題", "(1)")) assertFalse(line, startsWithMarker(line))
@@ -260,11 +285,12 @@ class EditingTest {
         assertEquals("Ctrl+Alt+1", keys(Shortcut.HEADING1))
         assertEquals("Ctrl+Shift+Tab / Ctrl+Page Up", keys(Shortcut.PREVIOUS_TAB))
         assertEquals("Alt+←", keys(Shortcut.BACK))
+        assertEquals("Alt+↑", keys(Shortcut.LINE_UP))
         assertEquals("Shift+F3", keys(Shortcut.PREVIOUS_MATCH))
         val table = KeyTable()
         val help = shortcutLines(table)
         assertTrue(help.any { it.label == "New note" && it.keys == "Ctrl+N" })
-        assertTrue(help.any { it.label == "Toggle task" && it.keys == "Ctrl+Enter" })
+        assertTrue(help.any { it.label == "Toggle task" && it.keys == "Ctrl+Enter / Ctrl+L" })
         assertEquals(help.size, help.map { it.label }.toSet().size)
         for (entry in Shortcut.entries) for (chord in entry.usual) assertEquals(entry, table.find(chord))
         assertNull(table.find(Chord(KeyEvent.KEYCODE_E)))

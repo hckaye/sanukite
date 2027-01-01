@@ -15,10 +15,14 @@ import android.os.SystemClock
 import android.text.*
 import android.text.style.*
 import android.util.TypedValue
+import android.view.ActionMode
+import android.view.ContextMenu
 import android.view.DragEvent
 import android.view.Gravity
 import android.view.GestureDetector
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -177,6 +181,21 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
         snapshot()
     }
+    /** The menus that Android shows at the caret and at a selection offer the commands for tables inside of one. */
+    private val tableMenu = object : ActionMode.Callback {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu) = true
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+            menu.removeGroup(R.id.table_commands)
+            if (inTable) addTableCommands(menu)
+            return true
+        }
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            if (!runTable(item)) return false
+            mode.finish()
+            return true
+        }
+        override fun onDestroyActionMode(mode: ActionMode) = Unit
+    }
     private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         private var initial = -1L
         private var mode: Mode? = null
@@ -292,16 +311,20 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private fun openPiece(link: CellPiece) {
         if (link.target != null) desk.resolve(link.target) else link.web?.let(desk::openWeb)
     }
-    /** Follows the link at the caret, folds the callout whose title it is in, or ticks the task in its line. */
-    fun activate(): Boolean {
+    /** Follows the link at the caret, folds the callout whose title it is in, or ticks the task in its line. Without [links],
+     *  the task comes first. */
+    fun activate(links: Boolean = true): Boolean {
         settle()
         val parsed = structure ?: return false
         val caret = selectionStart
         if (caret < 0 || !isEnabled || !desk.annotationsReady || parsed !== desk.structure) return false
-        if (follow(parsed, caret) || caret > 0 && follow(parsed, caret - 1)) return true
-        parsed.folds.firstOrNull { caret in it.title until it.start }?.let { turn(it); return true }
         val (start, line) = touchedLines(text, caret, caret)
-        tick(parsed.taskIn(text, start, start + line.all.length) ?: return false)
+        val task = parsed.taskIn(text, start, start + line.all.length)
+        if (links || task == null) {
+            if (follow(parsed, caret) || caret > 0 && follow(parsed, caret - 1)) return true
+            parsed.folds.firstOrNull { caret in it.title until it.start }?.let { turn(it); return true }
+        }
+        tick(task ?: return false)
         return true
     }
     private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -474,7 +497,11 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         setLineSpacing(0f, 1.5f)
         pad()
         textSize = 17f
-        speakAs(if (writer == null) "Markdown body" else "Reading view", ::activate) { showing == Mode.READ }
+        speakAs(if (writer == null) "Markdown body" else "Reading view", { activate() }) { showing == Mode.READ }
+        if (writer == null) {
+            customSelectionActionModeCallback = tableMenu
+            customInsertionActionModeCallback = tableMenu
+        }
         filters = arrayOf(InputFilter { _, _, _, before, from, to ->
             if (showing == Mode.READ && !loading && !ownChange) before.subSequence(from, to) else null
         })
@@ -1529,8 +1556,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (showing == Mode.READ || !isEnabled || selectionStart < 0) return false
         val from = minOf(selectionStart, selectionEnd)
         val to = maxOf(selectionStart, selectionEnd)
-        val (first, lines) = if (action in listOf("enter", "indent", "outdent")) touchedBlock(text, from, to)
-            else touchedLines(text, from, to)
+        val (first, lines) = linesFor(action, text, from, to)
         val next = editLines(action, lines, desk.preferences.indent) ?: return false
         requestFocus()
         // One replacement is one step to undo, and only what differs is written.
@@ -1541,6 +1567,25 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         setSelection(start, start + next.selected.length)
         snapshot(immediate = false)
         return true
+    }
+    /** Whether the rows and the columns around the caret can be changed. */
+    val inTable get() = showing != Mode.READ && selectionEnd >= 0 && desk.annotationsReady && structure?.inTable(selectionEnd) == true
+    private fun addTableCommands(menu: Menu) {
+        for (edit in TableEdit.entries) menu.add(R.id.table_commands, edit.ordinal + 1, 50 + edit.ordinal, tr(edit.label))
+    }
+    private fun runTable(item: MenuItem): Boolean {
+        if (item.groupId != R.id.table_commands) return false
+        val edit = TableEdit.entries.getOrNull(item.itemId - 1) ?: return false
+        format(edit.action)
+        return true
+    }
+    /** A mouse opens this menu. Android asks for it before every other menu as well, and only then has no items of its own. */
+    override fun onCreateContextMenu(menu: ContextMenu) {
+        super.onCreateContextMenu(menu)
+        if (menu.size() == 0 || writer != null || !inTable) return
+        val table = menu.addSubMenu(Menu.NONE, Menu.NONE, 50, tr("Table"))
+        addTableCommands(table)
+        for (i in 0 until table.size()) table.getItem(i).setOnMenuItemClickListener { runTable(it) }
     }
     /** Puts the selection between the brackets of a link or takes it out of them. */
     fun wikiLink() {

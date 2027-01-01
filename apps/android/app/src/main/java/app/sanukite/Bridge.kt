@@ -126,6 +126,8 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
         }
         return marker
     }
+    /** Whether a place is in a table, or behind its last letter. */
+    fun inTable(place: Int) = tables.any { place in it.start..it.end }
     fun blockAt(start: Int) = if (start < 0) null else blocks.at(start) { it.start == start }
     /** The blocks of the live preview that a selection reaches, whose source it opens. */
     fun touched(text: CharSequence, first: Int, last: Int): List<LiveBlock> {

@@ -471,6 +471,33 @@ class DeskTest {
         }
     }
 
+    @Test fun aTableGetsRowsAndColumnsAndALineChangesItsPlace() {
+        withNote("1. 朝\n2. 昼\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n") { desk, editor, _ ->
+            val before = onMain { editor.text.toString() }
+            fun caret(words: String) = onMain { editor.setSelection(editor.text.indexOf(words) + words.length) }
+            fun settled() = until("the looks") { onMain { desk.annotationsReady && editor.isEnabled } }
+            caret("| 1")
+            assertTrue(onMain { editor.inTable })
+            assertTrue(onMain { editor.format("rowBelow") })
+            assertEquals("1. 朝\n2. 昼\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n|  |  |\n", onMain { editor.text.toString() })
+            settled()
+            assertTrue(onMain { editor.format("alignRight") })
+            onMain { repeat(2) { editor.onTextContextMenuItem(android.R.id.undo) } }
+            assertEquals(before, onMain { editor.text.toString() })
+            settled()
+            caret("朝")
+            assertFalse(onMain { editor.inTable })
+            assertFalse("Nothing happens outside of a table", onMain { editor.format("rowBelow") })
+            assertTrue(onMain { editor.format("lineDown") })
+            assertEquals("1. 昼\n2. 朝\n\n", onMain { editor.text.substring(0, 11) })
+            assertEquals("朝", onMain { editor.text.substring(editor.selectionStart - 1, editor.selectionStart) })
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals(before, onMain { editor.text.toString() })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
     @Test fun turningTheDeviceKeepsTheUndoHistory() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var desk: Desk

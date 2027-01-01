@@ -27,9 +27,8 @@ internal fun touchedLines(text: CharSequence, from: Int, to: Int): Pair<Int, Edi
 
 /** The same with the lines around them up to an empty one: Enter and Tab depend on the list or the table that a
  *  line belongs to. */
-internal fun touchedBlock(text: CharSequence, from: Int, to: Int): Pair<Int, EditLines> {
+internal fun touchedBlock(text: CharSequence, from: Int, to: Int, limit: Int = 20_000): Pair<Int, EditLines> {
     val (start, lines) = touchedLines(text, from, to)
-    val limit = 20_000
     fun filled(first: Int, last: Int) = last - first < limit && (first until last).any { !text[it].isWhitespace() }
     var first = start
     while (first > 0 && from - first < limit) {
@@ -46,6 +45,37 @@ internal fun touchedBlock(text: CharSequence, from: Int, to: Int): Pair<Int, Edi
     }
     return first to lines.copy(before = text.substring(first, start) + lines.before,
         after = lines.after + text.substring(end, last))
+}
+
+/** The same with the line above and the one below, one of which changes places with them. */
+internal fun touchedBeside(text: CharSequence, from: Int, to: Int): Pair<Int, EditLines> {
+    val (start, lines) = touchedLines(text, from, to)
+    val first = if (start == 0) 0 else text.lastIndexOf('\n', start - 2) + 1
+    val end = start + lines.all.length
+    val last = if (end == text.length) end else text.indexOf('\n', end + 1).let { if (it < 0) text.length else it }
+    return first to lines.copy(before = text.substring(first, start) + lines.before, after = lines.after + text.substring(end, last))
+}
+
+/** The commands for the rows and the columns of a table. [action] is their name in the core. */
+internal enum class TableEdit(val label: String, val action: String) {
+    ROW_ABOVE("Insert row above", "rowAbove"),
+    ROW_BELOW("Insert row below", "rowBelow"),
+    ROW_DELETE("Delete row", "rowDelete"),
+    COLUMN_BEFORE("Insert column before", "columnBefore"),
+    COLUMN_AFTER("Insert column after", "columnAfter"),
+    COLUMN_DELETE("Delete column", "columnDelete"),
+    LEFT("Align left", "alignLeft"),
+    CENTER("Align center", "alignCenter"),
+    RIGHT("Align right", "alignRight")
+}
+
+/** The lines that the core needs for a command. */
+internal fun linesFor(action: String, text: CharSequence, from: Int, to: Int): Pair<Int, EditLines> = when {
+    action == "enter" || action == "indent" || action == "outdent" -> touchedBlock(text, from, to)
+    action == "lineUp" || action == "lineDown" -> touchedBeside(text, from, to)
+    // A part of a table would leave the rest with other columns.
+    TableEdit.entries.any { it.action == action } -> touchedBlock(text, from, to, Int.MAX_VALUE)
+    else -> touchedLines(text, from, to)
 }
 
 /** Where [places] of a text are after another program or device changed it. A place stays in its line, also when lines

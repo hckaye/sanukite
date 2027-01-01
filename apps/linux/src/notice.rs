@@ -20,6 +20,8 @@ pub(crate) struct Notice {
     leaving: RefCell<Option<glib::SourceId>>,
     /// The problem is a text that could not be saved. It is solved when the text is.
     pub unsaved: Cell<bool>,
+    /// The news stays until the window is the one that is used.
+    waits: Cell<bool>,
     /// The problem is that the folder of the vault is not there.
     lost: Cell<bool>,
 }
@@ -74,6 +76,7 @@ impl Notice {
     pub fn new() -> Self {
         let bars = [Bar::new(true), Bar::new(false)];
         Self {
+            waits: Cell::new(false),
             area: bars[0].area.clone(),
             news: bars[1].area.clone(),
             bars,
@@ -140,6 +143,13 @@ pub(crate) fn announce(widget: &impl IsA<gtk::Widget>, message: &str, urgent: bo
     }
 }
 
+impl Notice {
+    /// The time of the news that is shown runs only while someone can see it.
+    pub fn waits_for_return(&self) {
+        self.waits.set(true);
+    }
+}
+
 impl Ui {
     pub fn wire_notice(&self) {
         for (index, bar) in self.notice.bars.iter().enumerate() {
@@ -194,6 +204,11 @@ impl Ui {
         self.notice.show(message, false, None);
         self.leave_after(6);
     }
+    /// The same about something that happened while the person may be in another program.
+    pub fn inform_on_return(&self, message: &str) {
+        self.inform(message);
+        self.notice.waits_for_return();
+    }
     /// News about something that can be taken back.
     pub fn inform_with(&self, message: &str, label: &str, run: impl Fn(&Ui) + 'static) {
         let ui = self.clone();
@@ -209,7 +224,16 @@ impl Ui {
     }
     fn leave_after(&self, seconds: u64) {
         let ui = self.clone();
-        let timer = glib::timeout_add_local(Duration::from_secs(seconds), move || {
+        self.notice.waits.set(false);
+        let left = std::cell::Cell::new(seconds);
+        let timer = glib::timeout_add_local(Duration::from_secs(1), move || {
+            if ui.notice.waits.get() && !ui.win.is_active() {
+                return glib::ControlFlow::Continue;
+            }
+            left.set(left.get().saturating_sub(1));
+            if left.get() > 0 {
+                return glib::ControlFlow::Continue;
+            }
             // It waits while someone is about to use its button.
             let bar = &ui.notice.bars[1];
             let pointed = bar.area.state_flags().contains(gtk::StateFlags::PRELIGHT);

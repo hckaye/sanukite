@@ -100,6 +100,8 @@ const RENDER: u64 = 300;
 const QUICK: Duration = Duration::from_millis(12);
 
 /// What the core says when a file is not the one that was read.
+/// How long a file can be missing before its note counts as deleted.
+const GONE: Duration = Duration::from_secs(2);
 const CHANGED: &str = "The file changed. Compare the two versions.";
 
 #[derive(Clone)]
@@ -314,7 +316,7 @@ impl Ui {
             t("Saved")
         }
         .into();
-        let (path, pos, offset) = {
+        let (mut path, pos, offset) = {
             let conf = self.config.borrow();
             (conf.active.clone(), conf.caret, conf.offset)
         };
@@ -323,6 +325,11 @@ impl Ui {
         } else {
             match self.read(&path).await {
                 Ok(p) => p,
+                Err(_) if self.lacks(&path).await => {
+                    let page = self.follow_while_away(&path).await;
+                    path = page.path.clone();
+                    page
+                }
                 Err(e) => {
                     self.report(&e.to_string());
                     self.blank()
@@ -635,17 +642,15 @@ impl Ui {
         }
     }
     pub async fn reopen_tab(&self) -> Result<()> {
-        loop {
-            let Some(tab) = self.closed.borrow().last().cloned() else {
-                return Ok(());
-            };
+        // The tab of a note that is not there waits, as its file can come back.
+        let tabs = self.closed.borrow().clone();
+        for tab in tabs.into_iter().rev() {
             let opened = self.config.borrow().tabs.contains(&tab.path);
             if opened || self.lacks(&tab.path).await {
-                self.closed.borrow_mut().pop();
                 continue;
             }
             let page = self.read(&tab.path).await?;
-            self.closed.borrow_mut().pop();
+            self.closed.borrow_mut().retain(|t| t.path != tab.path);
             if !self.page.borrow().version.is_empty() {
                 self.remember_location(None);
             }
@@ -653,6 +658,7 @@ impl Ui {
             self.restore_tab(page);
             return Ok(());
         }
+        Ok(())
     }
     fn scroll_position(&self) -> gtk::Adjustment {
         if self.mode.get() == Mode::Read {
@@ -748,6 +754,9 @@ impl Ui {
             0
         };
         self.hide_find();
+        if self.page.borrow().path != page.path {
+            self.keep_page(self.mode.get());
+        }
         self.injecting.set(true);
         for timer in [self.debounce.take(), self.external_check.take()]
             .into_iter()
@@ -1083,13 +1092,13 @@ impl Ui {
                 "restoreMissing",
                 json!({"path":path,"version":version}),
             );
+            self.notice.waits_for_return();
         }
         Ok(())
     }
     /// Whether another program or device deleted the open note. A file can be gone for a moment
     /// while it is written anew, and one with another name takes the page with it.
     async fn surely_gone(&self, path: &str, version: &str) -> Result<bool> {
-        const WAIT: Duration = Duration::from_secs(2);
         let since = match &*self.gone.borrow() {
             Some((gone, since)) if gone == path => Some(since.elapsed()),
             _ => None,
@@ -1098,7 +1107,7 @@ impl Ui {
             let now = (path.to_owned(), std::time::Instant::now());
             self.gone.replace(Some(now));
         }
-        if let Some(rest) = WAIT.checked_sub(since.unwrap_or_default())
+        if let Some(rest) = GONE.checked_sub(since.unwrap_or_default())
             && !rest.is_zero()
         {
             self.check_after(rest);
@@ -1119,17 +1128,23 @@ impl Ui {
             return Ok(false);
         }
         self.relocate(path, now);
+        self.follow_neighbours(path, now).await;
         self.update_tabs();
         self.watch_page();
         self.remember()?;
         self.reload_entries(Some(now.to_owned()));
-        self.inform(&tr!(
+        self.inform_on_return(&tr!(
             "“{0}” is now “{1}”.",
             explorer::note_title(path),
             now.strip_suffix(".md").unwrap_or(now)
         ));
-        if self.dirty.get() {
-            self.save_later();
+        if self.dirty.get() && self.store(false).await.is_ok() {
+            // What a save that found no file left behind is in the note now.
+            let drafts = self.call("drafts", json!({})).await?;
+            let old = |draft: &&Value| draft["path"] == path && draft["version"] == version;
+            for draft in drafts.as_array().into_iter().flatten().filter(old) {
+                self.call("discard", json!({"id":draft["id"]})).await?;
+            }
         }
         Ok(false)
     }
@@ -1484,19 +1499,130 @@ impl Ui {
         }
         Ok(())
     }
-    /// The tab of a note that another program or device deleted goes. The open one goes with a word
-    /// about it, and one with text that is not saved stays.
+    /// The tab of a note that another program or device deleted goes, and one that it moved goes
+    /// along. Like the open note, which has a check of its own, each gets a moment to come back.
     fn forget_lost_tabs(&self) {
-        let names = self.filenames.borrow();
-        if names.is_empty() {
+        let lost: Vec<String> = {
+            let names = self.filenames.borrow();
+            if names.is_empty() {
+                return;
+            }
+            let known: std::collections::HashSet<&String> = names.iter().collect();
+            let page = self.page.borrow();
+            let open = &page.path;
+            // Nothing tells of a file whose folder got another name.
+            if !page.version.is_empty() && !known.contains(open) {
+                self.defer_check();
+            }
+            let tabs = &self.config.borrow().tabs;
+            let missing = |tab: &&String| {
+                *tab != open && !known.contains(tab) && tab.to_lowercase().ends_with(".md")
+            };
+            tabs.iter().filter(missing).cloned().collect()
+        };
+        let mut since = self.missed.borrow_mut();
+        since.retain(|path, _| lost.contains(path));
+        let before = since.len();
+        for path in lost {
+            since.entry(path).or_insert_with(std::time::Instant::now);
+        }
+        if since.len() == before {
             return;
         }
-        let known: std::collections::HashSet<&String> = names.iter().collect();
-        let open = &self.page.borrow().path;
-        let mut config = self.config.borrow_mut();
-        config
-            .tabs
-            .retain(|tab| tab == open || known.contains(tab) || !tab.ends_with(".md"));
+        let ui = self.clone();
+        // The open note goes first, as it tells where its folder went.
+        glib::timeout_add_local_once(GONE * 2, move || {
+            ui.spawn(|ui| async move { ui.settle_lost_tabs().await });
+        });
+    }
+    async fn settle_lost_tabs(&self) -> Result<()> {
+        let root = self.root();
+        let due: Vec<String> = {
+            let mut since = self.missed.borrow_mut();
+            let due = since.iter().filter(|(_, at)| at.elapsed() >= GONE);
+            let due: Vec<String> = due.map(|(path, _)| path.clone()).collect();
+            since.retain(|path, _| !due.contains(path));
+            due
+        };
+        for path in &due {
+            if self.lacks(path).await
+                && let Some(now) = self.whereabouts(path).await
+                && self.root() == root
+                && self.page.borrow().path != *path
+            {
+                self.relocate(path, &now);
+                self.follow_neighbours(path, &now).await;
+            }
+        }
+        for path in &due {
+            let waits = self.config.borrow().tabs.contains(path);
+            let open = self.page.borrow().path == *path;
+            if waits && !open && self.lacks(path).await && self.root() == root {
+                self.close_tab(path, true).await?;
+            }
+        }
+        if self.root() != root {
+            return Ok(());
+        }
+        self.update_tabs();
+        self.remember()
+    }
+    /// Where a note is now that is missing at its path, by the last text that is known of it.
+    async fn whereabouts(&self, path: &str) -> Option<String> {
+        let last = self.call("missingNote", json!({"path":path})).await.ok()?;
+        let asked = json!({"path":path,"version":last["version"],"text":last["text"]});
+        let now = self.call("moved", asked).await.ok()?;
+        now.as_str().filter(|now| *now != path).map(str::to_owned)
+    }
+    /// The last open note is not there at the start: the same note under its new name, or else the
+    /// one in the next tab, or a blank one.
+    async fn follow_while_away(&self, path: &str) -> Page {
+        if let Some(now) = self.whereabouts(path).await
+            && let Ok(page) = self.read(&now).await
+        {
+            self.relocate(path, &now);
+            self.follow_neighbours(path, &now).await;
+            self.inform_on_return(&tr!(
+                "“{0}” is now “{1}”.",
+                explorer::note_title(path),
+                now.strip_suffix(".md").unwrap_or(&now)
+            ));
+            return page;
+        }
+        self.inform_on_return(&tr!("“{0}” was deleted.", explorer::note_title(path)));
+        let tabs = self.config.borrow().tabs.clone();
+        self.config.borrow_mut().tabs.retain(|tab| tab != path);
+        for tab in tabs.iter().filter(|tab| *tab != path) {
+            if let Ok(page) = self.read(tab).await {
+                return page;
+            }
+        }
+        self.blank()
+    }
+    /// A note went from one folder to another, as its folder got a new name. The tabs of the notes
+    /// beside it go along when their files did.
+    async fn follow_neighbours(&self, path: &str, to: &str) {
+        let Some((from, now)) = explorer::folders_of_move(path, to) else {
+            return;
+        };
+        let tabs = self.config.borrow().tabs.clone();
+        for tab in tabs {
+            let rest = tab
+                .strip_prefix(&from)
+                .filter(|rest| from.is_empty() || rest.starts_with('/'));
+            let Some(rest) = rest.map(|rest| rest.trim_start_matches('/')) else {
+                continue;
+            };
+            let next = if now.is_empty() {
+                rest.to_owned()
+            } else {
+                format!("{now}/{rest}")
+            };
+            if tab != to && self.lacks(&tab).await && !self.lacks(&next).await {
+                self.missed.borrow_mut().remove(&tab);
+                self.relocate(&tab, &next);
+            }
+        }
     }
     /// How many proposals wait for a decision stands on their button.
     pub async fn count_proposals(&self) -> Result<()> {
@@ -1736,8 +1862,8 @@ impl Ui {
             .text(&prior, &self.text().iter_at_offset(caret), false);
         let mut line = self.text().iter_at_offset(caret);
         line.set_line_offset(0);
-        while line.char() == ' ' && line.forward_char() {}
-        let table = line.char() == '|';
+        while matches!(line.char(), ' ' | '>') && line.forward_char() {}
+        let table = line.char() == '|' || self.in_table();
         let Some((_, value)) = prefix.rsplit_once("[[") else {
             self.hide_suggestions();
             return Ok(());

@@ -724,6 +724,40 @@ xdotool type --delay 60 nowhere
 sleep 2
 if grep -rq nowhere links/*.md; then exit 1; fi
 
+echo 'Following two open notes into the new name of their folder'
+mkdir links/trip
+for name in harbour market; do printf '# Visit %s\n' "$name" > "links/trip/$name.md"; done
+sleep 3
+for name in market harbour; do
+    xdotool key ctrl+o
+    sleep 1
+    xdotool type --delay 50 "$name"
+    sleep 1
+    xdotool key Return
+    await focused "$name.md"
+    sleep 1
+done
+xdotool key ctrl+End
+xdotool type --delay 60 boats
+await grep -Fxq boats links/trip/harbour.md
+mv links/trip links/journey
+sleep 6
+xdotool type --delay 60 more
+await grep -Fxq boatsmore links/journey/harbour.md
+xdotool key ctrl+shift+Tab
+await focused 'market.md'
+sleep 1
+xdotool key ctrl+End
+xdotool type --delay 60 fish
+await grep -Fxq fish links/journey/market.md
+test ! -e links/trip
+xdotool key ctrl+w
+sleep 1
+xdotool key ctrl+w
+sleep 1
+rm -r links/journey
+sleep 2
+
 echo 'Listing notes that another program adds, one of them in a new folder'
 for name in early middle; do printf '# Record\n' > "links/$name.md"; done
 mkdir links/later

@@ -1205,9 +1205,34 @@ fn relocate(name: &mut String, path: &str, to: &str) -> bool {
     }
 }
 
+/// The folders that a note went from and to, where its name and the folders around it stayed.
+pub(crate) fn folders_of_move(path: &str, to: &str) -> Option<(String, String)> {
+    let (mut from, mut now): (Vec<_>, Vec<_>) =
+        (path.split('/').collect(), to.split('/').collect());
+    let mut same = 0;
+    while from.last().is_some() && from.last() == now.last() {
+        from.pop();
+        now.pop();
+        same += 1;
+    }
+    (same > 0).then(|| (from.join("/"), now.join("/")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_with_a_new_name_is_seen_in_one_of_its_notes() {
+        let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        assert_eq!(folders_of_move("旅/海.md", "夏/海.md"), pair("旅", "夏"));
+        assert_eq!(
+            folders_of_move("旅/昼/海.md", "夏/昼/海.md"),
+            pair("旅", "夏")
+        );
+        assert_eq!(folders_of_move("海.md", "夏/海.md"), pair("", "夏"));
+        assert_eq!(folders_of_move("旅/海.md", "旅/山.md"), None);
+    }
 
     #[test]
     fn hierarchy_includes_empty_folders_and_keeps_descendants_together() {

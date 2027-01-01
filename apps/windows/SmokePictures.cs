@@ -69,6 +69,17 @@ public sealed partial class Workspace
         await DrawPreview(text, parsed!);
         check(previewPictures[0].Item.Child is TextBlock, "One that is gone says so");
 
+        // From here on the page is not drawn again.
+        int page = previewPage;
+        var same = previewPictures[1].Shows;
+        await File.WriteAllBytesAsync(Folder("始.bmp"), Painted(100, 100));
+        await Refresh();
+        await Until(() => Task.FromResult(previewPictures[0].Item.Child is Image { Width: 20, Height: 20 } && !previewPictures[1].Waits), "A picture that arrives after its note was drawn");
+        check(same != null && previewPictures[1].Shows == same, "A picture with the same file is used again");
+        await File.WriteAllBytesAsync(Folder("始.bmp"), Painted(100, 200));
+        await Until(() => Task.FromResult(previewPictures[0].Item.Child is Image { Width: 20, Height: 40 }), "A picture that changes while its note is shown");
+        check(page == previewPage, "The page stays for a new picture");
+
         for (int i = 0; i < 10; ++i) await vault.Save(new($"並ぶ紙/紙{i}.md", $"中身{i}。", ""));
         await Refresh();
         string outer = string.Concat(Enumerable.Range(0, 10).Select(i => $"![[紙{i}]]\n\n")) + "終わり";
@@ -85,6 +96,14 @@ public sealed partial class Workspace
         previewState = default;
         await DrawPreview(outer, parsed!);
         await Scroll(false, () => PageWords() is var now && now.Contains("新しい中身。") && !now.Contains("中身0。"), "A note inside that changed");
+        await File.WriteAllTextAsync(Path.Combine(vault.Root, "並ぶ紙", "紙1.md"), "外からの中身。");
+        await Until(() => Task.FromResult(PageWords() is var now && now.Contains("外からの中身。") && !now.Contains("中身1。")), "A note inside that another program changed");
+        await Open((await vault.Save(new("待つ紙.md", "![[後の紙]]\n\n終わり", ""))).Path);
+        await UntilRead("Reading view of a note that waits for another");
+        check(!PageWords().Contains("届いた中身。"), "A note inside that is not there yet");
+        await File.WriteAllTextAsync(Path.Combine(vault.Root, "並ぶ紙", "後の紙.md"), "届いた中身。");
+        await Until(() => Task.FromResult(PageWords().Contains("届いた中身。")), "A note inside that arrives after its note was drawn");
+        await CloseTab("待つ紙.md");
         await CloseTab("紙の列.md");
         await CloseTab("絵の列.md");
         Notice.IsOpen = false;

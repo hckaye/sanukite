@@ -954,7 +954,8 @@ public sealed partial class Workspace : UserControl
         void Change(object sender, FileSystemEventArgs args) => DispatcherQueue.TryEnqueue(() =>
         {
             if (sender != watcher || closed) return;
-            if (args.ChangeType != WatcherChangeTypes.Changed) rescan = true;
+            if (args.ChangeType == WatcherChangeTypes.Changed) touched = true;
+            else rescan = true;
             ScheduleCheck();
         });
         watcher.Changed += Change;
@@ -1013,7 +1014,8 @@ public sealed partial class Workspace : UserControl
         try { await look(); }
         catch (Exception e) when (unwatched && !toldLooks.Add(e.Message)) { }
     }
-    private bool rescan;
+    // The list of files is another one. Otherwise only what stands in a file is.
+    private bool rescan, touched;
     private void ScheduleCheck() => Schedule(monitor, 600);
 
     private async Task CheckExternal()
@@ -1026,6 +1028,8 @@ public sealed partial class Workspace : UserControl
             Guard(() => TellOnce(Refresh));
             Guard(() => TellOnce(CheckTabs));
         }
+        else if (touched) LookAgain();
+        touched = false;
         if (current.Version == "") return;
         var note = current;
         var owner = vault;
@@ -1090,6 +1094,7 @@ public sealed partial class Workspace : UserControl
         await owner.Run("index");
         if (ticket != scanTicket || owner != vault) return;
         Guard(CheckLinks);
+        LookAgain();
         if (Query.Text.Trim().Length > 0) await Search();
         await UpdateBacklinks();
     }

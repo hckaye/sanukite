@@ -46,7 +46,7 @@ public sealed partial class Workspace
         public readonly double Inset = inset;
         public readonly InlineUIContainer Item = new();
         public KeptPicture? Shows;
-        // Its file was not looked at since the page was drawn.
+        // Its file was not looked at since the page was drawn or something in the folder changed.
         public bool Waits = true;
     }
     private sealed class KeptEmbed(NoteEmbed? note, string words, Parsed? looks)
@@ -172,6 +172,14 @@ public sealed partial class Workspace
             nearAsked = false;
             if (!closed && previewDone == previewState) Guard(() => LoadNear(previewPage));
         });
+    }
+    // Files came, went or changed. What the page shows of them is looked at again once it is near the
+    // screen, and stays as it is where the file is the same.
+    private void LookAgain()
+    {
+        foreach (var slot in previewPictures) slot.Waits = true;
+        foreach (var slot in previewEmbeds) slot.Waits = true;
+        LoadNearSoon();
     }
     // Reads what is near the screen, one after the other, until all of it is there.
     private async Task LoadNear(int page)

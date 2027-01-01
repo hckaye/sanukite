@@ -111,6 +111,21 @@ fn unsaved_text_is_exported_and_long_notes_take_more_pages() {
 }
 
 #[test]
+fn a_formula_in_a_table_has_no_ground_of_code() {
+    let place = Place::new();
+    place.add("a.md", "");
+    let ground = |cell: &str| {
+        let text = format!("|a|b|\n|-|-|\n|1|{cell}|\n");
+        let (pdf, _) = place.export(json!({"path": "a.md", "text": text}));
+        // Only that ground is this transparent.
+        holds(&pdf, "ca 0.12")
+    };
+    assert!(ground("`x`"));
+    assert!(ground("$\\oops$"), "the source of one that cannot be drawn");
+    assert!(!ground("$x^2$"));
+}
+
+#[test]
 fn a_drawing_stays_a_drawing_and_reaches_nothing_outside_itself() {
     let place = Place::new();
     place.add("点.png", STANDARD.decode(PIXEL).unwrap());

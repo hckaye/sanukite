@@ -181,7 +181,7 @@ impl Flow {
             let piece = |piece: &markdown::Piece| {
                 let has = |look| piece.look.contains(&look);
                 let link = piece.target.is_some() || piece.web.is_some();
-                let style = Style {
+                let mut style = Style {
                     bold: head || has("strong"),
                     italic: has("italic"),
                     underline: has("underline"),
@@ -202,6 +202,8 @@ impl Flow {
                 if has("math")
                     && let Ok(formula) = math::set(&piece.text, false)
                 {
+                    // Only its source, where it cannot be drawn, looks like code.
+                    style.shade = has("mark").then_some(MARKER);
                     return Piece::Object(Object::Formula(Rc::new(formula), size), style);
                 }
                 Piece::Text(piece.text.clone(), style)

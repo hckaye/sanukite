@@ -157,6 +157,7 @@ private struct AppearanceSettings: View {
             Picker(tr("Language"), selection: $preferences.language) {
                 ForEach(AppLanguage.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            .fixedSize()
         }
     }
     private var theme: some View {
@@ -164,6 +165,7 @@ private struct AppearanceSettings: View {
             Picker(tr("Theme"), selection: $preferences.theme) {
                 ForEach(EditorPreferences.Theme.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            .fixedSize()
         }
     }
     private var size: some View {

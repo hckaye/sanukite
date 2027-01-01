@@ -21,6 +21,8 @@ struct SideRoom: Equatable {
     func widestOutline(besideSidebar: Bool) -> CGFloat {
         window.width > 0 ? max(190, min(360, window.width - (besideSidebar ? min(sidebar, widestSidebar) : 0) - Self.text)) : 360
     }
+    /// The width of the sidebar in a window that got another size.
+    static func held(_ wanted: CGFloat, widest: CGFloat) -> CGFloat { max(narrowestSidebar, min(wanted, widest)) }
     func outlineCovers(besideSidebar: Bool) -> Bool {
         window.width > 0 && window.width - (besideSidebar ? min(sidebar, widestSidebar) : 0) - outline < Self.text
     }
@@ -46,6 +48,60 @@ struct Exactly: Layout {
 }
 
 #if os(macOS)
+/// Keeps the sidebar as wide as somebody made it while the window gets another size. The split view would take all
+/// of the difference from it, until no name in it can be read.
+struct SidebarHold: NSViewRepresentable {
+    let widest: CGFloat
+    func makeNSView(context: Context) -> Holder { Holder() }
+    func updateNSView(_ view: Holder, context: Context) {
+        guard view.widest != widest else { return }
+        view.widest = widest
+        view.needsLayout = true
+    }
+
+    final class Holder: NSView {
+        var widest: CGFloat = 420
+        private var wanted: CGFloat?, waits = false
+        override func layout() {
+            super.layout()
+            guard let (split, side) = sidebar else { return }
+            let width = side.frame.width, sized = window?.inLiveResize == true
+            if wanted == nil {
+                if width < SideRoom.narrowestSidebar { wanted = 265 } else { wanted = width }
+                // Of the two, the text gives and takes the room of the window.
+                split.setHoldingPriority(.defaultLow + 10, forSubviewAt: 0)
+            }
+            // Only the pointer makes it wider or narrower.
+            if NSEvent.pressedMouseButtons & 1 != 0, !sized { wanted = max(width, SideRoom.narrowestSidebar) }
+            else if abs(width - held) > 1 { put(after: sized ? 0 : 0.35) }
+        }
+        private var held: CGFloat { SideRoom.held(wanted ?? 265, widest: widest) }
+        private var sidebar: (NSSplitView, NSView)? {
+            var view = superview
+            while let next = view {
+                if let split = next as? NSSplitView {
+                    guard split.isVertical, let side = split.arrangedSubviews.first, isDescendant(of: side),
+                          !split.isSubviewCollapsed(side) else { return nil }
+                    return (split, side)
+                }
+                view = next.superview
+            }
+            return nil
+        }
+        /// A sidebar that comes or goes is on its way for a moment.
+        private func put(after delay: TimeInterval) {
+            guard !waits else { return }
+            waits = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                self.waits = false
+                guard let (split, side) = self.sidebar, abs(side.frame.width - self.held) > 1 else { return }
+                split.setPosition(self.held, ofDividerAt: 0)
+            }
+        }
+    }
+}
+
 /// The line before a part at the right or below. A pointer drags it, and the part becomes larger or smaller.
 struct DragEdge: View {
     let upright: Bool

@@ -2620,6 +2620,8 @@ final class BridgeTests: XCTestCase {
         room.window.width = 760
         XCTAssertEqual(room.widestSidebar, 340)
         XCTAssertFalse(room.isSlim)
+        // The sidebar keeps its width in another window, and has room for a name in every one.
+        XCTAssertEqual([265, 145, 400].map { SideRoom.held($0, widest: room.widestSidebar) }, [265, 210, 340])
         room.window.width = 600
         XCTAssertTrue(room.isSlim)
         // The tools of the header leave one after the other, and the commands still have them.

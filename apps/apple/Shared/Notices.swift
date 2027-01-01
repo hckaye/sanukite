@@ -200,6 +200,7 @@ struct Notice: View {
             }
         } else if desk.folderWaits {
             Button(tr("Reconnect Folder")) { desk.reconnect() }.disabled(desk.busy)
+            Button(tr("Open Another Folder…")) { desk.present(.vault) }.disabled(desk.busy)
         }
         Button(tr("Close")) {
             desk.problem = ""

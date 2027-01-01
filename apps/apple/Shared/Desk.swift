@@ -486,8 +486,9 @@ extension EditorLink {
         refreshLibrary()
         loadVaults()
     }
+    /// Says which folder did not open. It stays the vault of the next start until the person opens another one.
     private func tellFolder() {
-        problem = tr("The folder couldn’t be opened. Using the scratchpad.")
+        problem = tr("“{0}” couldn’t be opened. Its notes are not lost. Using the scratchpad.", awaitedFolder)
         folderWaits = canReconnect
     }
     func perform(_ body: @escaping @MainActor () async throws -> Void) {
@@ -749,8 +750,14 @@ extension EditorLink {
     func reconnect() {
         transition(leaving: true) {
             guard let data = self.defaults.data(forKey: "lastFolder") else { return }
-            let osSync = self.defaults.object(forKey: "lastFolderOS") as? Bool ?? true
-            try await self.open { [restore = self.restore] in try restore(data, osSync) }
+            let osSync = self.defaults.object(forKey: "lastFolderOS") as? Bool ?? true, waits = self.folderWaits
+            // The same words come again where the folder is still not there.
+            if waits { self.problem = "" }
+            do { try await self.open { [restore = self.restore] in try restore(data, osSync) } }
+            catch {
+                guard waits, !(error is CancellationError) else { throw error }
+                self.tellFolder()
+            }
         }
     }
     func openFolder(_ folder: KnownFolder) {

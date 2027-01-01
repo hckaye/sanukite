@@ -3796,6 +3796,42 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testAMissingFolderIsNamedAndStaysTheVaultOfTheNextStart() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let bookmark = Data([7])
+        defaults.set(bookmark, forKey: "folder")
+        let known = [KnownFolder(path: "/Volumes/外付け/旅の記録", bookmark: bookmark, osSync: false),
+                     KnownFolder(path: "/Volumes/外付け/仕事", bookmark: Data([8]), osSync: false)]
+        defaults.set(try JSONEncoder().encode(known), forKey: Desk.foldersKey)
+        let desk = Desk(defaults: defaults) { _, _ in
+            guard FileManager.default.fileExists(atPath: root.path) else { throw Failure("missing") }
+            return Core(root: root, external: false)
+        }
+        await desk.start()
+        XCTAssertTrue(desk.core.isScratch && desk.folderWaits)
+        XCTAssertTrue(desk.problem.contains("旅の記録"), desk.problem)
+        // Another try says the same, and neither changes what the next start opens.
+        desk.reconnect()
+        try await waitForDesk(desk)
+        XCTAssertTrue(desk.core.isScratch && desk.folderWaits)
+        XCTAssertTrue(desk.problem.contains("旅の記録"), desk.problem)
+        XCTAssertEqual(defaults.data(forKey: "folder"), bookmark)
+        XCTAssertEqual(defaults.data(forKey: "lastFolder"), bookmark)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        desk.reconnect()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.core.root, root)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertFalse(desk.folderWaits)
+    }
+
+    @MainActor
     func testExplicitReconnectSupersedesPendingStartup() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

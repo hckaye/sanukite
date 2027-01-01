@@ -61,8 +61,9 @@ struct Position: Codable {
     var length: Int? = nil
     /// The line that the page shows, which stays right where styles or another width change the height of lines.
     var spot: PageSpot? = nil
-    /// The place of its tab, once that is closed.
+    /// The place of its tab, once that is closed, and whether the tab had a fixed place.
     var tab: Int? = nil
+    var pinned: Bool? = nil
 }
 struct SearchPosition: Equatable {
     struct Page: Equatable {
@@ -358,6 +359,8 @@ extension EditorLink {
     var sourceText = ""
     var sourceNext: (@MainActor () -> Void)?
     var sourceSaving = false
+    /// The unsaved source is on the disk of this device too.
+    var sourceKept = false
     var sourceVault: Core?
     private var quickLookScope: URL?
     @Published var records: [Version] = []
@@ -485,8 +488,9 @@ extension EditorLink {
         refreshLibrary()
         loadVaults()
     }
+    /// Says which folder did not open. It stays the vault of the next start until the person opens another one.
     private func tellFolder() {
-        problem = tr("The folder couldn’t be opened. Using the scratchpad.")
+        problem = tr("“{0}” couldn’t be opened. Its notes are not lost. Using the scratchpad.", awaitedFolder)
         folderWaits = canReconnect
     }
     func perform(_ body: @escaping @MainActor () async throws -> Void) {
@@ -748,8 +752,14 @@ extension EditorLink {
     func reconnect() {
         transition(leaving: true) {
             guard let data = self.defaults.data(forKey: "lastFolder") else { return }
-            let osSync = self.defaults.object(forKey: "lastFolderOS") as? Bool ?? true
-            try await self.open { [restore = self.restore] in try restore(data, osSync) }
+            let osSync = self.defaults.object(forKey: "lastFolderOS") as? Bool ?? true, waits = self.folderWaits
+            // The same words come again where the folder is still not there.
+            if waits { self.problem = "" }
+            do { try await self.open { [restore = self.restore] in try restore(data, osSync) } }
+            catch {
+                guard waits, !(error is CancellationError) else { throw error }
+                self.tellFolder()
+            }
         }
     }
     func openFolder(_ folder: KnownFolder) {
@@ -1034,6 +1044,7 @@ extension EditorLink {
         guard let tab = tabs.firstIndex(of: path) else { return }
         var place = tabPositions[path] ?? Position(path: path, index: 0, scroll: 0)
         place.tab = tab
+        place.pinned = pinned.contains(path)
         closed.append(place)
         if closed.count > 20 { closed.removeFirst() }
         forget(path)
@@ -1111,7 +1122,7 @@ extension EditorLink {
         #endif
     }
     func go(_ path: String? = nil, fromSearch: Bool = false, heading: String? = nil,
-            replaceTab: Bool = false, matching: Hit? = nil, atTab tab: Int? = nil) {
+            replaceTab: Bool = false, matching: Hit? = nil, atTab tab: Int? = nil, pinned fixed: Bool = false) {
         let search = found
         let hit = fromSearch ? hits.first(where: { $0.path == path }) : matching
         let reopen = panel == .library
@@ -1132,8 +1143,9 @@ extension EditorLink {
             if !from.blank || fromSearch { self.leave(from) } else { self.ahead = [] }
             if replaceTab { self.handTab(of: from.position.path, to: destination.path) }
             else if let tab, !self.tabs.contains(destination.path) {
-                let fixed = self.tabs.filter { self.pinned.contains($0) }.count
-                self.tabs.insert(destination.path, at: min(max(tab, fixed), self.tabs.count))
+                let first = self.tabs.filter { self.pinned.contains($0) }.count
+                self.tabs.insert(destination.path, at: fixed ? min(tab, first) : min(max(tab, first), self.tabs.count))
+                if fixed { self.pinned.insert(destination.path) }
                 self.saveTabs()
             }
             self.show(destination, at: selected ?? self.tabPositions[destination.path], heading: heading, looks: looks)
@@ -2228,7 +2240,11 @@ extension EditorLink {
                         refresh = true
                     }
                     progress(item.id, message, true)
-                } catch { progress(item.id, error.localizedDescription, false) }
+                } catch {
+                    var words = error.localizedDescription
+                    if action == .approve || action == .undo, let loss = await self.loss(of: item) { words = loss }
+                    progress(item.id, words, false)
+                }
             }
         }
     }

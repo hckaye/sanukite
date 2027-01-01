@@ -7,6 +7,8 @@ struct Assistant: View {
     /// A sheet has a button of its own that closes it.
     var onSheet = false
     @State private var confirming = false
+    /// The keyboard is in the message. Elsewhere, the key of Send ticks the task in the note.
+    @FocusState private var writes: Bool
     @Environment(\.dynamicTypeSize) private var textSize
     /// One below the other, where a line has no room for all.
     private var stacked: Bool { onSheet || textSize.isAccessibilitySize }
@@ -212,7 +214,7 @@ struct Assistant: View {
     private var message: some View {
         TextField("", text: $panel.draft, prompt: Text(tr("Message")), axis: .vertical)
             .accessibilityLabel(tr("Message"))
-            .lineLimit(1...5).textFieldStyle(.roundedBorder)
+            .lineLimit(1...5).textFieldStyle(.roundedBorder).focused($writes)
     }
     private var create: some View {
         Toggle(tr("Create App"), isOn: $panel.appRequest).toggleStyle(.button).disabled(panel.working)
@@ -226,7 +228,7 @@ struct Assistant: View {
             Button {
                 if panel.needs != nil { panel.explain() } else if panel.confirmed { panel.send() } else { confirming = true }
             } label: { Text(tr("Send")).frame(minWidth: Look.target, minHeight: Look.target) }
-            .keyboardShortcut(.return, modifiers: .command)
+            .keyboardShortcut(writes ? KeyboardShortcut(.return, modifiers: .command) : nil)
             .disabled(panel.needs == nil && !panel.canSend)
         }
     }

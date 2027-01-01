@@ -823,6 +823,7 @@ public sealed partial class Workspace : UserControl
                     current = saved;
                     session.Active = current.Path;
                     if (isNew) named = (note.Path, current.Path);
+                    if (isNew && previewNote == note.Path) previewNote = current.Path;
                     if (isNew && tab >= 0) session.Tabs[tab] = current.Path;
                     if (isNew)
                     {

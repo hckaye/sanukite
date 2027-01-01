@@ -26,7 +26,30 @@ Android の 2 つのアプリは内部のノートと設定を別々に保存し
 
 ## 配布ファイルの作成
 
-同じソースを使い、PowerShell 7.4 以降でリポジトリのルートから実行します。以下はバージョン `0.1.0-preview.4` の例です。
+`apps/android/app/build.gradle.kts` の `versionCode` と `versionName` を次の版に上げ、`main` に入れてから始めます。ほかのファイルの版もここから決まります。
+
+### GitHub でまとめて作る
+
+`main` で [Apple clients](../.github/workflows/apple.yml) と [Release packages](../.github/workflows/release.yml) を続けて起動します。2 つ目には、1 つ目の実行番号を渡します。
+
+```sh
+gh workflow run apple.yml --ref main -f only=all -f packages=true
+gh workflow run release.yml --ref main -f apple_run=<Apple clients の実行番号>
+```
+
+Release packages は Windows、Linux、Android の配布ファイルを作り、それぞれを起動して試します。Linux は [Debian 12 のコンテナー](../scripts/linux-container.sh)でビルドし、できた deb を Debian 12 と Ubuntu 24.04 に入れます。Android は[公開中の版に上書きして起動](../scripts/android-upgrade.sh)します。最後に Apple の配布ファイルを合わせ、`SHA256SUMS` と一緒に GitHub の下書きに載せます。自動では公開しません。両方の試験の結果と、下書きのファイル名とダイジェストを確かめ、説明を書いてから公開します。
+
+Android の鍵は、GitHub の環境 `release` に次の名前で登録します。この環境は `main` からだけ使えるように設定します。
+
+| 名前 | 内容 |
+| --- | --- |
+| `ANDROID_PREVIEW_KEYSTORE` | 検証用のキーストア（別名 `sanukite-preview`）を Base64 にしたもの |
+| `ANDROID_PREVIEW_PASSWORD` | そのキーストアと鍵のパスワード |
+| `ANDROID_DEBUG_KEYSTORE` | これまでの Debug 版に署名した `debug.keystore` を Base64 にしたもの |
+
+以下は、同じファイルを手元で作る手順です。
+
+同じソースを使い、PowerShell 7.4 以降でリポジトリのルートから実行します。以下はバージョン `0.1.0-preview.5` の例です。
 
 ### Windows と Linux
 
@@ -40,7 +63,7 @@ pwsh -NoProfile -File scripts/linux-cross.ps1
 ./scripts/package-linux.ps1
 pwsh -NoProfile -File scripts/linux-cross.ps1 -Release
 ./scripts/package-linux.ps1
-./scripts/package-deb.ps1 -Version '0.1.0~preview.4'
+./scripts/package-deb.ps1 -Version '0.1.0~preview.5'
 ```
 
 ### Android
@@ -80,11 +103,11 @@ gh run download $run -n Sanukite-Apple -D dist/apple
 
 ### GitHub に掲載するファイル
 
-`./scripts/stage-release.ps1 -Version 0.1.0-preview.4` を実行すると、5 OS のビルドと `SHA256SUMS` が `dist/v0.1.0-preview.4` にそろいます。必要なファイルが欠けている場合や、同じ名前の出力先がある場合は処理を止めます。作成元のコミットと署名の種類を確認し、このディレクトリ内のファイルだけを GitHub のプレリリースに添付します。
+`./scripts/stage-release.ps1 -Version 0.1.0-preview.5` を実行すると、5 OS のビルドと `SHA256SUMS` が `dist/v0.1.0-preview.5` にそろいます。必要なファイルが欠けている場合や、同じ名前の出力先がある場合は処理を止めます。作成元のコミットと署名の種類を確認し、このディレクトリ内のファイルだけを GitHub のプレリリースに添付します。
 
 配布時の注意点を `tmp/notes.md` に書き、次のように下書きを作ります。GitHub でファイル名とダイジェストを照合してから公開します。
 
 ```powershell
-$files = (Get-ChildItem -LiteralPath dist/v0.1.0-preview.4 -File).FullName
-gh release create v0.1.0-preview.4 --target (git rev-parse HEAD) --draft --prerelease --notes-file tmp/notes.md @files
+$files = (Get-ChildItem -LiteralPath dist/v0.1.0-preview.5 -File).FullName
+gh release create v0.1.0-preview.5 --target (git rev-parse HEAD) --draft --prerelease --notes-file tmp/notes.md @files
 ```

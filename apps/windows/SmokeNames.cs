@@ -573,6 +573,7 @@ public sealed partial class Workspace
         await CheckLongLines(check);
         await CheckUnnamed(check);
         await CheckVanished(check);
+        await CheckUnreadable(check);
         await CheckListed(check);
         await CheckSorting(check);
         await Open(note.Path);

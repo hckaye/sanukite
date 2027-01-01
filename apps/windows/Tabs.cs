@@ -14,13 +14,33 @@ public sealed partial class Workspace
     private string? ActiveTab => sheetVisible ? sheet?.Path : current?.Path;
     private Task OpenTab(string path) => IsSource(path) ? OpenSheet(path) : Open(path);
 
-    private Task CycleTab(int direction)
+    // Goes past a tab that cannot be read, and names it once.
+    private async Task CycleTab(int direction)
     {
-        var tabs = session.Tabs;
-        int index = tabs.FindIndex(path => path == ActiveTab);
-        return index < 0 || tabs.Count < 2 ? Task.CompletedTask
-            : OpenTab(tabs[(index + direction + tabs.Count) % tabs.Count]);
+        string[] tabs = [.. session.Tabs];
+        string? start = ActiveTab;
+        int index = Array.IndexOf(tabs, start);
+        if (index < 0) return;
+        (string Path, string Reason)? unread = null;
+        bool opened = false;
+        for (int step = 1; step < tabs.Length && !opened; ++step)
+        {
+            string tab = tabs[(index + direction * step + tabs.Length) % tabs.Length];
+            try
+            {
+                await OpenTab(tab);
+                toldUnread.Remove(tab);
+                opened = true;
+            }
+            catch (IOException problem) when (ActiveTab == start) { unread ??= (tab, problem.Message); }
+        }
+        if (unread is not var (path, reason) || !toldUnread.Add(path) && opened) return;
+        // Text that is not saved matters more.
+        if (Notice is not { IsOpen: true, Severity: InfoBarSeverity.Error }) Message(Unread(path, reason), InfoBarSeverity.Warning);
     }
+    // The tabs that the keys went past, as long as they cannot be read.
+    private readonly HashSet<string> toldUnread = [];
+    private static string Unread(string path, string reason) => Tr("“{0}” couldn’t be opened. {1}", NoteTitle(path), reason);
 
     private Task SelectTab(int number)
     {
@@ -158,20 +178,31 @@ public sealed partial class Workspace
         recentlyClosed.Clear();
         foreach (var tab in others) recentlyClosed.Push(tab);
     }
-    // What opens in the place of a tab that goes: the one after it, or else the nearest before it,
-    // whose file is still there.
-    private async Task<string?> Beside(string path, bool notes = false)
+    // What opens in the place of a tab that goes: the nearest one after it, or else before it, that can be
+    // read. Another one stays, and says why when somebody chooses it. An HTML page comes without a note.
+    private async Task<(string Path, Note? Note)?> Beside(string path, bool notes = false)
     {
+        var owner = vault;
         var tabs = session.Tabs.ToArray();
         int index = Array.IndexOf(tabs, path);
         if (index < 0) index = tabs.Length;
         foreach (string tab in tabs.Skip(index + 1).Concat(tabs.Take(index).Reverse()))
-            if (!(notes && IsSource(tab)) && !(current is { Version.Length: 0 } && current.Path == tab) && !await vault.Lacks(tab)) return tab;
+        {
+            bool page = IsSource(tab);
+            if (notes && page || current is { Version.Length: 0 } && current.Path == tab || await owner.Lacks(tab)) continue;
+            try
+            {
+                if (!page) return (tab, await owner.Read(tab));
+                if (sheet?.Path != tab) await owner.Run("sourceRead", new() { ["path"] = tab });
+                return (tab, null);
+            }
+            catch (IOException) { }
+        }
         return null;
     }
     // The same for the note, which stands behind an HTML page too. Without any it is a new one.
     private async Task<Note> Neighbour(string path) =>
-        await Beside(path, notes: true) is { } tab ? await WithLooks(await vault.Read(tab)) : Blank();
+        await Beside(path, notes: true) is { Note: { } note } ? await WithLooks(note) : Blank();
     private void RemoveTab(string path)
     {
         int index = session.Tabs.IndexOf(path);

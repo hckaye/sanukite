@@ -700,4 +700,50 @@ public sealed partial class Workspace
         Notice.IsOpen = false;
         SelectMode(mode);
     }
+
+    // One note that cannot be read holds neither its tab nor the way back.
+    private async Task CheckUnreadable(Action<bool, string> check)
+    {
+        string[] names = ["読甲.md", "読乙.md", "読丙.md", "読丁.md"];
+        void Spoil(string name) => File.WriteAllBytes(Path.Combine(vault.Root, name), [0x82, 0xa0]);
+        bool Told(string name) => Notice is { IsOpen: true } notice && notice.Message.StartsWith($"「{name}」を開けませんでした。");
+        foreach (string name in names) await vault.Save(new(name, name, ""));
+        await Refresh();
+        back.Clear();
+        forward.Clear();
+        foreach (string name in names) await Open(name);
+        Notice.IsOpen = false;
+        Spoil(names[2]);
+        await ReturnToPrevious();
+        check(current?.Path == names[1] && !Notice.IsOpen && back.Peek().Path == names[0] && forward.Count == 1, "The way back leads past a note that cannot be read");
+        await Revisit(forward, back);
+        check(current?.Path == names[3] && back.Peek().Path == names[1], "The way forward goes on from there");
+        await CycleTab(-1);
+        check(current?.Path == names[1] && Told("読丙"), "The keys for tabs go past it and name it");
+        Notice.IsOpen = false;
+        await Open(names[3]);
+        await CycleTab(-1);
+        check(current?.Path == names[1] && !Notice.IsOpen, "They name it once");
+        await Open(names[3]);
+        await CloseTab(names[3]);
+        check(current?.Path == names[1] && !Notice.IsOpen && !session.Tabs.Contains(names[3]) && session.Tabs.Contains(names[2]),
+            "A closed tab gives way to the nearest one that can be read");
+        back.Clear();
+        await Open(names[0]);
+        Spoil(names[1]);
+        await ReturnToPrevious();
+        check(current?.Path == names[0] && Told("読乙") && back.Count == 1, "With nothing else to go back to the note stays, and the reason is told");
+        Notice.IsOpen = false;
+        foreach (string name in names)
+        {
+            File.Delete(Path.Combine(vault.Root, name));
+            if (name != current?.Path) RemoveTab(name);
+        }
+        await CloseTab(names[0]);
+        check(current?.Path != names[0] && !session.Tabs.Intersect(names).Any(), "Their tabs can be closed");
+        back.Clear();
+        forward.Clear();
+        UpdateTitle();
+        await Refresh();
+    }
 }

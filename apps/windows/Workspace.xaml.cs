@@ -497,6 +497,7 @@ public sealed partial class Workspace : UserControl
         pasts.Clear();
         seen.Clear();
         knownLooks.Clear();
+        toldUnread.Clear();
         ahead = null;
         stray = null;
         searchToken?.Cancel();

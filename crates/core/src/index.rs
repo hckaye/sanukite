@@ -543,6 +543,12 @@ impl Vault {
                 json!({"insert":format!("{stem}|{alias}"),"label":alias,"detail":stem,"kind":"alias"}),
             ));
         }
+        // In a table, a bar without a backslash is the edge of a cell.
+        if r["table"] == true {
+            for (_, _, item) in &mut ranked {
+                item["insert"] = json!(item["insert"].as_str().unwrap_or("").replace('|', "\\|"));
+            }
+        }
         ranked.sort_by_key(|(rank, kind, _)| (*rank, *kind));
         out.extend(ranked.into_iter().take(limit).map(|(_, _, item)| item));
         if out.len() < limit

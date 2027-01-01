@@ -727,8 +727,9 @@ mod table {
         edges.windows(2).map(cell).collect()
     }
 
-    /// The cells of a row as they are written, without the bars.
-    fn parts(line: &str) -> Vec<String> {
+    /// The cells of a row as they are written, without the bars. A row with more cells than the
+    /// table has columns keeps what is too much in its last one.
+    fn parts(line: &str, columns: usize) -> Vec<String> {
         let mut edges = pipes(line);
         let from = lead(line);
         let end = line.trim_end().len();
@@ -740,7 +741,7 @@ mod table {
         }
         let mut start = from + usize::from(line[from..].starts_with('|'));
         let mut found = vec![];
-        for edge in edges {
+        for edge in edges.into_iter().take(columns - 1) {
             found.push(line[start..edge].trim().to_owned());
             start = edge + 1;
         }
@@ -780,8 +781,8 @@ mod table {
             .filter(|edge| **edge < caret)
             .count();
         let place = line[..lead(&line)].to_owned();
-        let mut grid: Vec<Vec<String>> = rows.iter().map(|line| parts(line)).collect();
-        let count = grid[1].len().max(1);
+        let count = parts(rows[1], usize::MAX).len().max(1);
+        let mut grid: Vec<Vec<String>> = rows.iter().map(|line| parts(line, count)).collect();
         for (n, row) in grid.iter_mut().enumerate() {
             row.resize(count, if n == 1 { "---".into() } else { String::new() });
         }
@@ -863,7 +864,7 @@ mod table {
 
     pub fn step(action: &str, above: &str, touched: &Lines, below: &str) -> Option<Lines> {
         let line = touched.all();
-        if pipes(&line).is_empty() || action == "enter" && !touched.selected.is_empty() {
+        if pipes(&line).is_empty() {
             return None;
         }
         // The rows around this one, without the text that stands before and after the table.
@@ -1159,6 +1160,15 @@ mod tests {
         assert_eq!(after("rowDelete", "| a‸ |\n|---|\n| 1 |"), "-");
         assert_eq!(after("columnDelete", "| a‸ |\n|---|\n| 1 |"), "-");
         assert_eq!(after("rowBelow", "文‸"), "-");
+        // What is too much in a row is not lost.
+        assert_eq!(
+            after("rowBelow", "| a | b |\n|---|---|\n| 1‸ | [[海|波]] |"),
+            "| a | b |\n| --- | --- |\n| 1 | [[海|波]] |\n| ‸ |  |"
+        );
+        assert_eq!(
+            after("columnDelete", "| a‸ | b |\n|---|---|\n| 1 | 2 | 3 |"),
+            "| b‸ |\n| --- |\n| 2 | 3 |"
+        );
     }
 
     #[test]

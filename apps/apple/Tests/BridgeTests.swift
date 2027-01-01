@@ -2007,6 +2007,13 @@ final class BridgeTests: XCTestCase {
         XCTAssertTrue(desk.assistant.isOpen)
         desk.assistant.draft = "讃岐について"
         XCTAssertFalse(desk.assistant.canSend)
+        // Who wants to send already reads what to do first, and the message stays as it is.
+        XCTAssertFalse(desk.assistant.explains)
+        desk.assistant.explain()
+        XCTAssertTrue(desk.assistant.explains && desk.assistant.needsSettings)
+        XCTAssertEqual(desk.assistant.needs, AssistantPanel.purpose)
+        XCTAssertEqual(desk.assistant.draft, "讃岐について")
+        XCTAssertTrue(desk.assistant.turns.isEmpty)
         // A key that nobody wants to keep is only in the panel.
         XCTAssertTrue(AssistantPreferences().savesKey)
         let endpoint = APIEndpoint(address: "https://example.invalid/v1", format: .chat)
@@ -2014,6 +2021,12 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.assistant.apiKey, "鍵")
         XCTAssertFalse(desk.assistant.preferences.savesKey)
         XCTAssertNil(try Secret.get(endpoint.account))
+        // The model is still missing, which the settings do not have.
+        XCTAssertFalse(desk.assistant.needsSettings)
+        XCTAssertEqual(desk.assistant.needs, tr("Enter a model ID."))
+        desk.assistant.preferences.model = "m"
+        XCTAssertNil(desk.assistant.needs)
+        XCTAssertTrue(desk.assistant.canSend)
         desk.toggleAssistant()
         XCTAssertFalse(desk.assistant.isOpen)
         XCTAssertEqual(desk.assistant.draft, "讃岐について")

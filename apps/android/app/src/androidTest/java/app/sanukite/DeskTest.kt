@@ -1119,6 +1119,34 @@ class DeskTest {
         }
     }
 
+    @Test fun aTableHasNoGapAndLongCodeStaysOnItsGround() {
+        val code = "let a = " + "abc ".repeat(60)
+        val text = "---\nkey: 1\n---\n| 場所 | メモ |\n|--|--|\n| 北 | 浜 |\n\n```\n$code\n```\n\n1. ${"あ".repeat(120)}\n\n終わり\n"
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun height(part: String) = onMain { editor.layout?.let { lines ->
+                val line = lines.getLineForOffset(text.indexOf(part))
+                lines.getLineBottom(line) - lines.getLineTop(line)
+            } ?: -1 }
+            fun fits(part: String) = onMain { editor.layout?.let { lines ->
+                val first = lines.getLineForOffset(text.indexOf(part))
+                lines.lineCount > first + 1 && lines.getLineEnd(first) < text.indexOf(part) + part.length &&
+                    lines.getLineRight(first) <= lines.width + 1
+            } ?: false }
+            try {
+                for (next in listOf(Mode.READ, Mode.LIVE)) {
+                    onMain { desk.mode = next; editor.setSelection(text.indexOf("終")) }
+                    until("no gap in the table in $next", 10) { height("|--|") == 0 && height("| 北") > 0 }
+                    until("the edges of the code in $next", 10) { height("```\nlet") < height("終") && height("```\n\n") < height("終") }
+                    until("no line for the first dashes in $next", 10) { height("---\nkey") == 0 }
+                    until("the long line of code in $next", 10) { fits(code) }
+                }
+                onMain { desk.mode = Mode.READ }
+                until("the long item of a list", 10) { fits("あ".repeat(120)) }
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
     @Test fun livePreviewDrawsBlocksUntilTheCaretReachesThem() {
         val picture = "図-" + UUID.randomUUID() + ".png"
         val text = "| 場所 | メモ |\n|--|--|\n| **北** | 浜 |\n\n文 \$x\$ と\n\n![[$picture]]\n\n終わり\n"

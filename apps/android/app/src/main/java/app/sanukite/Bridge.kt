@@ -88,7 +88,12 @@ internal data class NoteEmbed(val link: NoteLink, private val note: NoteText) {
     val excerpt get() = note.excerpt
 }
 /** [title] is what a link to the heading says, and [plain] what a person reads. */
-data class Heading(val title: String, val plain: String, val start: Int)
+data class Heading(val title: String, val plain: String, val start: Int, val level: Int = 1)
+/** How many steps each heading stands below the highest one of the note. No line is moved in by more than three. */
+internal fun List<Heading>.steps(): List<Int> {
+    val top = minOfOrNull { it.level } ?: return emptyList()
+    return map { (it.level - top).coerceAtMost(3) }
+}
 /** The heading of the part that a place of the text belongs to, or -1 before the first one. */
 internal fun List<Heading>.around(place: Int) = indexOfLast { it.start <= place }
 /** The same while the page is at its very top and ends at [end]: the first heading that can be seen, or the one that someone
@@ -366,7 +371,8 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             NoteLink(it.getString("address"), offsets[it.getInt("start")], offsets[it.getInt("end")])
         }
         val headings = parsed.getJSONArray("headings").objects().map {
-            Heading(it.getString("title"), it.getString("plain").ifEmpty { it.getString("title") }, offsets[it.getInt("start")])
+            Heading(it.getString("title"), it.getString("plain").ifEmpty { it.getString("title") }, offsets[it.getInt("start")],
+                it.getInt("level"))
         }
         val hidden = parsed.getJSONArray("hidden").objects().map {
             Span("hidden", offsets[it.getInt("start")], offsets[it.getInt("end")])

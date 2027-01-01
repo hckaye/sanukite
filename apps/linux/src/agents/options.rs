@@ -2,6 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 const API: &str = "openai";
+const NEEDS: &str = "The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.";
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -190,9 +191,7 @@ impl Controls {
         let setup = gtk::Box::new(Vertical, 8);
         setup.set_visible(false);
         setup.set_margin_top(8);
-        let needs = crate::commands::message(t(
-            "The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.",
-        ));
+        let needs = crate::commands::message(t(NEEDS));
         needs.set_selectable(false);
         needs.add_css_class("dim-label");
         setup.append(&needs);
@@ -257,6 +256,15 @@ impl Controls {
     pub(crate) fn state(&self) -> (String, String) {
         let name = self.provider.active_text().unwrap_or_default();
         (name.to_string(), self.settings.borrow().endpoint.clone())
+    }
+
+    /// Why nobody can answer yet, while the panel says what to do about it.
+    pub(super) fn needs(&self) -> Option<&'static str> {
+        let missing = self.settings.borrow().provider != API && !self.ready.get();
+        self.setup.is_visible().then(|| match missing {
+            true => t("The selected command-line tool is not installed."),
+            false => t(NEEDS),
+        })
     }
 
     pub(super) fn title(&self) -> String {

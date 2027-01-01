@@ -936,7 +936,8 @@ await kept '"show_count":false'
 setting 'character count' space
 await kept '"show_count":true'
 echo 'Changing the keys of a command, being told of a clash, and taking them back'
-setting 'suggested changes' space ctrl+b
+# The first Escape takes the word about the clash away.
+setting 'suggested changes' space ctrl+b Escape
 if kept '"changes":'; then echo 'Two commands got the same keys'; exit 1; fi
 setting 'suggested changes' space ctrl+shift+5
 await kept '"changes":"<Ctrl><Shift>5"'

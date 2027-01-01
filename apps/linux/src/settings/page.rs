@@ -94,7 +94,7 @@ impl Form {
         property: &str,
         usual: impl Fn(&T) -> bool + 'static,
         restore: impl Fn(&T) + 'static,
-    ) {
+    ) -> gtk::Box {
         let item = self.row(title, control);
         let hint = tr!("Reset {0}", title);
         let reset = named(
@@ -124,6 +124,7 @@ impl Form {
             restore();
             control.grab_focus();
         });
+        item
     }
 
     fn choice(

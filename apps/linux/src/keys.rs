@@ -344,37 +344,56 @@ impl Ui {
                     speak_as(button, &format!("{title}: {}", ui.key_caption(name)));
                 }
             };
+            // Why the keys were not taken, beside them until they are pressed again or left.
+            let taken = gtk::Label::builder()
+                .wrap(true)
+                .xalign(1.)
+                .max_width_chars(28)
+                .visible(false)
+                .build();
+            taken.add_css_class("problem");
             let (ui, owner, show) = (self.clone(), Rc::downgrade(form), speak.clone());
+            let why = taken.clone();
             let set = move |button: &gtk::Button, chord: Option<Chord>| {
                 let result = ui.choose_keys(name, chord);
                 show(button);
-                if let Some(form) = owner.upgrade() {
-                    form.tell(result.as_ref().err().map(String::as_str));
-                    if result.is_ok() {
-                        form.prefer(|_| ());
+                why.set_visible(result.is_err());
+                match result {
+                    Ok(()) => {
+                        if let Some(form) = owner.upgrade() {
+                            form.prefer(|_| ());
+                        }
+                    }
+                    Err(problem) => {
+                        why.set_text(&problem);
+                        notice::announce(&why, &problem, true);
                     }
                 }
             };
             let (ui, restore) = (self.clone(), set.clone());
-            form.setting(
+            let item = form.setting(
                 title,
                 &button,
                 "label",
                 move |_| !ui.preferences.borrow().keys.contains_key(name),
                 move |button| restore(button, usual(name)),
             );
+            item.insert_child_after(&taken, item.first_child().as_ref());
             speak(&button);
             form.also(&self.key_caption(name));
             button.set_tooltip_text(Some(t("Press a shortcut, or Backspace to clear")));
-            let waiting = waits.clone();
+            let (waiting, why) = (waits.clone(), taken.clone());
             button.connect_clicked(move |button| {
+                why.set_visible(false);
                 waiting.replace(Some(button.clone()));
                 button.set_label(t("Press a shortcut"));
                 speak_as(button, t("Press a shortcut, or Backspace to clear"));
             });
             let focus = gtk::EventControllerFocus::new();
             let (waiting, show, own) = (waits.clone(), speak.clone(), button.downgrade());
+            let why = taken.clone();
             focus.connect_leave(move |_| {
+                why.set_visible(false);
                 if let Some(button) = own.upgrade()
                     && waiting
                         .borrow_mut()
@@ -390,14 +409,19 @@ impl Ui {
             let (waiting, own) = (waits.clone(), button.downgrade());
             let shown = speak.clone();
             keys.connect_key_pressed(move |event, key, code, held| {
+                let chord = Chord::pressed(event, key, code, held);
+                let alone = chord.held.is_empty();
                 let Some(button) = own
                     .upgrade()
                     .filter(|b| waiting.borrow().as_ref() == Some(b))
                 else {
+                    // The word goes first, and the page with the next one.
+                    if key == gdk::Key::Escape && alone && taken.is_visible() {
+                        taken.set_visible(false);
+                        return glib::Propagation::Stop;
+                    }
                     return glib::Propagation::Proceed;
                 };
-                let chord = Chord::pressed(event, key, code, held);
-                let alone = chord.held.is_empty();
                 // Those that are held come one by one, before the key itself.
                 let part = press(event);
                 if part.is_some_and(|event| event.is_modifier()) {

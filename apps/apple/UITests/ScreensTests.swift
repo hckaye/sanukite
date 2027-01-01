@@ -31,26 +31,28 @@ final class ScreensTests: XCTestCase {
         let close = word("閉じる", "Close")
 
         picture("start")
-        // An upright iPad keeps its sidebar away until somebody asks for it.
-        if UIDevice.current.userInterfaceIdiom == .pad, tap(word("サイドバー", "Sidebar")) {
-            picture("sidebar")
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-            pause(1)
-        }
-        // The list of notes is a sheet on both, and the button for it is in the bar below the text.
-        let sheet = app.navigationBars[word("ノートを開く", "Open Note")]
-        for label in [word("検索", "Search"), word("ノートを開く", "Open Note")] where !sheet.exists {
-            if tap(label) { _ = sheet.waitForExistence(timeout: 8) }
-        }
-        picture("open-note")
-        if sheet.exists {
-            if let field = visible(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", word("ノートを検索", "Search Notes")))) {
-                write("海辺のフィールドワーク", in: field)
-            }
-            pause(1)
-            picture("search")
-            if let row = visible(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "海辺のフィールドワーク"))) { row.tap() }
+        let begins = NSPredicate(format: "label BEGINSWITH %@", "海辺のフィールドワーク")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            // An upright iPad keeps its sidebar away until somebody asks for it.
+            if tap(word("サイドバー", "Sidebar")) { picture("sidebar") }
+            if let row = visible(app.buttons.matching(begins)) { row.tap() } else { print("No row of the note") }
             pause(2)
+        } else {
+            // The list of notes is a sheet, and the button for it is in the bar below the text.
+            let sheet = app.navigationBars[word("ノートを開く", "Open Note")]
+            for label in [word("検索", "Search"), word("ノートを開く", "Open Note")] where !sheet.exists {
+                if tap(label) { _ = sheet.waitForExistence(timeout: 8) }
+            }
+            picture("open-note")
+            if sheet.exists {
+                if let field = visible(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", word("ノートを検索", "Search Notes")))) {
+                    write("海辺のフィールドワーク", in: field)
+                }
+                pause(1)
+                picture("search")
+                if let row = visible(app.buttons.matching(begins)) { row.tap() }
+                pause(2)
+            }
         }
         shut(close)
         picture("live")

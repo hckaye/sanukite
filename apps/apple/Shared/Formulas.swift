@@ -159,6 +159,18 @@ final class CalloutMarks: NSObject {
         default: return nil
         }
     }
+    /// The grounds and the bars, one callout inside the other.
+    func draw(in area: CGRect, _ context: CGContext) {
+        for (depth, kind) in kinds.enumerated() {
+            guard let color = Self.color(kind) else { continue }
+            let left = CGFloat(depth) * Self.inset
+            let place = CGRect(x: area.minX + left, y: area.minY, width: max(0, area.width - left), height: area.height)
+            context.setFillColor(color.withAlphaComponent(0.1).cgColor)
+            context.fill(place)
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: place.minX, y: place.minY, width: 3, height: place.height))
+        }
+    }
 }
 
 /// A paragraph with the areas and the bars of the callouts around it, the grounds of its marked words, or with
@@ -190,16 +202,8 @@ final class BlockFragment: NSTextLayoutFragment {
     override func draw(at point: CGPoint, in context: CGContext) {
         let padding = textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
         context.saveGState()
-        for (depth, kind) in marks.kinds.enumerated() {
-            guard let color = CalloutMarks.color(kind) else { continue }
-            let left = padding + CGFloat(depth) * CalloutMarks.inset
-            let area = CGRect(x: point.x - layoutFragmentFrame.minX + left, y: point.y,
-                              width: max(0, breadth - padding - left), height: layoutFragmentFrame.height)
-            context.setFillColor(color.withAlphaComponent(0.1).cgColor)
-            context.fill(area)
-            context.setFillColor(color.cgColor)
-            context.fill(CGRect(x: area.minX, y: area.minY, width: 3, height: area.height))
-        }
+        marks.draw(in: CGRect(x: point.x - layoutFragmentFrame.minX + padding, y: point.y,
+                              width: max(0, breadth - 2 * padding), height: layoutFragmentFrame.height), context)
         for range in marked { ground(range, at: point, in: context) }
         context.restoreGState()
         if let closed, let arrow = arrowPlace {
@@ -271,6 +275,17 @@ extension ReadingLayout {
         guard let marks = storage.attribute(.callout, at: range.location, effectiveRange: nil) as? CalloutMarks,
               let color = marks.kinds.last.flatMap(CalloutMarks.color) else { return }
         storage.addAttribute(.foregroundColor, value: color, range: range)
+    }
+
+    /// Without its picture, a formula of another note looks like code, and its signs are not shown.
+    static func plain(_ formula: NoteFormula, in storage: NSTextStorage, face: NoteFont, clear: [NSAttributedString.Key: Any]) {
+        let text = storage.mutableString, whole = NSRange(location: formula.start, length: formula.end - formula.start)
+        var sign = 0
+        while sign < 2, sign * 2 + 2 < whole.length, text.character(at: whole.location + sign) == 36,
+              text.character(at: NSMaxRange(whole) - 1 - sign) == 36 { sign += 1 }
+        guard sign > 0 else { return }
+        storage.addAttribute(.font, value: face, range: whole)
+        for place in [whole.location, NSMaxRange(whole) - sign] { storage.addAttributes(clear, range: NSRange(location: place, length: sign)) }
     }
 
     /// The picture takes the place of the first character. The others are not shown.

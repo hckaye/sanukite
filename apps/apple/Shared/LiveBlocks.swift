@@ -204,6 +204,8 @@ final class LineDrawing: NSObject {
     struct Piece {
         let text: NSAttributedString
         let area: CGRect
+        /// The callouts around it, and the place of their grounds and bars.
+        var marks: (kinds: CalloutMarks, area: CGRect)?
     }
     let pieces: [Piece]
     let ground: NoteColor?
@@ -231,6 +233,25 @@ final class LineDrawing: NSObject {
         attachment.bounds = CGRect(origin: .zero, size: size)
     }
 
+    /// The text of another note. The lines of a callout are a piece of their own, so that its bar goes through all of them.
+    @MainActor static func card(_ words: NSAttributedString, width: CGFloat) -> LineDrawing {
+        let text = words.string as NSString
+        var pieces: [Piece] = [], top: CGFloat = 0
+        words.enumerateAttribute(.callout, in: NSRange(location: 0, length: words.length)) { value, place, _ in
+            var place = place
+            // The break before the next piece would be another line.
+            if NSMaxRange(place) < text.length, text.character(at: NSMaxRange(place) - 1) == 10 { place.length -= 1 }
+            let part = NSMutableAttributedString(attributedString: words.attributedSubstring(from: place))
+            if place.length == 0 {
+                part.append(NSAttributedString(string: " ", attributes: words.attributes(at: place.location, effectiveRange: nil)))
+            }
+            let area = CGRect(x: 0, y: top, width: width, height: height(of: part, width: width))
+            let marks = value as? CalloutMarks, inner = area.divided(atDistance: ReadingLayout.inset, from: .minXEdge).remainder
+            pieces.append(Piece(text: part, area: area, marks: marks.map { (kinds: $0, area: inner) }))
+            top = area.maxY
+        }
+        return LineDrawing(pieces, size: CGSize(width: width, height: top))
+    }
     /// The words that can be seen. The signs of the source are smaller than any letter.
     private static func spoken(_ text: NSAttributedString) -> String {
         var words = ""
@@ -260,6 +281,7 @@ final class LineDrawing: NSObject {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
         #endif
         for piece in pieces {
+            if let marks = piece.marks { marks.kinds.draw(in: marks.area, context) }
             piece.text.draw(with: piece.area, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
         #if os(iOS)

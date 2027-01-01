@@ -1956,6 +1956,51 @@ final class BridgeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAnotherNoteShowsItsCodeItsFormulasAndItsCallouts() async throws {
+        let source = "![[旅]]\n", body = "> [!note] 題\n> 一\n> 二\n\n後 $x^2$\n\n```\n船\n```\n\n| 名 | 数 |\n|--|--:|\n| 瀬戸内 | 1 |"
+        let markdown = try await parsed(source), storage = NSTextStorage(string: source), typography = NoteTypography()
+        var note = NoteEmbed(target: "旅", path: "旅.md", text: body, truncated: false)
+        note.looks = try await parsed(body)
+        _ = typography.apply(to: storage, in: NSRange(location: 0, length: storage.length), markdown: markdown, reading: false,
+                             live: .nothing, width: 600, note: { _ in note })
+        let drawing = try XCTUnwrap(storage.attribute(.drawing, at: 0, effectiveRange: nil) as? LineDrawing)
+        // The lines of a callout are one piece, so its bar has no gaps.
+        XCTAssertEqual(drawing.pieces.map { $0.marks != nil }, [false, true, false])
+        let callout = drawing.pieces[1], rest = drawing.pieces[2], text = rest.text.string as NSString
+        XCTAssertEqual(callout.text.string.components(separatedBy: "\n").count, 3)
+        XCTAssertEqual(callout.marks?.area, CGRect(x: ReadingLayout.inset, y: callout.area.minY, width: 600 - ReadingLayout.inset, height: callout.area.height))
+        XCTAssertEqual(rest.area.minY, callout.area.maxY)
+        XCTAssertEqual(drawing.size.height, rest.area.maxY)
+        func look<T>(_ key: NSAttributedString.Key, _ part: String) -> T? {
+            rest.text.attribute(key, at: text.range(of: part).location, effectiveRange: nil) as? T
+        }
+        // A formula without a picture looks like code, without its signs.
+        let formula: UIFont? = look(.font, "x^2"), sign: UIFont? = look(.font, "$x")
+        XCTAssertEqual(formula, typography.codeFont)
+        XCTAssertLessThan(try XCTUnwrap(sign).pointSize, 1)
+        // The ground of the code can be told from that of the note.
+        let code: UIColor? = look(.backgroundColor, "船"), ground: UIColor? = look(.backgroundColor, "後")
+        XCTAssertEqual(code?.cgColor.alpha ?? 0, ReadingLayout.deepGround, accuracy: 0.01)
+        XCTAssertEqual(ground?.cgColor.alpha ?? 0, ReadingLayout.ground, accuracy: 0.01)
+        // The cells of a column end one below the other.
+        func right(_ part: String) -> CGFloat {
+            let place = text.range(of: part), line = text.paragraphRange(for: place).location
+            return rest.text.attributedSubstring(from: NSRange(location: line, length: NSMaxRange(place) - line)).size().width
+        }
+        XCTAssertEqual(right("数"), right("1"), accuracy: 1.5)
+
+        // In the reading view it is the same.
+        let whole = source as NSString
+        let page = try XCTUnwrap(EmbeddedReading(source: whole, parsed: markdown, links: markdown.embedLinks(in: whole), previews: [note]))
+        let shown = NSTextStorage(string: page.text), words = page.text as NSString
+        _ = typography.apply(to: shown, in: NSRange(location: 0, length: shown.length), markdown: page.markdown, reading: true,
+                             embeds: page.blocks, width: 600)
+        XCTAssertEqual(shown.attribute(.font, at: words.range(of: "x^2").location, effectiveRange: nil) as? UIFont, typography.codeFont)
+        let deep = shown.attribute(.backgroundColor, at: words.range(of: "船").location, effectiveRange: nil) as? UIColor
+        XCTAssertEqual(deep?.cgColor.alpha ?? 0, ReadingLayout.deepGround, accuracy: 0.01)
+    }
+
     func testAnEditPaintsOnlyWhatLooksDifferent() async throws {
         func change(_ before: String, _ after: String) async throws -> LookChange? {
             let old = try await parsed(before), new = try await parsed(after)

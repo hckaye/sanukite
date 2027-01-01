@@ -495,14 +495,15 @@ fn property_links(raw: &str, start: usize, doc: &mut Document) {
     }
 }
 
+fn picture_size(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.bytes().all(|b| b.is_ascii_digit() || b == b'x')
+}
+
 /// What stands for a picture, a file or a note that cannot be shown.
 fn embed_name(raw: &str) -> Range<usize> {
     // The size of a picture is no name of it.
-    let size = |text: &str| {
-        !text.is_empty()
-            && text.bytes().all(|b| b.is_ascii_digit() || b == b'x')
-            && text.as_bytes()[0] != b'x'
-    };
+    let size = picture_size;
     let file = |from: usize, to: usize| {
         let path = &raw[from..to];
         let path = path[..path

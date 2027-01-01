@@ -42,6 +42,8 @@ pub(super) struct Layout<'a> {
     // What the text of a cell is inside of now.
     look: Vec<&'static str>,
     link: Option<usize>,
+    // The file of a picture that had no words yet.
+    picture: Option<String>,
     // Where the words between two pairs of equals signs begin.
     mark: Option<usize>,
     properties: bool,
@@ -70,6 +72,7 @@ impl<'a> Layout<'a> {
             coloured: 0,
             look: vec![],
             link: None,
+            picture: None,
             mark: None,
             properties: false,
             prose: 0,
@@ -414,6 +417,7 @@ impl<'a> Layout<'a> {
         if value.is_empty() {
             return;
         }
+        self.picture = None;
         if let Some(cell) = self
             .tables
             .last_mut()
@@ -553,13 +557,27 @@ impl<'a> Layout<'a> {
             Event::Start(Tag::Strong) => self.look.push("strong"),
             Event::Start(Tag::Emphasis) => self.look.push("italic"),
             Event::Start(Tag::Strikethrough) => self.look.push("strike"),
-            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+            Event::Start(tag @ (Tag::Link { .. } | Tag::Image { .. })) => {
                 self.link = self.link.or(Some(range.start));
+                if let Tag::Image { dest_url, .. } = tag {
+                    let name = dest_url.trim_end_matches('\\').rsplit('/').next();
+                    let name = name.unwrap_or_default();
+                    self.picture = Some(name.to_owned());
+                }
             }
             Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => {
                 self.look.pop();
             }
-            Event::End(TagEnd::Link | TagEnd::Image) => self.link = None,
+            Event::End(end @ (TagEnd::Link | TagEnd::Image)) => {
+                // A picture in a cell without words of its own goes by the name of its file.
+                if *end == TagEnd::Image
+                    && let Some(name) = self.picture.take()
+                    && self.inside_table(range)
+                {
+                    self.write(&name);
+                }
+                self.link = None;
+            }
             Event::End(
                 TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell,
             ) => {
@@ -630,7 +648,7 @@ impl<'a> Layout<'a> {
                 }
                 if prose && matches!(event, Event::Text(_)) && value.contains("==") {
                     self.marks(range, value, table);
-                } else if table {
+                } else if table && (self.picture.is_none() || !super::picture_size(value)) {
                     self.write(value);
                 }
             }

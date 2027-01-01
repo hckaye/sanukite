@@ -53,8 +53,10 @@ internal record Formula(int Start, int End, bool Display, bool Alone, int Headin
 internal record Fold(int Start, int End, bool Closed);
 // A picture, a file or a note that stands in the text, and the part of the source that names it.
 internal record Embed(int Start, int End, Part Name);
+// The name of a character, such as "&amp;", and the character that it stands for.
+internal record Entity(int Start, int End, string Text);
 internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math, WebLink[] Web,
-    Part[] Comments, Fold[] Folds, Embed[] Embeds)
+    Part[] Comments, Fold[] Folds, Embed[] Embeds, Entity[] Entities)
 {
 
     // Everything the reading view draws. Spans keeps only the styles inside a line, for live preview.
@@ -68,7 +70,7 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
     // A heading, its emphasis and its links can overlap and share byte boundaries.
     internal Parsed ForEditor(string text)
     {
-        if (Spans.Length + Headings.Length + Links.Length + Hidden.Length + Tables.Length + Math.Length == 0) return this;
+        if (Spans.Length + Headings.Length + Links.Length + Hidden.Length + Tables.Length + Math.Length + Entities.Length == 0) return this;
         var map = new TextMap(text);
         var ordered = Spans.OrderBy(s => s.Start).ToArray();
         for (int i = 0; i < ordered.Length; ++i)
@@ -105,6 +107,8 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
             var (start, end, name) = Embeds[i];
             Embeds[i] = new(map.CharAt(start), map.CharAt(end), new(map.CharAt(name.Start), map.CharAt(name.End)));
         }
+        for (int i = 0; i < Entities.Length; ++i)
+            Entities[i] = Entities[i] with { Start = map.CharAt(Entities[i].Start), End = map.CharAt(Entities[i].End) };
         // The properties at the top of a note are no code.
         if (ordered.FirstOrDefault(s => s.Kind == "properties") is { } top)
             ordered = [.. ordered.Where(s => s.Kind is not ("block" or "code") || s.Start != top.Start)];

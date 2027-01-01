@@ -949,7 +949,7 @@ public sealed partial class Workspace
         bool Stands(string marked) => Source() == marked.Replace("^", "") && doc.Selection.StartPosition == marked.IndexOf('^') && doc.Selection.EndPosition == marked.IndexOf('^');
         foreach (var (before, after) in new[]
         {
-            (grid.Replace("甲", "甲^") + "\n", grid.Replace("甲", $"甲{one} {two}^") + "\n"),
+            (grid.Replace("甲", "甲^") + "\n", grid.Replace("甲", $"甲 {one} {two}^") + "\n"),
             (grid + "^", $"{grid}\n\n{one}\n{two}^"),
             (grid + "\n^", $"{grid}\n\n{one}\n{two}^"),
             ("```\nx\n```^\n続き", $"```\nx\n```\n{one}\n{two}^\n続き")

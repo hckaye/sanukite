@@ -4808,7 +4808,7 @@ final class BridgeTests: XCTestCase {
         }
         let table = "🌊\n\n| 名 | 図 |\n|---|---|\n", two = "![[海.png|60]]\n![[山.png]]"
         XCTAssertEqual(try put(two, into: "海¦と山"), "海![[海.png|60]]\n![[山.png]]¦と山")
-        XCTAssertEqual(try put(two, into: table + "| 海¦ | |\n\n終"), table + "| 海![[海.png\\|60]] ![[山.png]]¦ | |\n\n終")
+        XCTAssertEqual(try put(two, into: table + "| 海¦ | |\n\n終"), table + "| 海 ![[海.png\\|60]] ![[山.png]]¦ | |\n\n終")
         XCTAssertEqual(try put(two, into: table + "| 海 | |\n¦"), table + "| 海 | |\n\n![[海.png|60]]\n![[山.png]]¦")
         XCTAssertEqual(try put(two, into: "```\nx\n```¦\n終"), "```\nx\n```\n![[海.png|60]]\n![[山.png]]¦\n終")
         // Something that is let go over the properties goes below them.

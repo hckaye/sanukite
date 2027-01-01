@@ -1890,8 +1890,11 @@ class DeskTest {
         started { desk ->
             val vault = File(context.filesDir, "vaults/" + onMain { desk.vaultName })
             val photo = File(context.cacheDir, "shared/${UUID.randomUUID()}/$name.jpg").apply { parentFile!!.mkdirs(); writeText(name) }
-            onMain { desk.receive(Inbox.Shared(listOf("# $name 朝\n\n本文", "# $name 昼"), listOf(photo))) }
+            // One that cannot be stored does not hold back the others.
+            val gone = File(context.cacheDir, "shared/${UUID.randomUUID()}/$name 欠.jpg")
+            onMain { desk.receive(Inbox.Shared(listOf("# $name 朝\n\n本文", "# $name 昼"), listOf(gone, photo))) }
             until("the last note") { onMain { !desk.busy && desk.note.path == "$name 昼.md" } }
+            assertEquals(tr("{0}: {1}", "$name 欠.jpg", tr("Couldn’t read the file.")), onMain { desk.news?.text })
             val link = onMain { desk.attachmentFolder }.let { if (it.isEmpty()) "$name.jpg" else "$it/$name.jpg" }
             assertEquals("# $name 朝\n\n本文\n\n![[$link]]\n", File(vault, "$name 朝.md").readText())
             assertEquals("# $name 昼\n", File(vault, "$name 昼.md").readText())

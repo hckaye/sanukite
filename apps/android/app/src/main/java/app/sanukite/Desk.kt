@@ -2006,21 +2006,28 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         is Inbox.Shared -> transition(leaving = true) {
             val attached = mutableListOf<String>()
             val saved = mutableListOf<Note>()
+            val failed = request.failed.toMutableList()
             val folder = attachmentFolder
             try {
                 io { db ->
                     for (file in request.files) {
                         val path = childPath(folder, file.name)
-                        file.inputStream().use {
-                            db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
+                        try {
+                            file.inputStream().use {
+                                db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
+                            }
+                            attached += path
+                        } catch (e: Exception) {
+                            failed += tr("{0}: {1}", file.name, e.forDisplay("Couldn’t read the file."))
                         }
-                        attached += path
                     }
+                    check(request.texts.isNotEmpty() || attached.isNotEmpty()) { failed.distinct().joinToString("\n") }
                     val first = (request.texts.take(1) + attached.map { "![[$it]]" }).joinToString("\n\n")
                     for (text in listOf(first) + request.texts.drop(1)) saved += db.saveNew(untitled().path, text + "\n")
                 }
                 withContext(Dispatchers.IO) { request.files.forEach { it.parentFile?.deleteRecursively() } }
                 openCreated(saved.last(), editBlank = true)
+                if (failed.isNotEmpty()) inform(failed.distinct().joinToString("\n"))
             } finally {
                 // One that cannot be kept does not hold back those before it.
                 if (external) (attached + saved.map { it.path }).forEach(::reconcile)

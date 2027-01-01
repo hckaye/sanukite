@@ -57,10 +57,10 @@ struct CommandFilter {
         return ranked.sorted { ($0.score, $0.index) < ($1.score, $1.index) }.map(\.item)
     }
     /// The commands that fit, by their names first and then by other words for them. Those of a table come last, so that
-    /// "delete" finds the note first.
+    /// "delete" finds the note first. "move" finds it before its lines.
     func commands(_ items: [CommandItem]) -> [CommandItem] {
         guard !isEmpty else { return [] }
-        let found = sorted(items) { item in
+        let found = sorted(items.filter { !$0.ofLine } + items.filter(\.ofLine)) { item in
             let names = [item.title, item.id]
             return rank(names) ?? (item.words.isEmpty ? nil : rank(names + item.words).map { $0 + 4 })
         }

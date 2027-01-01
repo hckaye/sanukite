@@ -26,6 +26,8 @@ struct CommandItem: Identifiable {
     /// It is about the table with the caret. Such commands come behind the others, and elsewhere only when somebody
     /// looks for them.
     var ofTable = false
+    /// It is about the line with the caret. Among commands that fit a search equally well it comes last.
+    var ofLine = false
     let perform: () -> Void
 }
 
@@ -52,9 +54,10 @@ struct CommandItem: Identifiable {
         addApp(openSettings)
     }
     private mutating func add(_ part: CommandItem.Part, _ key: String, title: String? = nil, words: [String] = [],
-                              enabled: Bool = true, ofTable: Bool = false, _ action: @escaping () -> Void) {
+                              enabled: Bool = true, ofTable: Bool = false, ofLine: Bool = false,
+                              _ action: @escaping () -> Void) {
         items.append(CommandItem(id: key, title: title ?? tr(key), words: words, part: part, enabled: enabled,
-                                 ofTable: ofTable, perform: action))
+                                 ofTable: ofTable, ofLine: ofLine, perform: action))
     }
 
     private mutating func addNotes() {
@@ -110,7 +113,7 @@ struct CommandItem: Identifiable {
             desk.toggleOrFollow()
         }
         for (name, action) in [("Move Line Up", "lineUp"), ("Move Line Down", "lineDown")] {
-            add(.writing, name, enabled: editable) {
+            add(.writing, name, enabled: editable, ofLine: true) {
                 desk.closePanel()
                 desk.format(action)
                 desk.editor?.focus()

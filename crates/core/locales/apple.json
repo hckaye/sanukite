@@ -180,6 +180,7 @@
   "Editing": "編集中",
   "Editor": "エディター",
   "Effort (Default)": "推論量（既定）",
+  "Enter a model ID.": "モデル ID を入力してください。",
   "Enter an HTTP or HTTPS URL without credentials, query parameters or a fragment.": "認証情報、クエリ、フラグメントを含まない HTTP または HTTPS の URL を入力してください。",
   "Erase": "消去",
   "Erase for Good…": "完全に消去…",

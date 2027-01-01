@@ -2116,20 +2116,22 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 }
                 // Leaving the note saves it first. A link that arrives in between would be lost.
                 snapshotFlow { busy }.first { !it }
+                val told = mutableListOf<String>()
                 if (kept.isNotEmpty()) {
                     if (vault === target && display == generation && mode != Mode.READ)
                         insert(kept.joinToString("\n") { "![[$it]]" })
-                    else inform(tr("Kept in the vault: {0}", kept.joinToString()))
+                    else told += tr("Kept in the vault: {0}", kept.joinToString())
                     if (vault === target && external) kept.forEach(::reconcile)
                     if (vault === target) refreshLibrary(index = false)
                 }
-                val reasons = failed.distinct().joinToString("\n")
                 // A photo that was just taken exists nowhere else.
-                if (failed.isNotEmpty() && next.photo != null) failure = Notice(reasons, tr("Retry")) { pick(next) }
+                if (failed.isNotEmpty() && next.photo != null)
+                    failure = Notice(failed.joinToString("\n"), tr("Retry")) { pick(next) }
                 else {
-                    if (failed.isNotEmpty()) problem = reasons
+                    told += failed.distinct()
                     next.release()
                 }
+                if (told.isNotEmpty()) inform(told.joinToString("\n"))
             } finally { attaching = false }
         }
     }

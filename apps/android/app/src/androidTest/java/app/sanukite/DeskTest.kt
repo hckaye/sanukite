@@ -1696,9 +1696,10 @@ class DeskTest {
             val own = Uri.parse("content://${context.packageName}.attachments/vaults/x.png")
             val clip = ClipData.newRawUri("", own)
             onMain { ViewCompat.performReceiveContent(editor, ContentInfoCompat.Builder(clip, ContentInfoCompat.SOURCE_CLIPBOARD).build()) }
-            until("the refusal") { onMain { desk.problem.isNotEmpty() } }
+            until("the refusal") { onMain { desk.news?.text == tr("Couldn’t read the shared content.") } }
+            assertEquals("A refused file is news that leaves", "", onMain { desk.problem })
             assertFalse("content:" in onMain { editor.text.toString() })
-            onMain { desk.problem = ""; editor.snapshot(); desk.trash(path) }
+            onMain { editor.snapshot(); desk.trash(path) }
             until("the deletion") { onMain { !desk.busy } && !File(vault, path).exists() }
             File(vault, link).delete()
         }

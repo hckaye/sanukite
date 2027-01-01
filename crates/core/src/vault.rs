@@ -593,20 +593,13 @@ impl Vault {
         // The file can have a mark at its start and two characters at each end of a line.
         let least = text.len() as u64;
         let most = least + text.matches('\n').count() as u64 + 3;
-        let mut found = None;
+        let (mut found, index) = (None, self.index_db()?);
         for file in self.listing(true)?.files {
             if least == 0 || file.bytes < least || file.bytes > most {
                 continue;
             }
-            // A note that was known under its path before is a copy.
-            let known: bool = self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM history WHERE path=?1)
-                 OR EXISTS(SELECT 1 FROM outbox WHERE path=?1)
-                 OR EXISTS(SELECT 1 FROM shadow WHERE path=?1)",
-                [&file.path],
-                |row| row.get(0),
-            )?;
-            let same = !known && self.bytes(&file.path)?.is_some_and(|b| hash(&b) == version);
+            let same = self.bytes(&file.path)?.is_some_and(|b| hash(&b) == version)
+                && self.may_be_moved(&index, path, &file.path)?;
             if same && found.replace(file.path).is_some() {
                 return Ok(Value::Null);
             }

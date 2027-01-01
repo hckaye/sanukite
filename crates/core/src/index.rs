@@ -62,9 +62,15 @@ CREATE INDEX IF NOT EXISTS targets ON links(target);
 ";
 impl Vault {
     pub(crate) fn index_db(&self) -> Result<Connection> {
-        let index = db(&self.state.join("search.sqlite"), 4, |db, found| {
+        let index = db(&self.state.join("search.sqlite"), 5, |db, found| {
             if found < 1 {
                 db.execute_batch(SCHEMA)?;
+            }
+            // When each path came and went, to tell a note that was moved from its copies.
+            db.execute_batch("CREATE TABLE IF NOT EXISTS known(path TEXT PRIMARY KEY, came INTEGER, gone INTEGER);
+                INSERT OR IGNORE INTO known SELECT path,0,NULL FROM files;")?;
+            if found >= 4 {
+                return Ok(());
             }
             // Re-index the old link keys without touching drafts, pending edits or Markdown.
             db.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
@@ -96,8 +102,19 @@ impl Vault {
             db.execute("DELETE FROM tags WHERE path=?", [path])?;
             db.execute("DELETE FROM files WHERE path=?", [path])?;
         }
+        if data.is_none() {
+            db.execute(
+                "UPDATE known SET gone=unixepoch() WHERE path=? AND gone IS NULL",
+                [path],
+            )?;
+        }
         if let Some(data) = data {
             let text = text_of(data)?;
+            db.execute(
+                "INSERT INTO known VALUES(?,unixepoch(),NULL)
+                 ON CONFLICT(path) DO UPDATE SET came=unixepoch(),gone=NULL WHERE gone IS NOT NULL",
+                [path],
+            )?;
             let stem = key(&path[..path.len() - 3]);
             let title = stem.rsplit('/').next().unwrap_or("");
             db.execute(
@@ -124,6 +141,22 @@ impl Vault {
         }
         Ok(())
     }
+    /// Whether a note that is at `to` can be the one that went from `path`. It is a copy when it
+    /// was there before the other went.
+    pub(crate) fn may_be_moved(&self, db: &Connection, path: &str, to: &str) -> Result<bool> {
+        let times = |path: &str| {
+            db.query_row("SELECT came,gone FROM known WHERE path=?", [path], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+            })
+            .optional()
+        };
+        Ok(match (times(path)?, times(to)?) {
+            (_, None | Some((_, Some(_)))) => true,
+            // A new name can be seen a little before the old one is missed.
+            (Some((_, Some(gone))), Some((came, None))) => came + 10 >= gone,
+            (_, Some((_, None))) => false,
+        })
+    }
     pub fn update_index(&self, path: &str, data: Option<&[u8]>) -> Result<()> {
         if !note_path(path) {
             return Ok(());
@@ -138,6 +171,7 @@ impl Vault {
     pub(crate) fn scrub_index(&self, path: &str) -> Result<()> {
         self.update_index(path, None)?;
         let db = self.index_db()?;
+        db.execute("DELETE FROM known WHERE path=?", [path])?;
         db.execute("INSERT INTO docs(docs) VALUES('optimize')", [])?;
         vault::erase::scrub(&db)
     }

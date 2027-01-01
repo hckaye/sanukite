@@ -25,18 +25,24 @@ impl Device {
         r["stateDir"] = json!(self.state);
         execute(&r).unwrap()
     }
-    fn db(&self) -> rusqlite::Connection {
-        fn find(folder: &Path) -> Option<PathBuf> {
+    fn file(&self, name: &str) -> PathBuf {
+        fn find(folder: &Path, name: &str) -> Option<PathBuf> {
             fs::read_dir(folder).unwrap().find_map(|entry| {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    find(&path)
+                    find(&path, name)
                 } else {
-                    (path.file_name().unwrap() == "state.sqlite").then_some(path)
+                    (path.file_name().unwrap() == name).then_some(path)
                 }
             })
         }
-        rusqlite::Connection::open(find(&self.state).unwrap()).unwrap()
+        find(&self.state, name).unwrap()
+    }
+    fn index(&self) -> PathBuf {
+        self.file("search.sqlite")
+    }
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.file("state.sqlite")).unwrap()
     }
     fn size(&self) -> u64 {
         fn sum(folder: &Path) -> u64 {
@@ -158,8 +164,27 @@ fn a_note_that_another_program_moved_is_found() {
     fs::rename(d.root.join("波.md"), d.root.join("浜/潮.md")).unwrap();
     fs::write(d.root.join("他.md"), "海\n崖\n").unwrap();
     assert_eq!(d.call(ask.clone()), "浜/潮.md");
-    d.call(json!({"op":"save","path":"控え.md","version":"","text":"海\n岸\n"}));
+    // The same after the index saw it, and back again.
+    d.call(json!({"op":"index"}));
     assert_eq!(d.call(ask.clone()), "浜/潮.md");
-    fs::copy(d.root.join("浜/潮.md"), d.root.join("写し.md")).unwrap();
+    fs::rename(d.root.join("浜/潮.md"), d.root.join("波.md")).unwrap();
+    let back =
+        json!({"op":"moved","path":"浜/潮.md","version":note["version"],"text":note["text"]});
+    assert_eq!(d.call(back.clone()), "波.md");
+    d.call(json!({"op":"index"}));
+    assert_eq!(d.call(back), "波.md");
+    // What was there before is a copy, and two new ones are no answer.
+    fs::copy(d.root.join("波.md"), d.root.join("控え.md")).unwrap();
+    d.call(json!({"op":"index"}));
+    rusqlite::Connection::open(d.index())
+        .unwrap()
+        .execute("UPDATE known SET came=came-60 WHERE path='控え.md'", [])
+        .unwrap();
+    fs::remove_file(d.root.join("波.md")).unwrap();
+    assert_eq!(d.call(ask.clone()), Value::Null);
+    d.call(json!({"op":"index"}));
+    assert_eq!(d.call(ask.clone()), Value::Null);
+    fs::rename(d.root.join("控え.md"), d.root.join("一.md")).unwrap();
+    fs::copy(d.root.join("一.md"), d.root.join("二.md")).unwrap();
     assert_eq!(d.call(ask), Value::Null);
 }

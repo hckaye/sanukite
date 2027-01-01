@@ -3191,7 +3191,7 @@ final class BridgeTests: XCTestCase {
         XCTAssertFalse(desk.core.lacks("香川.md"))
         let paths = try await desk.core.get([String].self, "missingNotes")
         XCTAssertEqual(paths, ["旅.md"])
-        let archived = try await desk.core.get(Note.self, "missingNote", ["path": "旅.md"])
+        let archived = try await desk.core.get(MissingFile.self, "missingNote", ["path": "旅.md"])
         desk.restoreMissing(archived)
         try await waitForDesk(desk)
         XCTAssertEqual(desk.note.path, "旅.md")

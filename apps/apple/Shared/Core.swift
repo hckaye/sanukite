@@ -469,6 +469,12 @@ struct Markdown: Decodable {
         guard !paintIndex.isEmpty else { return spans }
         return (max(0, place - 3) / Self.block...max(0, place) / Self.block).flatMap { paintIndex[$0] ?? [] }
     }
+    /// Whether brackets at a place are code and begin no link. The properties look like code, and have links.
+    func isCode(_ place: Int) -> Bool {
+        spans(around: place).contains { span in
+            span.kind == "code" && span.start <= place && place < span.end && span.start != properties?.location
+        }
+    }
     func styles(in window: NSRange, reading: Bool, apply: (String, NSRange) -> Void) {
         guard window.length > 0 else { return }
         func draw(_ span: Span) {

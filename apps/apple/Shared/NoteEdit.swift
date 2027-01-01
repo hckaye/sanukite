@@ -34,6 +34,20 @@ struct NoteEdit {
 }
 
 extension Desk {
+    /// Puts links to files or notes, one to a line, at a place, or over what is selected. The core keeps a table, a
+    /// fence, the properties and an embedded note whole, so they can land a little beside it.
+    @discardableResult
+    func insertLinks(_ links: String, at place: NSRange? = nil) -> Bool {
+        takeWord()
+        let place = place ?? selection, text = source as NSString
+        guard editable, !composing, let editor, place.location != NSNotFound, NSMaxRange(place) <= text.length else { return false }
+        let lines = NoteLines(before: text.substring(to: place.location), selected: text.substring(with: place),
+                              after: text.substring(from: NSMaxRange(place)))
+        let request: [String: Any] = ["action": "insert", "text": links, "lines": lines.fields]
+        guard let answer = try? core.decoded(NoteLines.self, "edit", request),
+              let edit = NoteEdit.change(lines, to: answer, at: 0) else { return false }
+        return editor.replace(edit)
+    }
     func insertLink() {
         takeWord()
         guard editable, !composing, panel == nil, let editor, let range = Range(selection, in: source) else { return }

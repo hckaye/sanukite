@@ -32,11 +32,9 @@ struct VaultDrag: Codable, Transferable {
 
 extension Markdown {
     /// Where something goes that was let go at a place of live preview: not between signs that the page hides, nor
-    /// before those that begin a line, and not into a link or the properties.
+    /// before those that begin a line, and not into a link or the properties. The core gives it a line of its own there.
     func opening(at place: Int, in text: NSString) -> Int {
-        if let properties, NSMaxRange(properties) < text.length, NSLocationInRange(place, properties) || place == NSMaxRange(properties) {
-            return NSMaxRange(properties) + 1
-        }
+        if let properties, NSLocationInRange(place, properties) { return NSMaxRange(properties) }
         let line = text.lineRange(for: NSRange(location: place, length: 0)), near = spans(around: place), edge = besideLink(place)
         // A link can begin or end on another line.
         guard edge >= line.location, edge <= NSMaxRange(line) else { return edge }
@@ -104,10 +102,8 @@ struct LinkDrop: ViewModifier {
                     let location = CGPoint(x: point.x + view.bounds.minX, y: point.y + view.bounds.minY)
                     #endif
                     guard let offset = editor.opening(at: location), offset >= 0, offset <= desk.source.utf16.count else { return false }
-                    let edit = NoteEdit(range: NSRange(location: offset, length: 0), replacement: link,
-                                        selection: NSRange(location: offset + link.utf16.count, length: 0))
                     editor.focus()
-                    return editor.replace(edit)
+                    return desk.insertLinks(link, at: NSRange(location: offset, length: 0))
                 } isTargeted: { targeted = $0 }
         } else {
             content

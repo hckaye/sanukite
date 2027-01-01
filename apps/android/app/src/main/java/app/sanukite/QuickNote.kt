@@ -30,8 +30,8 @@ internal object Inbox {
     sealed interface Request
     data object Blank : Request
     data object Daily : Request
-    /** Every one of the [texts] becomes a note. The [files] go into the first one. */
-    class Shared(val texts: List<String>, val files: List<File>) : Request
+    /** Every one of the [texts] becomes a note. The [files] go into the first one. [failed] says what could not be read, and why. */
+    class Shared(val texts: List<String>, val files: List<File>, val failed: List<String> = emptyList()) : Request
 
     var waiting by mutableStateOf(emptyList<Request>())
         private set
@@ -89,24 +89,30 @@ class ShareActivity : ComponentActivity() {
             try {
                 val files = mutableListOf<File>()
                 val words = mutableListOf<String>()
+                // A file that cannot be taken does not hold back what came with it.
+                val failed = mutableListOf<String>()
                 // Some apps give the name of the file as the subject. That is no title beside its words.
                 var subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
                 withContext(Dispatchers.IO) {
                     for (uri in streams()) {
-                        val offer = offer(uri)
+                        var name: String? = null
                         try {
+                            val offer = offer(uri)
+                            name = offer.name
                             if (!holdsWords(offer.name, offer.type)) { files += copy(offer); continue }
                             words += sharedWords(read(offer))
                         } catch (e: Exception) {
                             val reason = e.forDisplay("Couldn’t read the file.")
-                            error(offer.name?.let { tr("{0}: {1}", it, reason) } ?: reason)
+                            failed += name?.let { tr("{0}: {1}", it, reason) } ?: reason
                         }
-                        if (subject == offer.name || subject == offer.name?.substringBeforeLast('.')) subject = null
+                        if (subject == name || subject == name?.substringBeforeLast('.')) subject = null
                     }
                 }
                 val texts = sharedTexts(sharedNote(subject, intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()), words)
-                check(texts.isNotEmpty() || files.isNotEmpty()) { tr("There is nothing to add.") }
-                Inbox.add(Inbox.Shared(texts, files))
+                check(texts.isNotEmpty() || files.isNotEmpty()) {
+                    failed.distinct().joinToString("\n").ifEmpty { tr("There is nothing to add.") }
+                }
+                Inbox.add(Inbox.Shared(texts, files, failed))
                 startActivity(Intent(this@ShareActivity, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             } catch (cancel: CancellationException) { throw cancel }

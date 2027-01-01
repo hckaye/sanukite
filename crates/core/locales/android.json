@@ -595,6 +595,7 @@
   "Text size: {0}": "文字の大きさ：{0}",
   "That name is already in use.": "その名前は使用中です。",
   "The AI panel uses an OpenAI-compatible API. Enter its address in the settings.": "AI パネルは OpenAI 互換の API を使います。設定で接続先を入力してください。",
+  "The daily notes folder “{0}” was not found.": "デイリーノートの保存先「{0}」が見つかりません。",
   "The destination changed the file name or contents.": "同期先でファイル名または内容が変更されました。",
   "The destination is still loading. Try again later.": "同期先を読み込み中です。後でもう一度お試しください。",
   "The file in the opened folder is deleted as well.": "開いたフォルダーのファイルも削除されます。",

@@ -168,7 +168,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     private val exporting get() = exported != null
     @Volatile private var stopsExport = false
-    fun stopExport() { stopsExport = true }
+    /** The export begins when a sync that runs is through. */
+    private var exportWaits: Job? = null
+    fun stopExport() {
+        stopsExport = true
+        exportWaits?.cancel()
+    }
     /** A PDF is being made. */
     var makingPdf by mutableStateOf(false)
         private set
@@ -355,6 +360,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var problem: String
         get() = failure.text
         set(value) { failure = Notice(value) }
+    /** A new try takes away what went wrong before, but not what still waits for the person, such as text that is not saved. */
+    private fun forgetProblem() { if (failure.action == null) problem = "" }
     var news by mutableStateOf<Notice?>(null)
     private fun inform(text: String, action: String? = null, run: () -> Unit = {}) { news = Notice(text, action, run = run) }
     var note by mutableStateOf(Note("", "", ""), referentialEqualityPolicy())
@@ -1944,7 +1951,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             "time" to now.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)))
     }
     fun openDailyNote() = transition(leaving = true) {
-        val daily = io { it.obj("dailyNote", *noteTime()).note() }
+        val daily = try { io { it.obj("dailyNote", *noteTime()).note() } }
+            catch (e: IllegalStateException) {
+                if (e is CancellationException) throw e
+                val folder = io { db -> db.noteOptions().dailyFolder.takeUnless { db.vault.resolve(it).isDirectory } } ?: throw e
+                failure = Notice(tr("The daily notes folder “{0}” was not found.", folder), tr("Choose a folder…")) {
+                    showSetting("Daily notes folder")
+                }
+                return@transition
+            }
         if (daily.path == note.path && daily.version == note.version) closePanel()
         else openCreated(daily, editBlank = daily.text.isEmpty())
     }
@@ -1991,21 +2006,28 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         is Inbox.Shared -> transition(leaving = true) {
             val attached = mutableListOf<String>()
             val saved = mutableListOf<Note>()
+            val failed = request.failed.toMutableList()
             val folder = attachmentFolder
             try {
                 io { db ->
                     for (file in request.files) {
                         val path = childPath(folder, file.name)
-                        file.inputStream().use {
-                            db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
+                        try {
+                            file.inputStream().use {
+                                db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
+                            }
+                            attached += path
+                        } catch (e: Exception) {
+                            failed += tr("{0}: {1}", file.name, e.forDisplay("Couldn’t read the file."))
                         }
-                        attached += path
                     }
+                    check(request.texts.isNotEmpty() || attached.isNotEmpty()) { failed.distinct().joinToString("\n") }
                     val first = (request.texts.take(1) + attached.map { "![[$it]]" }).joinToString("\n\n")
                     for (text in listOf(first) + request.texts.drop(1)) saved += db.saveNew(untitled().path, text + "\n")
                 }
                 withContext(Dispatchers.IO) { request.files.forEach { it.parentFile?.deleteRecursively() } }
                 openCreated(saved.last(), editBlank = true)
+                if (failed.isNotEmpty()) inform(failed.distinct().joinToString("\n"))
             } finally {
                 // One that cannot be kept does not hold back those before it.
                 if (external) (attached + saved.map { it.path }).forEach(::reconcile)
@@ -2916,13 +2938,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         makingPdf = true
         task {
             try {
-                problem = ""
+                forgetProblem()
                 val path = settled(target)
                 val text = source.takeIf { path == note.path }
                 val font = preferences.font
                 val code = preferences.codeFont
                 pdf = io { db -> db.exportPdf(path, text, font, code, app.cacheDir) { preview(db.attachment(it), 2400) } }
-            } finally { makingPdf = false }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (e: Exception) { if (failure.action == null) throw e else inform(e.forDisplay()) }
+            finally { makingPdf = false }
         }
     }
     fun savePdf(made: PdfFile, uri: Uri) = task {
@@ -2936,13 +2960,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** The note is saved first. Then the files are copied beside the page, and people write and look around as before. */
     fun export(uri: Uri) = transition {
         if (exporting) return@transition
-        problem = ""
+        forgetProblem()
         stopsExport = false
         exported = 0 to 0
         val from = vault
         task {
             try {
-                syncing?.join()
+                coroutineScope { exportWaits = launch { syncing?.join() } }
+                if (stopsExport) throw CancellationException()
                 val name = withContext(Dispatchers.IO) {
                     folders.export(uri, from) { done, all ->
                         if (stopsExport) throw CancellationException()

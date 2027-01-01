@@ -46,19 +46,21 @@ final class ShareViewController: UIViewController {
         for case let item as NSExtensionItem in extensionContext?.inputItems ?? [] {
             title = title ?? item.attributedTitle?.string
             for provider in item.attachments ?? [] {
-                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    // One picture does not keep the words and the others back. The app names it.
-                    do {
+                // What cannot be read does not keep the rest back. The app names it.
+                var name = NSLocalizedString("a picture", comment: "")
+                do {
+                    if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                         try await copy(provider, into: folder, number: files)
                         files += 1
-                    } catch {
-                        refused.append(SharedInbox.Refused(name: provider.suggestedName ?? NSLocalizedString("a picture", comment: ""),
-                                                           reason: error.localizedDescription))
+                    } else if provider.canLoadObject(ofClass: URL.self) {
+                        name = NSLocalizedString("a link", comment: "")
+                        address = try await load(URL.self, from: provider)
+                    } else if provider.canLoadObject(ofClass: String.self) {
+                        name = NSLocalizedString("a text", comment: "")
+                        texts.append(try await load(String.self, from: provider))
                     }
-                } else if provider.canLoadObject(ofClass: URL.self) {
-                    address = try await load(URL.self, from: provider)
-                } else if provider.canLoadObject(ofClass: String.self) {
-                    texts.append(try await load(String.self, from: provider))
+                } catch {
+                    refused.append(SharedInbox.Refused(name: provider.suggestedName ?? name, reason: error.localizedDescription))
                 }
             }
             if texts.isEmpty, let words = item.attributedContentText?.string { texts.append(words) }

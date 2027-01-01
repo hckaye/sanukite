@@ -13,7 +13,7 @@ enum SharedInbox {
         let files: [URL]
         var refused: [Refused] = []
     }
-    /// A picture that the other app did not hand over, or that is too large.
+    /// A picture, a link or a text that the other app did not hand over, or that is too large.
     struct Refused: Codable { let name, reason: String }
 
     /// Nil in a build that was signed without the app group.

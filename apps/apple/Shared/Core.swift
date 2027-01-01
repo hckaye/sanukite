@@ -511,9 +511,24 @@ struct Markdown: Decodable {
         var target = String(link.dropFirst(2).dropLast(2))
         // The name of a heading stays only where nothing of the link before it is left.
         if let from = rest.hasPrefix("#") && !target.contains("#") ? rest.startIndex : rest.firstIndex(of: "|") {
-            target = String(target.prefix { $0 != "|" }) + String(rest[from...])
+            target = String(target.prefix { $0 != "|" })
+            if target.hasSuffix("\\") { target.removeLast() }
+            let words = String(rest[from...])
+            target += isRow(caret, in: text) ? rowSafe(words) : words
         }
         return (NSRange(location: typed.location, length: end + 2 - typed.location), "[[" + target + "]]")
+    }
+    /// Whether the line of a place is a row of a table.
+    static func isRow(_ place: Int, in text: NSString) -> Bool {
+        guard place <= text.length else { return false }
+        var at = 0, end = 0
+        text.getLineStart(&at, end: nil, contentsEnd: &end, for: NSRange(location: place, length: 0))
+        while at < end, [9, 32].contains(text.character(at: at)) { at += 1 }
+        return at < end && text.character(at: at) == 124
+    }
+    /// In a row, a bar without a backslash is the edge of a cell.
+    static func rowSafe(_ words: String) -> String {
+        words.replacingOccurrences(of: "(?<!\\\\)\\|", with: "\\\\|", options: .regularExpression)
     }
     // The text typed after "[[", or nil when the core would refuse it as a query.
     static func completionQuery(in text: NSString, caret: Int) -> String? {

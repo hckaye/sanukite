@@ -40,7 +40,9 @@ extension Desk {
         guard !range.isEmpty else { editor.insert("[[", completion: false); return }
         let title = String(source[range])
         guard !title.contains("\n"), !title.contains("\r") else { return }
-        editor.replace(NoteEdit(range: selection, replacement: "[[" + title + "]]",
-                                selection: NSRange(location: NSMaxRange(selection) + 4, length: 0)))
+        let name = Markdown.isRow(selection.location, in: source as NSString) ? Markdown.rowSafe(title) : title
+        let link = "[[" + name + "]]"
+        editor.replace(NoteEdit(range: selection, replacement: link,
+                                selection: NSRange(location: selection.location + link.utf16.count, length: 0)))
     }
 }

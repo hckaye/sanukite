@@ -517,9 +517,12 @@ struct Editor: UIViewRepresentable {
         /// The rows and columns of the table with the caret, in the menu of the text.
         func textView(_ editor: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard reading == nil, !preview, desk.editor === self, editor.markedTextRange == nil, desk.inTable else { return nil }
+            let free = TableStep.allCases.filter { desk.offers($0) }
             let groups = TableStep.groups.map { group in
                 UIMenu(options: .displayInline, children: group.map { step in
-                    UIAction(title: tr(step.name)) { [weak self] _ in self?.desk.format(step.rawValue) }
+                    UIAction(title: tr(step.name), attributes: free.contains(step) ? [] : .disabled) { [weak self] _ in
+                        self?.desk.format(step.rawValue)
+                    }
                 })
             }
             var items = suggestedActions

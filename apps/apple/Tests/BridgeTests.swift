@@ -218,6 +218,13 @@ final class BridgeTests: XCTestCase {
             "AI Panel", "AI Settings", "Settings", "Keyboard Shortcuts", "Manual", "About Sanukite",
         ])
         for command in commands { XCTAssertNotNil(AppLanguage.japanese[command.id], command.id) }
+        // Commands of a table stand behind the others, also where more of their name was typed.
+        XCTAssertEqual(commands.filter(\.ofTable).map(\.id), TableStep.allCases.map(\.name))
+        let found = CommandFilter("delete").commands(commands).map(\.id)
+        XCTAssertEqual(found, ["Delete…", "Restore Deleted Notes", "Delete Row", "Delete Column"])
+        XCTAssertEqual(CommandFilter("insert").commands(commands).map(\.id),
+                       ["Insert Template…", "Insert Task", "Insert Link", "Insert Row Above", "Insert Row Below",
+                        "Insert Column Before", "Insert Column After"])
         func run(_ name: String) throws { try XCTUnwrap(list().first { $0.id == name && $0.enabled }, name).perform() }
         try run("Open Folder…")
         try run("Export Vault…")
@@ -284,6 +291,12 @@ final class BridgeTests: XCTestCase {
         XCTAssertNil(enter("本文"))
         XCTAssertNil(enter("2026年の海"))
         XCTAssertFalse(NoteLines(before: "本文 - ", selected: "", after: "").mayContinue)
+        XCTAssertFalse(NoteLines(before: "- 海\n", selected: "", after: "").mayContinue)
+        // Enter writes over what is selected, but not over a cell.
+        XCTAssertFalse(NoteLines(before: "- ", selected: "海", after: "").mayContinue)
+        XCTAssertTrue(NoteLines(before: "| a |\n  | ", selected: "海", after: " |").mayContinue)
+        XCTAssertTrue(NoteLines(before: "", selected: "| 海", after: " |").mayContinue)
+        XCTAssertFalse(NoteLines(before: "| ", selected: "海 |\n| 波", after: " |").mayContinue)
     }
 
     @MainActor
@@ -303,6 +316,11 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(next.replacement, "")
         XCTAssertEqual(next.selection, text.range(of: "1"))
         XCTAssertEqual(try tab("海", "outdent").selection, text.range(of: "数"))
+        // Tab selects a cell, and Enter goes on from there in the same way.
+        editor.edits = []
+        XCTAssertTrue(desk.format("enter", at: text.range(of: "名"), in: text))
+        XCTAssertEqual(editor.edits.first?.replacement, "")
+        XCTAssertEqual(editor.edits.first?.selection, text.range(of: "海"))
         let row = try tab("1")
         XCTAssertEqual(text.replacingCharacters(in: row.range, with: row.replacement),
                        "前🌙\n\n| 名 | 数 |\n|--|--|\n| 海 | 1 |\n|  |  |\n\n後")
@@ -363,7 +381,15 @@ final class BridgeTests: XCTestCase {
         for (word, inside) in [("前", false), ("名", true), ("海 | 1", true), ("数 |\n|--|--|\n| 海 | 1 |\n\n-", false), ("後", false)] {
             desk.selection = source.range(of: word)
             XCTAssertEqual(desk.inTable, inside, word)
+            XCTAssertEqual(desk.offers(.rowBelow), inside, word)
         }
+        // The heading and the dashes below it stay.
+        for (word, goes) in [("名", false), ("--|--|", false), ("海 | 1", true), ("後", false)] {
+            desk.selection = source.range(of: word)
+            XCTAssertEqual(desk.offers(.rowDelete), goes, word)
+        }
+        desk.selection = source.range(of: "名")
+        XCTAssertTrue(desk.offers(.columnDelete))
         // The key for a task alone leaves the link on its line where it is.
         desk.selection = NSRange(location: source.range(of: "旅").location, length: 0)
         view.selectedRange = desk.selection
@@ -3504,6 +3530,12 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(completed("[[う¦ [[山]]"), "[[旅/海]] [[山]]")
         XCTAssertEqual(completed("[[う¦\n山]]"), "[[旅/海]]\n山]]")
         XCTAssertNil(completed("本文¦"))
+        // In a row of a table, the bar of a link has a backslash.
+        XCTAssertEqual(completed("| [[う¦ | 1 |", "[[旅/海\\|別の名]]"), "| [[旅/海\\|別の名]] | 1 |")
+        XCTAssertEqual(completed("  | [[う¦み\\|あの海]] |", "[[旅/海\\|別の名]]"), "  | [[旅/海\\|あの海]] |")
+        XCTAssertEqual(completed("| [[うみ¦#朝\\|あの海]] |"), "| [[旅/海#朝\\|あの海]] |")
+        XCTAssertEqual(Markdown.rowSafe("海|波\\|岸"), "海\\|波\\|岸")
+        XCTAssertFalse(Markdown.isRow(4, in: "| 海\n本文"))
         XCTAssertEqual(Markdown.attachmentType("資料/報告.pdf#page=2"), "pdf")
         XCTAssertEqual(Markdown.attachmentType("撮影.HEIC|200"), "heic")
         XCTAssertEqual(Markdown.attachmentType("./添付/動き.gif"), "gif")
@@ -3601,6 +3633,13 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(editor.edits.count, 1)
         XCTAssertTrue(editor.edits.first?.replacement.hasPrefix("![[" + folder) == true)
         XCTAssertEqual(desk.problem, tr("Copy a note into the folder of the vault to open it here."))
+        // The core says why a file of another kind stays outside.
+        let other = outside.appendingPathComponent("海.xyz")
+        try Data("波".utf8).write(to: other)
+        desk.attach([.file(other)])
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertTrue(["This file type can’t be attached.", "この種類のファイルは添付できません。"].contains(desk.problem), desk.problem)
+        XCTAssertEqual(editor.snippets.count, 2)
     }
 
     func testWordsAndCharactersAreCountedAsPeopleSeeThem() throws {

@@ -1405,6 +1405,7 @@ extension EditorLink {
         var request: [String: Any] = ["query": query, "path": note.path, "limit": 8]
         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
         if text.utf16.count <= 200_000 { request["text"] = text }
+        if Markdown.isRow(caret, in: text as NSString) { request["table"] = true }
         guard let found = try? await core.get([LinkCandidate].self, "linkCandidates", request) else { return ([], query) }
         if found.isEmpty, let new = LinkCandidate(newNote: query) { return ([new], query) }
         return (found, query)

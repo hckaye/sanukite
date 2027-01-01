@@ -403,12 +403,14 @@ struct Editor: NSViewRepresentable {
             for item in menu.items where item.identifier == own { menu.removeItem(item) }
             guard reading == nil, !preview, desk.editor === self, !view.hasMarkedText(), desk.inTable else { return menu }
             let steps = NSMenu(title: tr("Table"))
+            steps.autoenablesItems = false
             for group in TableStep.groups {
                 if steps.numberOfItems > 0 { steps.addItem(.separator()) }
                 for step in group {
                     let item = NSMenuItem(title: tr(step.name), action: #selector(changeTable(_:)), keyEquivalent: "")
                     item.target = self
                     item.representedObject = step.rawValue
+                    item.isEnabled = desk.offers(step)
                     steps.addItem(item)
                 }
             }

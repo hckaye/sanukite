@@ -615,6 +615,10 @@ class ReadingTest {
         val outline = listOf(Heading("**一**", "一", 5), Heading("二", "二", 20))
         assertEquals(listOf(-1, 0, 0, 1, 1), listOf(4, 5, 19, 20, 99).map(outline::around))
         assertEquals(-1, emptyList<Heading>().around(3))
+        val short = listOf(4, 10, 20).map { Heading("", "", it) }
+        assertEquals("The first one on a page that cannot move", listOf(0, 0, 0), listOf(0, 7, 30).map { short.onFirstPage(30, it) })
+        assertEquals("The one that someone went to", 2, short.onFirstPage(30, 20))
+        assertEquals("What cannot be seen", listOf(0, -1, -1), listOf(short.onFirstPage(15, 20), short.onFirstPage(3, 0), emptyList<Heading>().onFirstPage(3, 0)))
     }
 
     @Test fun aLargeNoteWaitsForAPauseAndAsLongAsReadingItTakes() {

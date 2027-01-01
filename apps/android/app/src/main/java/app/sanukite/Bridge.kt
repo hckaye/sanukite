@@ -85,6 +85,10 @@ internal data class NoteEmbed(val link: NoteLink, private val note: NoteText) {
 data class Heading(val title: String, val plain: String, val start: Int)
 /** The heading of the part that a place of the text belongs to, or -1 before the first one. */
 internal fun List<Heading>.around(place: Int) = indexOfLast { it.start <= place }
+/** The same while the page is at its very top and ends at [end]: the first heading that can be seen, or the one that someone
+ *  went to in a note that needs no more room, where the [caret] is then. */
+internal fun List<Heading>.onFirstPage(end: Int, caret: Int): Int =
+    indexOfFirst { it.start == caret && caret < end }.takeIf { it >= 0 } ?: if (isNotEmpty() && first().start < end) 0 else -1
 /** The heading that was number [at] in an [earlier] outline: the same one of those with its title. */
 internal fun List<Heading>.again(earlier: List<Heading>, at: Int): Heading? {
     val title = earlier.getOrNull(at)?.title ?: return null

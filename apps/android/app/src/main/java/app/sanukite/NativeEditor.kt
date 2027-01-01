@@ -899,11 +899,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val outline = structure?.outline.orEmpty()
         var now = -1
         if (outline.isNotEmpty()) {
-            // A jump brings a heading to this height. At the end of the note the page cannot go that far, so the caret tells.
+            // A jump brings a heading to this height. At both ends of the note the page cannot go that far, so the caret tells.
             val line = lines.getLineForVertical(scrollY + (pageHeight * JUMP).toInt())
             val caret = lines.getLineForOffset(selectionEnd.coerceAtLeast(0))
             val seen = scrollY >= lines.height - pageHeight && lines.getLineTop(caret) - scrollY in 0..pageHeight
-            now = outline.around(if (seen) selectionEnd else (lines.getLineEnd(line) - 1).coerceAtLeast(lines.getLineStart(line)))
+            now = if (scrollY == 0) outline.onFirstPage(lines.getLineEnd(lines.getLineForVertical(pageHeight)), selectionEnd)
+                else outline.around(if (seen) selectionEnd else (lines.getLineEnd(line) - 1).coerceAtLeast(lines.getLineStart(line)))
         }
         if (now != section) {
             section = now

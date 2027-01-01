@@ -317,13 +317,29 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private fun openPiece(link: CellPiece) {
         if (link.target != null) desk.resolve(link.target) else link.web?.let(desk::openWeb)
     }
+    /** What [activate] was asked for before the text was read, and for which text and caret. */
+    private class Wish(val revision: Long, val caret: Int, val links: Boolean)
+    private var wish: Wish? = null
+    private fun grantWish() {
+        val asked = wish ?: return
+        if (desk.annotationsReady && structure !== desk.structure) return
+        if (!desk.annotationsReady && asked.revision == desk.revision) return
+        wish = null
+        if (asked.revision == desk.revision && asked.caret == selectionStart && shown == desk.display) activate(asked.links)
+    }
     /** Follows the link at the caret, folds the callout whose title it is in, or ticks the task in its line. Without [links],
      *  the task comes first. */
     fun activate(links: Boolean = true): Boolean {
         settle()
-        val parsed = structure ?: return false
         val caret = selectionStart
-        if (caret < 0 || !isEnabled || !desk.annotationsReady || parsed !== desk.structure) return false
+        if (caret < 0 || !isEnabled) return false
+        val parsed = structure
+        if (parsed == null || !desk.annotationsReady || parsed !== desk.structure) {
+            // The last keys were not read yet. What they made of the line is known in a moment.
+            snapshot()
+            wish = Wish(desk.revision, caret, links)
+            return true
+        }
         val (start, line) = touchedLines(text, caret, caret)
         val task = parsed.taskIn(text, start, start + line.all.length)
         if (links || task == null) {
@@ -859,6 +875,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (changed) locateSection()
         // A page or a source file over the window takes the keys.
         isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
+        if (wish != null) post(::grantWish)
     }
     /** The line to come back to: the one with the caret when it can be seen on a page of this height, or else the top one. */
     internal fun spot(page: Int = pageHeight): Spot? {
@@ -1056,11 +1073,14 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
      *  be undone, and the steps before it stay. Looks and drawings move with their words until the new text was read. */
     private fun takeOver() {
         clearMatch()
+        val composed = composing
         clearComposingText()
         embedded = null
         pictured = null
         val change = propertyEdit(text.toString(), desk.source)
         text.replace(change.start, change.end, change.value)
+        // A keyboard would go on with the word as it was.
+        if (composed) context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
     }
     /** Takes every drawing out of the text, so that its source shows. */
     private fun leaveSource() {
@@ -1582,7 +1602,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         replace(link)
     }
     /** Whether the rows and the columns around the caret can be changed. */
-    val inTable get() = showing != Mode.READ && selectionEnd >= 0 && desk.annotationsReady && structure?.inTable(selectionEnd) == true
+    val inTable get() = showing != Mode.READ && selectionEnd >= 0 &&
+        if (desk.annotationsReady) desk.structure.inTable(selectionEnd) else inTable(text, selectionEnd)
     private fun addTableCommands(menu: Menu) {
         for (edit in TableEdit.entries) menu.add(R.id.table_commands, edit.ordinal + 1, 50 + edit.ordinal, tr(edit.label))
     }

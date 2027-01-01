@@ -530,6 +530,13 @@ class DeskTest {
             onMain { repeat(2) { editor.onTextContextMenuItem(android.R.id.undo) } }
             assertEquals(before, onMain { editor.text.toString() })
             settled()
+            caret("| a")
+            onMain {
+                editor.text.insert(editor.selectionEnd, "b")
+                assertTrue("A new letter does not hide the table", editor.inTable && !desk.annotationsReady)
+                editor.onTextContextMenuItem(android.R.id.undo)
+            }
+            settled()
             caret("朝")
             assertFalse(onMain { editor.inTable })
             assertFalse("Nothing happens outside of a table", onMain { editor.format("rowBelow") })
@@ -538,6 +545,31 @@ class DeskTest {
             assertEquals("朝", onMain { editor.text.substring(editor.selectionStart - 1, editor.selectionStart) })
             onMain { editor.onTextContextMenuItem(android.R.id.undo) }
             assertEquals(before, onMain { editor.text.toString() })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun aTaskIsTickedRightAfterALetterAndNotOnceTheCaretHasLeft() {
+        withNote("- [ ] 牛乳\n- [ ] 卵\n") { desk, editor, _ ->
+            fun text() = onMain { editor.text.toString() }
+            fun settled() = until("the looks") { onMain { desk.annotationsReady && editor.isEnabled } }
+            onMain {
+                editor.setSelection(8)
+                editor.text.insert(8, "2")
+                assertFalse(desk.annotationsReady)
+                assertTrue(editor.activate(links = false))
+            }
+            until("the tick") { text() == "- [x] 牛乳2\n- [ ] 卵\n" }
+            settled()
+            onMain {
+                editor.text.insert(8, "3")
+                assertTrue(editor.activate(links = false))
+                editor.setSelection(editor.length() - 1)
+            }
+            settled()
+            Thread.sleep(500)
+            assertEquals("- [x] 牛乳32\n- [ ] 卵\n", text())
             onMain { editor.snapshot() }
             until("the end") { onMain { !desk.dirty } }
         }

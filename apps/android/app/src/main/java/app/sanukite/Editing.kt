@@ -173,6 +173,10 @@ internal fun startsWithMarker(line: CharSequence): Boolean {
     return end > start && line[end] in ".)"
 }
 
+/** Whether a place is in a table, for a text that was not read yet: the core finds a row to put another one below. */
+internal fun inTable(text: CharSequence, at: Int): Boolean =
+    '|' in touchedLines(text, at, at).second.all && editLines("rowBelow", linesFor("rowBelow", text, at, at).second) != null
+
 /** Whether the core has to say what Enter does: with the caret in a list, a quote or a table, and with a part of one row
  *  selected, which a line break would take out of its cell. */
 internal fun enterAsks(text: CharSequence, from: Int, to: Int): Boolean {

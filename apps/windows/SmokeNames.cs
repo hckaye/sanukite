@@ -1119,7 +1119,15 @@ public sealed partial class Workspace
         Does("quote", 0, text.Length, "> - [x] 記録 🌸\n> 記録", "Both lines of a selection become a quote");
         Does("codeblock", below, text.Length, "- [x] 記録 🌸\n```\n記録\n```", "A code block");
         Does("weblink", below, text.Length, "- [x] 記録 🌸\n[記録]()", "A web link around the selection");
-        Does("indent", 6, 6, "    - [x] 記録 🌸\n記録", "Tab indents an item");
+        doc.Selection.SetRange(6, 6);
+        check(Format("indent") && Snapshot() == text, "The first item of a list has nothing to stand under");
+        doc.Selection.SetRange(below, below);
+        string listed = "- [x] 記録 🌸\n- 記録";
+        check(Format("bullets") && Snapshot() == listed && Format("indent") && Snapshot() == "- [x] 記録 🌸\n    - 記録", "Tab indents an item");
+        doc.Undo();
+        check(Snapshot() == listed, "Tab indents an item, and one Undo takes it back");
+        doc.Undo();
+        check(Snapshot() == text, "The list is a paragraph again");
         doc.Selection.SetRange(below, below);
         check(!Format("outdent") && Snapshot() == text, "Shift+Tab keeps its own meaning on a line without indentation");
         doc.Selection.SetRange(text.Length, text.Length);

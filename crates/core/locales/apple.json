@@ -627,6 +627,7 @@
   "Words: {0} · Characters: {1}": "{0}語 · {1}文字",
   "Wrap Long Lines": "長い行を折り返す",
   "Your message and notes may be sent to the provider. Direct edits by the tool bypass review.": "メッセージやノートが外部に送信される場合があります。ツールが直接編集した内容は承認なしで保存されます。",
+  "Your unsaved changes from last time are here.": "前回保存しなかった変更を表示しています。",
   "Zoom In": "拡大",
   "Zoom Out": "縮小",
   "a picture": "画像",

@@ -94,6 +94,7 @@ struct KeptText {
         app.reply(toApplicationShouldTerminate: true)
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        for desk in Self.desks.allObjects { desk.keepSource() }
         let open = Self.desks.allObjects.filter { $0.hasUnfinishedEdits }
         guard !open.isEmpty else { return .terminateNow }
         answered = false

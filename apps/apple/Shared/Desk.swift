@@ -359,6 +359,8 @@ extension EditorLink {
     var sourceText = ""
     var sourceNext: (@MainActor () -> Void)?
     var sourceSaving = false
+    /// The unsaved source is on the disk of this device too.
+    var sourceKept = false
     var sourceVault: Core?
     private var quickLookScope: URL?
     @Published var records: [Version] = []

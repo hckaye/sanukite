@@ -4707,6 +4707,85 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.sourceFile?.text, edited)
         XCTAssertEqual(try String(contentsOf: sheet, encoding: .utf8), edited)
     }
+
+    @MainActor
+    func testUnsavedSourceIsOfferedAgainAfterTheAppEnded() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            KeptSource.forget("style.css", in: root.lastPathComponent)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let sheet = root.appendingPathComponent("style.css"), saved = "p { color: teal }\n", edited = "p { color: navy }\n"
+        try Data(saved.utf8).write(to: sheet)
+        func kept() -> [String] { KeptSource.all().filter { $0.vault == root.lastPathComponent }.map(\.text) }
+        func opened() async throws -> Desk {
+            let desk = Desk()
+            desk.core = Core(root: root, external: false)
+            desk.ready = true
+            desk.openSource("style.css")
+            let deadline = ContinuousClock.now + .seconds(15)
+            while desk.panel != .app && desk.problem.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(desk.problem, "")
+            return desk
+        }
+        func settle(_ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done())
+        }
+        func write(_ desk: Desk) {
+            desk.sourceText = edited
+            desk.sourceDirty = true
+        }
+        var desk = try await opened()
+        desk.keepSource()
+        XCTAssertEqual(kept(), [])
+        write(desk)
+        desk.keepSource()
+        XCTAssertEqual(kept(), [edited])
+        // Another window leaves the changes to the one that they are written in.
+        let other = try await opened()
+        XCTAssertFalse(other.sourceDirty)
+        other.endSource()
+        // The app ends without a word.
+        desk.endSource()
+
+        desk = try await opened()
+        XCTAssertTrue(desk.sourceDirty && desk.showsSource)
+        XCTAssertEqual(desk.sourceText, edited)
+        XCTAssertEqual(desk.sourceNotice, tr("Your unsaved changes from last time are here."))
+        XCTAssertEqual(try String(contentsOf: sheet, encoding: .utf8), saved)
+        desk.saveSource()
+        try await settle { !desk.sourceDirty }
+        XCTAssertEqual(try String(contentsOf: sheet, encoding: .utf8), edited)
+        XCTAssertEqual(kept(), [])
+
+        // What came into the file since is not written over, and who discards the changes is not asked again.
+        try Data(saved.utf8).write(to: sheet)
+        desk.endSource()
+        desk = try await opened()
+        write(desk)
+        desk.keepSource()
+        desk.endSource()
+        let newer = "p { color: red }\n"
+        try Data(newer.utf8).write(to: sheet)
+        desk = try await opened()
+        XCTAssertEqual(desk.sourceText, edited)
+        XCTAssertTrue(desk.sourceNotice.contains(tr("The file was also edited elsewhere.")))
+        desk.saveSource()
+        try await settle { !desk.problem.isEmpty && !desk.sourceSaving }
+        XCTAssertEqual(try String(contentsOf: sheet, encoding: .utf8), newer)
+        XCTAssertEqual(kept(), [edited])
+        desk.closePanel()
+        desk.settleSource(save: false)
+        XCTAssertNil(desk.panel)
+        XCTAssertEqual(kept(), [])
+        desk = try await opened()
+        XCTAssertEqual(desk.sourceText, newer)
+        XCTAssertFalse(desk.sourceDirty)
+        desk.endSource()
+    }
 }
 
 @MainActor

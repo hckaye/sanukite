@@ -64,6 +64,8 @@ function Start-Client([string]$Look, [string]$Language, [int]$Theme) {
     }
     $saved | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $settings 'session.json') -Encoding utf8NoBOM
     $script:started = Get-Date
+    # Only the app is to be in the pictures, and not the window of the runner behind it.
+    try { (New-Object -ComObject Shell.Application).MinimizeAll() } catch { }
     $script:process = Start-Process -FilePath $exe -PassThru
     $limit = [DateTime]::UtcNow.AddSeconds(60)
     while (!$script:process.MainWindowHandle -or $script:process.MainWindowHandle -eq [IntPtr]::Zero) {

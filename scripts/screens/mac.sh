@@ -47,7 +47,7 @@ defaults write com.apple.dock autohide -bool true
 killall Dock || true
 number=0
 picture() {
-    kill -0 "$pid" 2>/dev/null || { echo "The app ended before $1"; exit 1; }
+    kill -0 "$pid" 2>/dev/null || { echo "The app ended before $1"; tail -n 20 "$out/$name.log"; exit 1; }
     sleep 0.6
     number=$((number + 1))
     screencapture -x -R20,40,980,700 "$(printf '%s/%s-%02d-%s.png' "$out" "$name" "$number" "$1")"

@@ -1,22 +1,38 @@
 import Foundation
 
 struct VaultEntry: Identifiable, Equatable {
-    enum Kind { case folder, note, attachment, source }
+    /// The hidden ones are the attachments of a folder with nothing else in it, as one line, while the list leaves
+    /// them out.
+    enum Kind { case folder, note, attachment, source, hidden }
     let path: String
     let kind: Kind
+    /// How many the hidden ones are.
+    private(set) var count = 0
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
     var parent: String { (path as NSString).deletingLastPathComponent }
-    var title: String { kind == .note ? String(name.dropLast(3)) : name }
+    var title: String {
+        switch kind {
+        case .note: return String(name.dropLast(3))
+        case .hidden: return count == 1 ? tr("1 attachment") : tr("{0} attachments", count)
+        default: return name
+        }
+    }
     /// The path without the ending of a note.
     var shown: String { kind == .note && path.lowercased().hasSuffix(".md") ? String(path.dropLast(3)) : path }
     /// Where it is, for the pointer that rests on its name. At the top of the vault the name says it all.
-    var hint: String { parent.isEmpty && title.count < 30 ? "" : shown }
+    var hint: String { kind == .hidden ? tr("Show Attachments") : parent.isEmpty && title.count < 30 ? "" : shown }
     /// An entry of a path, whatever it is.
     init(file path: String) { self.init(path: path, kind: path.lowercased().hasSuffix(".md") ? .note : .attachment) }
     init(path: String, kind: Kind) {
         self.path = path
         self.kind = kind
+    }
+    /// No file has this sign in its name.
+    static func hidden(in folder: String, count: Int) -> VaultEntry {
+        var line = VaultEntry(path: folder + "/\u{2}", kind: .hidden)
+        line.count = count
+        return line
     }
     var depth: Int { path.lazy.filter { $0 == "/" }.count }
     var link: String? {
@@ -25,7 +41,7 @@ struct VaultEntry: Identifiable, Equatable {
         case .note: return "[[./" + String(path.dropLast(3)) + "]]"
         case .attachment: return "![[" + path + "]]"
         case .source: return "[[" + path + "]]"
-        case .folder: return nil
+        case .folder, .hidden: return nil
         }
     }
 }
@@ -78,7 +94,7 @@ struct VaultTree {
         guard !around.contains(entry) else { return }
         let place = around.firstIndex { other in
             switch other.kind {
-            case .folder: return false
+            case .folder, .hidden: return false
             case .source: return true
             case .note, .attachment:
                 let order = entry.name.localizedStandardCompare(other.name)
@@ -104,13 +120,17 @@ struct VaultTree {
         return folders.filter { $0 != entry.path && !$0.hasPrefix(entry.path + "/") }
     }
 
-    func rows(collapsed: Set<String>) -> [VaultEntry] {
+    /// The lines of the list. Without the attachments, a folder that would look empty tells that it is not.
+    func rows(collapsed: Set<String>, attachments: Bool = true) -> [VaultEntry] {
+        func shown(_ items: [VaultEntry]) -> [VaultEntry] { attachments ? items : items.filter { $0.kind != .attachment } }
         var result: [VaultEntry] = []
-        var queue = Array((children[""] ?? []).reversed())
+        var queue = Array(shown(children[""] ?? []).reversed())
         while let item = queue.popLast() {
             result.append(item)
             if item.kind == .folder, !collapsed.contains(item.path), let contents = children[item.path] {
-                queue.append(contentsOf: contents.reversed())
+                let items = shown(contents)
+                if items.isEmpty { result.append(.hidden(in: item.path, count: contents.count)) }
+                queue.append(contentsOf: items.reversed())
             }
         }
         return result
@@ -137,7 +157,9 @@ struct PendingDeletion: Identifiable {
         var lines: [String] = []
         if links == 1 { lines.append(tr("1 note links to it.")) }
         if links > 1 { lines.append(tr("{0} notes link to it.", links)) }
-        if synced { lines.append(tr("This note will also be deleted on synced devices.")) }
+        if synced {
+            lines.append(entry.kind == .attachment ? tr("This file will also be deleted on synced devices.") : tr("This note will also be deleted on synced devices."))
+        }
         lines.append(tr("“Restore Deleted Notes” brings it back."))
         return lines.joined(separator: "\n")
     }
@@ -195,7 +217,12 @@ enum FileAction: Identifiable {
     func destination(folder: String, name: String) -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("."), !trimmed.contains("/"), !trimmed.contains("\\") else { return nil }
-        let filename = isFolder || trimmed.lowercased().hasSuffix(".md") ? trimmed : trimmed + ".md"
+        var filename = trimmed
+        if !isFolder {
+            // The ending of an attachment says what it is, and stays.
+            let file = entry?.kind == .attachment ? entry?.name : nil, kind = file.map { ($0 as NSString).pathExtension } ?? "md"
+            if !trimmed.lowercased().hasSuffix("." + kind.lowercased()) { filename += "." + kind }
+        }
         let path = folder.isEmpty ? filename : folder + "/" + filename
         return path == entry?.path ? nil : path
     }

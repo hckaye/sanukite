@@ -10,17 +10,39 @@ struct NoteLines: Decodable, Equatable {
         self.selected = selected
         self.after = after
     }
-    /// The lines without the line break at their end, and where they are. With `block`, the lines around them
-    /// up to an empty one come along: Enter and Tab depend on the list or the table that a line belongs to.
-    static func at(_ selection: NSRange, in text: NSString, block: Bool = false) -> (lines: NoteLines, place: NSRange)? {
+    /// How much around the lines comes along: one line on each side, or all up to an empty one. Enter and Tab depend
+    /// on the list or the table that a line belongs to, and ask about a near part of it only, since they are keys.
+    enum Reach {
+        case none, beside, block, table
+        init(_ action: String) {
+            switch action {
+            case "enter", "indent", "outdent": self = .block
+            case "lineUp", "lineDown": self = .beside
+            default: self = TableStep(rawValue: action) == nil ? .none : .table
+            }
+        }
+    }
+    /// The lines without the line break at their end, and where they are.
+    static func at(_ selection: NSRange, in text: NSString, reach: Reach = .none) -> (lines: NoteLines, place: NSRange)? {
         guard selection.location != NSNotFound, NSMaxRange(selection) <= text.length else { return nil }
         var start = 0, stop = 0
         text.getLineStart(&start, end: nil, contentsEnd: &stop, for: selection)
         // Whole lines that are selected end before the line below them.
         let end = min(NSMaxRange(selection), stop)
         guard start <= selection.location, selection.location <= end else { return nil }
-        if block {
-            let limit = 20_000
+        switch reach {
+        case .none: break
+        case .beside:
+            if start > 0 {
+                let above = NSRange(location: start - 1, length: 0)
+                text.getLineStart(&start, end: nil, contentsEnd: nil, for: above)
+            }
+            var next = 0
+            text.getLineStart(nil, end: &next, contentsEnd: nil, for: NSRange(location: stop, length: 0))
+            // The line break at the end of a note has no line behind it.
+            if next > stop, next < text.length { text.getLineStart(nil, end: nil, contentsEnd: &stop, for: NSRange(location: next, length: 0)) }
+        case .block, .table:
+            let limit = reach == .table ? Int.max : 20_000
             var line = NSRange(location: 0, length: 0)
             func filled(at place: Int) -> Bool {
                 var first = 0, contents = 0
@@ -135,6 +157,29 @@ enum NoteStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// What can be done to the rows and columns of a table. The core does it.
+enum TableStep: String, CaseIterable {
+    case rowAbove, rowBelow, rowDelete
+    case columnBefore, columnAfter, columnDelete
+    case alignLeft, alignCenter, alignRight
+
+    static let groups: [[TableStep]] = [[.rowAbove, .rowBelow, .rowDelete], [.columnBefore, .columnAfter, .columnDelete],
+                                        [.alignLeft, .alignCenter, .alignRight]]
+    var name: String {
+        switch self {
+        case .rowAbove: return "Insert Row Above"
+        case .rowBelow: return "Insert Row Below"
+        case .rowDelete: return "Delete Row"
+        case .columnBefore: return "Insert Column Before"
+        case .columnAfter: return "Insert Column After"
+        case .columnDelete: return "Delete Column"
+        case .alignLeft: return "Align Left"
+        case .alignCenter: return "Align Center"
+        case .alignRight: return "Align Right"
+        }
+    }
+}
+
 /// The formats as items of a menu. The keys belong to the menu bar of a Mac. On iPad the editor has them itself.
 struct FormatItems: View {
     let desk: Desk?
@@ -151,6 +196,10 @@ struct FormatItems: View {
 }
 
 extension Desk {
+    /// The caret, or all that is selected, is in one table.
+    var inTable: Bool {
+        editable && annotationsReady && structure.tables.contains { $0.start <= selection.location && NSMaxRange(selection) <= $0.end }
+    }
     /// A command of a menu.
     @discardableResult
     func format(_ action: String) -> Bool {
@@ -161,7 +210,7 @@ extension Desk {
     /// A key of the editor. Its text is ahead of the desk, so it comes from there. False where the
     /// key keeps its own meaning.
     func format(_ action: String, at place: NSRange, in text: NSString) -> Bool {
-        guard editable, !composing, let editor, let found = NoteLines.at(place, in: text, block: ["enter", "indent", "outdent"].contains(action)),
+        guard editable, !composing, let editor, let found = NoteLines.at(place, in: text, reach: NoteLines.Reach(action)),
               action != "enter" || (place.length == 0 && found.lines.mayContinue && writing.continuesLists),
               let answer = try? core.decoded(NoteLines?.self, "edit",
                   ["action": action, "lines": found.lines.fields, "tab": writing.indent]),

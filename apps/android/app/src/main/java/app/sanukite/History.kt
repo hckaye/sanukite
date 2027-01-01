@@ -52,7 +52,7 @@ private fun DifferenceRow(kind: String, text: String) {
         "remote" -> Color(0x3C288CDC)
         else -> Color.Transparent
     }
-    Text(mark + text, Modifier.fillMaxWidth().background(back).padding(horizontal = 10.dp, vertical = 2.dp),
+    Text(mark + remember(text) { shownLine(text) }, Modifier.fillMaxWidth().background(back).padding(horizontal = 10.dp, vertical = 2.dp),
         style = if (kind == "gap") MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
 }
 

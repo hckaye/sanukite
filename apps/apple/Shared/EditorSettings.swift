@@ -129,10 +129,20 @@ struct NoteTypography: Equatable, Codable {
         var names: [NSRange] = []
         var rules: [NSRange] = []
         var unread: [NSRange] = []
+        // The quotes and brackets of the properties.
+        var signs: [NSRange] = []
         markdown?.styles(in: window, reading: reading) { kind, range in
             if inside(kept, range) { return }
+            if kind != "hidden" || range.length < Markdown.shortens, markdown?.isLong(range) == true { return }
             if let head, NSLocationInRange(range.location, head) {
-                if kind == "property" { properties.append(range) }
+                switch kind {
+                case "property": properties.append(range)
+                case "link": storage.addAttribute(.foregroundColor, value: accent, range: range)
+                case "underline": storage.addAttribute(.underlineStyle, value: 1, range: range)
+                case "hidden" where headDrawn: signs.append(range)
+                case "bullet" where headDrawn: ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
+                default: break
+                }
                 return
             }
             // A cell shows a link by its name, as the reading view does.
@@ -187,7 +197,8 @@ struct NoteTypography: Equatable, Codable {
                 guard link.start < NSMaxRange(window) else { break }
                 guard markdown.missing.contains(link.target), link.end <= storage.length else { continue }
                 let place = NSIntersectionRange(window, NSRange(location: link.start, length: link.end - link.start))
-                if place.length > 0, !inside(kept, place) { storage.addAttributes([.foregroundColor: Look.muted, .underlineStyle: 1], range: place) }
+                guard place.length > 0, !inside(kept, place), !markdown.isLong(place) else { continue }
+                storage.addAttributes([.foregroundColor: Look.muted, .underlineStyle: 1], range: place)
             }
         }
         marks?.finish(in: text)
@@ -202,6 +213,7 @@ struct NoteTypography: Equatable, Codable {
         }
         if let head, headDrawn,
            let line = ReadingLayout.properties(head, names: properties, in: window, storage: storage, clear: hidden(foreground)) { rules.append(line) }
+        markers += signs
         // Keep the exact source offsets for selection, search, and link hit tests.
         // A switch back to editing restores the normal attributes in one pass.
         if !markers.isEmpty {
@@ -211,10 +223,15 @@ struct NoteTypography: Equatable, Codable {
         // The name of what cannot be shown stands for its source. What can be shown is drawn over it.
         func nameOnly(_ item: EmbedName) {
             let whole = item.range
-            guard NSIntersectionRange(window, whole).length == whole.length, NSMaxRange(whole) <= storage.length else { return }
+            guard NSMaxRange(whole) <= storage.length else { return }
             let before = NSRange(location: item.start, length: item.name.location - item.start)
             let after = NSRange(location: NSMaxRange(item.name), length: item.end - NSMaxRange(item.name))
-            for sign in [before, after] where sign.length > 0 { storage.addAttributes(hidden(foreground), range: sign) }
+            // An address can go on beyond the part of a long note that is painted.
+            for sign in [before, after] {
+                let part = NSIntersectionRange(window, sign)
+                if part.length > 0 { storage.addAttributes(hidden(foreground), range: part) }
+            }
+            guard NSIntersectionRange(window, item.name).length == item.name.length else { return }
             let missing = item.target.map { markdown?.missing.contains($0) == true } ?? false
             storage.addAttributes([.foregroundColor: missing ? Look.muted : accent, .underlineStyle: 1], range: item.name)
             if let font = storage.attribute(.font, at: item.name.location, effectiveRange: nil) as? NoteFont, font.pointSize < 1 {

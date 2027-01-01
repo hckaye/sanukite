@@ -73,6 +73,8 @@ fun ColumnScope.MissingNotes(d: Desk) {
     var names by remember { mutableStateOf(emptyList<String>()) }
     var path by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<Note?>(null) }
+    // An attachment has no text to look at, but a size.
+    var size by remember { mutableLongStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var warning by remember(path) { mutableStateOf<String?>(null) }
     var erased by remember { mutableStateOf<String?>(null) }
@@ -83,7 +85,11 @@ fun ColumnScope.MissingNotes(d: Desk) {
         d.problem = ""
         try {
             val target = path
-            if (target == null) names = d.missingNotes() else preview = d.missingNote(target)
+            if (target == null) names = d.missingNotes() else {
+                val (found, length) = d.missingNote(target)
+                size = length
+                preview = found
+            }
         } catch (cancel: CancellationException) { throw cancel }
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
@@ -102,9 +108,12 @@ fun ColumnScope.MissingNotes(d: Desk) {
         }
     } else {
         if (note != null) {
+            val file = isAttachment(note.path)
             Text(noteName(note.path), style = MaterialTheme.typography.titleMedium)
-            if (!d.external) Button({ d.restoreMissing(note) }) { Text(tr("Restore to original location")) }
-            TextButton({ d.copyRecovery(note.text) }) { Text(tr("Restore as a new note")) }
+            if (file) Text(Formatter.formatShortFileSize(LocalContext.current, size), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button({ d.restoreMissing(note) }) { Text(tr("Restore to original location")) }
+            if (!file) TextButton({ d.copyRecovery(note.text) }) { Text(tr("Restore as a new note")) }
             fun work(action: suspend () -> Unit) {
                 loading = true
                 d.problem = ""
@@ -129,7 +138,7 @@ fun ColumnScope.MissingNotes(d: Desk) {
                     }) { Text(tr("Erase"), color = MaterialTheme.colorScheme.error) } })
             }
         }
-        if (note != null) LazyColumn(Modifier.weight(1f)) {
+        if (note != null && !isAttachment(note.path)) LazyColumn(Modifier.weight(1f)) {
             item { SelectionContainer { Text(note.text.take(4096).ifEmpty { tr("(empty note)") }) } }
             if (note.text.length > 4096) item { Text(tr("Partial preview")) }
         }

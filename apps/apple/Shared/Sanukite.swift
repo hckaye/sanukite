@@ -168,6 +168,8 @@ struct WorkspaceCommands: Commands {
                 item(.link)
                 item(.toggle)
                 item(.task)
+                item(.lineUp).disabled(desk?.mode == .read)
+                item(.lineDown).disabled(desk?.mode == .read)
                 item(.attach)
                 Divider()
             }.disabled(desk == nil)
@@ -236,10 +238,10 @@ struct Workspace: View {
     @Environment(\.horizontalSizeClass) private var size
     @Environment(\.verticalSizeClass) private var height
     #endif
-    /// The keyboard leaves only a few lines of a low window for the text.
+    /// The keyboard on the screen leaves only a few lines of a low window for the text.
     private var low: Bool {
         #if os(iOS)
-        desk.editorFocused && (height == .compact || (room.window.height > 0 && room.window.height < 480))
+        desk.editorFocused && !RealKeys.ready && (height == .compact || (room.window.height > 0 && room.window.height < 480))
         #else
         false
         #endif
@@ -593,18 +595,18 @@ private struct DeletionPrompt: ViewModifier {
             if !shown, request?.id == desk.deletion?.id { desk.deletion = nil }
         })
         let untitled = request?.entry.kind == .note && request?.version.isEmpty == true
-        let title = untitled ? tr("Delete this note?") : tr("Delete “{0}”?", request?.entry.title ?? "")
+        let title = untitled ? tr("Delete this note?") : request?.entry.kind == .attachment ? tr("Delete attachment?")
+            : tr("Delete “{0}”?", request?.entry.title ?? "")
         content.alert(title, isPresented: presented, presenting: request) { item in
             Button(tr("Cancel"), role: .cancel) {}
             Button(tr("Delete"), role: .destructive) { desk.remove(item) }.keyboardShortcut(.defaultAction)
         } message: { item in
             if item.entry.kind == .folder {
                 Text(tr("Only empty folders can be deleted."))
-            } else if item.entry.kind == .attachment {
-                Text((desk.linked || desk.core.external ? tr("This file will also be deleted on synced devices.") + " " : "")
-                    + tr("It can be brought back only while the notice about it is there."))
             } else if !item.version.isEmpty {
-                Text(verbatim: item.consequences(synced: desk.linked || desk.core.external))
+                // The name of a note is in the title already.
+                let name = item.entry.kind == .attachment ? item.entry.path + "\n" : ""
+                Text(verbatim: name + item.consequences(synced: desk.linked || desk.core.external))
             }
         }
     }

@@ -1,6 +1,14 @@
+import GameController
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+
+/// The keys of a real keyboard. The one on the screen comes up for nobody who only opens a note.
+@MainActor enum RealKeys {
+    /// Somebody has written with them since the app began.
+    static var used = false
+    static var ready: Bool { used && GCKeyboard.coalesced != nil }
+}
 
 /// A hardware keyboard formats the text and moves through the open link candidates. An on-screen
 /// Return stays a line break there.
@@ -21,6 +29,12 @@ private final class NoteTextView: UITextView {
     /// The last key of a hardware keyboard. After a tap the page stays as it is.
     private var lastKey = Date.distantPast
     var hasKeys: Bool { Date().timeIntervalSince(lastKey) < 1 }
+    /// The view came into a window.
+    var arrived: (() -> Void)?
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { arrived?() }
+    }
     override func layoutSubviews() {
         let side = max(18, column.map { ((bounds.width - $0) / 2).rounded(.down) } ?? 18)
         if textContainerInset.left != side { textContainerInset = UIEdgeInsets(top: 20, left: side, bottom: 32, right: side) }
@@ -34,6 +48,7 @@ private final class NoteTextView: UITextView {
     }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         lastKey = Date()
+        RealKeys.used = true
         super.pressesBegan(presses, with: event)
     }
 
@@ -47,6 +62,15 @@ private final class NoteTextView: UITextView {
         guard desk != nil else { return }
         ownKeys += NoteStyle.allCases.compactMap { style in
             own(preferences.chord(for: style.name), style.name, #selector(applyFormat(_:)), style.rawValue)
+        }
+        for (command, action) in [(AppCommand.lineUp, "lineUp"), (AppCommand.lineDown, "lineDown")] {
+            if let key = own(preferences.chord(for: command.rawValue), command.rawValue, #selector(applyFormat(_:)), action) { ownKeys.append(key) }
+        }
+        if preferences.isFree(.tick) {
+            // Without a name, since the list that the system shows has the command already.
+            let key = UIKeyCommand(title: "", action: #selector(tickTask), input: KeyChord.tick.key, modifierFlags: KeyChord.tick.flags)
+            key.wantsPriorityOverSystemBehavior = true
+            ownKeys.append(key)
         }
         ownKeys += [own(KeyChord("\t", .shift), "Outdent", #selector(applyFormat(_:)), "outdent"),
                     own(preferences.chord(for: AppCommand.toggle.rawValue), AppCommand.toggle.rawValue, #selector(followOrTick), "")]
@@ -97,6 +121,7 @@ private final class NoteTextView: UITextView {
         if let desk, !sources.isEmpty { desk.attach(sources) } else { super.paste(sender) }
     }
     @objc private func followOrTick() { desk?.toggleOrFollow() }
+    @objc private func tickTask() { desk?.tickTask() }
     @objc private func changeSize(_ command: UIKeyCommand) {
         if let steps = command.propertyList as? Int { resize?(steps) }
     }
@@ -176,6 +201,10 @@ struct Editor: UIViewRepresentable {
         } else {
             context.coordinator.buffer.observe(editor.textStorage)
             editor.addInteraction(UIDropInteraction(delegate: context.coordinator))
+            // A large iPhone gets another view for the text when it turns. It goes on with the keyboard of the one
+            // before, which has no time to tell that it lost it.
+            if desk.editorFocused { context.coordinator.typedOn = desk.document }
+            editor.arrived = { [weak coordinator = context.coordinator] in coordinator?.takeKeyboardBack() }
             desk.editor = context.coordinator
         }
         return editor
@@ -208,14 +237,15 @@ struct Editor: UIViewRepresentable {
         let uncovered = coordinator.covered && !covered
         // The reading view that covers the text begins where the text stands.
         if covered, let place = coordinator.spot { desk.spot = place }
-        let fresh = coordinator.document != desk.document || updated || uncovered
+        let moved = coordinator.document != desk.document, fresh = moved || updated || uncovered
         coordinator.covered = covered
         if fresh {
             let newText = coordinator.loaded != desk.textGeneration
             coordinator.document = desk.document
-            if coordinator.loaded != desk.textGeneration || updated {
+            if newText || updated {
                 coordinator.loaded = desk.textGeneration
-                editor.text = reading?.text ?? desk.source
+                // The same note with other notes in it, or with another tick.
+                if let reading, !newText { editor.textStorage.become(reading.text) } else { editor.text = reading?.text ?? desk.source }
                 if reading == nil {
                     editor.undoManager?.removeAllActions()
                     coordinator.buffer.load(length: editor.textStorage.length)
@@ -229,12 +259,14 @@ struct Editor: UIViewRepresentable {
         }
         coordinator.keepPlace(besides: [desk.splitPreview, desk.focusMode])
         let editable = reading == nil && desk.editable
+        // With real keys, the text of a note that somebody opened takes them at once, as on a Mac.
+        if moved, reading == nil, desk.takesKeyboard, !desk.sheetStands, RealKeys.ready { coordinator.typedOn = desk.document }
         if editor.isEditable != editable {
             // A command that saves first takes the keyboard for that time only.
             if !editable && desk.busy && editor.isFirstResponder { coordinator.typedOn = desk.document }
             editor.isEditable = editable
-            if editable { coordinator.takeKeyboardBack() }
         }
+        if editable && editor.window != nil { coordinator.takeKeyboardBack() }
         // Looks that are on their way with the last key come without a page of plain text before them.
         if !fresh && !arranged && coordinator.mode == .live && desk.mode == .live && !desk.looksReady
             && coordinator.typography == preferences.typography { return }
@@ -264,7 +296,7 @@ struct Editor: UIViewRepresentable {
         coordinator.dynamicType = dynamicType
         coordinator.mode = .read
         let content = reading?.text ?? desk.source
-        if switched || editor.text != content { editor.text = content }
+        if switched { editor.text = content } else { editor.textStorage.become(content) }
         if moved || switched { coordinator.hold.land(desk, reading: reading, newText: switched) }
         else if let place { coordinator.hold.stay(place, reading: reading, enough: 8) }
         coordinator.decorate()
@@ -339,9 +371,14 @@ struct Editor: UIViewRepresentable {
             guard let page = typedOn else { return }
             typedOn = nil
             Task { [weak self] in
-                guard let self, page == self.document, self.desk.panel == nil, self.desk.fileAction == nil, self.desk.editable,
-                      let view = self.view, !view.isFirstResponder else { return }
-                view.becomeFirstResponder()
+                guard let self, let view = self.view, !view.isFirstResponder else { return }
+                if self.desk.busy {
+                    self.typedOn = page
+                    return
+                }
+                if page == self.document, self.desk.panel == nil, self.desk.fileAction == nil, self.desk.editable,
+                   view.becomeFirstResponder() { return }
+                if self.desk.sourceEditor === self, self.desk.editorFocused { self.desk.editorFocused = false }
             }
         }
         func textViewDidBeginEditing(_ editor: UITextView) {
@@ -449,6 +486,16 @@ struct Editor: UIViewRepresentable {
             buffer.capture(desk, in: view.textStorage, marked: false)
             return true
         }
+        /// Where something is put in that is let go over a place: never into the source of something that is drawn, or
+        /// between signs that are hidden.
+        func opening(at point: CGPoint) -> Int? {
+            guard let view else { return nil }
+            if let place = hold.page?.block(at: point)?.place { return place }
+            guard let position = view.closestPosition(to: point) else { return nil }
+            let place = view.offset(from: view.beginningOfDocument, to: position)
+            guard mode == .live, document == desk.document, desk.looksReady, place <= view.textStorage.length else { return place }
+            return desk.structure.opening(at: place, in: view.textStorage.mutableString)
+        }
         // Pictures and files of other apps. The entries of the vault have a place of their own to land.
         func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
             session.localDragSession == nil && desk.editable && session.items.contains { item in
@@ -460,14 +507,25 @@ struct Editor: UIViewRepresentable {
             UIDropProposal(operation: .copy)
         }
         func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
-            guard let view, let position = view.closestPosition(to: session.location(in: view)) else { return }
-            // Never into the source of something that is drawn.
-            let place = hold.page?.block(at: session.location(in: view))?.place
-                ?? view.offset(from: view.beginningOfDocument, to: position), page = desk.document
+            guard let view, let place = opening(at: session.location(in: view)) else { return }
+            let page = desk.document
             AttachmentSource.load(session.items.map { $0.itemProvider }) { [weak self] sources in
                 guard let self, self.desk.document == page else { return }
                 self.desk.attach(sources, at: place)
             }
+        }
+        /// The rows and columns of the table with the caret, in the menu of the text.
+        func textView(_ editor: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard reading == nil, !preview, desk.editor === self, editor.markedTextRange == nil, desk.inTable else { return nil }
+            let groups = TableStep.groups.map { group in
+                UIMenu(options: .displayInline, children: group.map { step in
+                    UIAction(title: tr(step.name)) { [weak self] _ in self?.desk.format(step.rawValue) }
+                })
+            }
+            var items = suggestedActions
+            // Behind the group with Cut and Copy.
+            items.insert(UIMenu(title: tr("Table"), children: groups), at: min(1, items.count))
+            return UIMenu(children: items)
         }
         // Tab accepts the chosen link candidate or indents, and Return goes on with a list. Any other
         // input passes through.
@@ -587,10 +645,12 @@ struct Editor: UIViewRepresentable {
             // SwiftUI brings the state of the desk to the view later. An insertion just after the
             // desk stops being busy would find the view still read-only.
             if !view.isEditable { view.isEditable = true }
+            var value = value
             if completion {
-                guard let range = Markdown.completionRange(in: view.textStorage.mutableString,
-                                                           caret: view.selectedRange.location) else { return }
-                view.selectedRange = range
+                guard let found = Markdown.completion(value, in: view.textStorage.mutableString,
+                                                      caret: view.selectedRange.location) else { return }
+                view.selectedRange = found.range
+                value = found.link
             }
             view.becomeFirstResponder()
             view.insertText(value)

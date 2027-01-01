@@ -10,7 +10,7 @@ enum SettingGroup: String, CaseIterable {
             return ["Language", "Theme", "Text Font", "Code Font", "Font Size", "Line Spacing", "Limit Line Width"] + Self.shown
         case .editor:
             return ["Default View", "Continue Lists on Enter", "Indent Size", "Spell Check", "Auto-Save Delay"] + Self.wrapped
-        case .files: return ["Manage Vaults", "New Note Location", "Attachment Folder", "Sort By"]
+        case .files: return ["Manage Vaults", "New Note Location", "Attachment Folder", "Sort By", "Show Attachments"]
         case .daily: return ["Daily Notes Folder", "Date Format", "Daily Note Template", "Templates Folder"]
         case .sync: return ["Sync Settings"]
         case .ai: return ["AI Panel", "OpenAI-compatible API", "API Settings"]
@@ -296,6 +296,9 @@ private struct FileSettings: View {
             if shows("New Note Location") { place }
             if shows("Attachment Folder") { attachments }
             if shows("Sort By") { order }
+            if shows("Show Attachments") {
+                SettingSwitch(name: "Show Attachments", value: Binding(get: { desk.showsAttachments }, set: { desk.showAttachments($0) }), usual: false)
+            }
         }
     }
     private var place: some View {

@@ -78,7 +78,9 @@ internal enum class Shortcut(val label: String, vararg usual: Chord) {
     TASKS("Insert task", ctrl(KeyEvent.KEYCODE_9, shift = true)),
     WEB_LINK("Web link", ctrl(KeyEvent.KEYCODE_K, shift = true)),
     LINK("Insert link", ctrl(KeyEvent.KEYCODE_K)),
-    ACTIVATE("Toggle task", ctrl(KeyEvent.KEYCODE_ENTER)),
+    ACTIVATE("Toggle task", ctrl(KeyEvent.KEYCODE_ENTER), ctrl(KeyEvent.KEYCODE_L)),
+    LINE_UP("Move line up", key(KeyEvent.KEYCODE_DPAD_UP, alt = true)),
+    LINE_DOWN("Move line down", key(KeyEvent.KEYCODE_DPAD_DOWN, alt = true)),
     SAVE("Save", ctrl(KeyEvent.KEYCODE_S)),
     RENAME("Rename…", key(KeyEvent.KEYCODE_F2)),
     NEXT_TAB("Next tab", ctrl(KeyEvent.KEYCODE_TAB), ctrl(KeyEvent.KEYCODE_PAGE_DOWN)),
@@ -121,6 +123,8 @@ internal enum class Shortcut(val label: String, vararg usual: Chord) {
         NUMBERS -> "numbers"
         BULLETS -> "bullets"
         TASKS -> "tasks"
+        LINE_UP -> "lineUp"
+        LINE_DOWN -> "lineDown"
         else -> null
     }
 }

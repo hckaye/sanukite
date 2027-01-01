@@ -159,9 +159,10 @@ extension Markdown {
     static func isPicture(_ target: String) -> Bool { NotePicture.types.contains(attachmentType(target) ?? "") }
     /// The first pictures of the page, outside its tables.
     func pictures(in text: NSString) -> [NoteLink] {
-        Array(links.lazy.filter { link in
-            link.end <= text.length && link.end - link.start > 4 && text.character(at: link.start) == 33
-                && Self.isPicture(link.target) && !tables.contains { $0.start <= link.start && link.start < $0.end }
+        Array(links.lazy.filter { link -> Bool in
+            guard link.end <= text.length, link.end - link.start > 4, text.character(at: link.start) == 33, Self.isPicture(link.target),
+                  !isLong(NSRange(location: link.start, length: link.end - link.start)) else { return false }
+            return !tables.contains { $0.start <= link.start && link.start < $0.end }
         }.prefix(60))
     }
     /// A number behind the bar of a picture is its width, as other programs write it: `200` or `200x100`.

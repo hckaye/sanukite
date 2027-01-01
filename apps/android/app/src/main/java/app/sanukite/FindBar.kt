@@ -178,17 +178,23 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
                     confirmAll = false
                     val source = d.source
                     val inserted = replacement
+                    // The caret and the page stay at their words.
+                    val place = editor.spot()
+                    val places = listOf(d.cursor, d.cursorEnd, place?.line ?: 0)
                     scope.launch {
                         val all = searchText {
-                            replaceEvery(source, wanted, inserted, MAX_FOLDER_FILE.toInt())
-                                ?.takeIf { it.toByteArray().size <= MAX_FOLDER_FILE }
+                            replaceEvery(source, wanted, inserted, MAX_FOLDER_FILE.toInt(), places)
+                                ?.takeIf { it.first.toByteArray().size <= MAX_FOLDER_FILE }
                         }
                         val updated = all.value
                         if (all.problem.isNotEmpty()) d.problem = all.problem
                         else if (updated == null) d.problem = tr("The updated note exceeds 50 MiB.")
-                        else if (editor.replaceMatch(revision, 0, source.length, updated)) {
-                            from = 0
-                            editor.requestFocus()
+                        else {
+                            val (text, moved) = updated
+                            if (editor.replaceMatches(revision, text, moved[0], moved[1], place?.copy(line = moved[2]))) {
+                                from = minOf(moved[0], moved[1])
+                                editor.requestFocus()
+                            }
                         }
                     }
                 }) { Text(tr("Replace all")) }

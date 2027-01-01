@@ -4,7 +4,7 @@ struct MissingNotes: View {
     @ObservedObject var desk: Desk
     @State private var names: [String] = []
     @State private var path: String?
-    @State private var preview: Note?
+    @State private var preview: MissingFile?
     @State private var loading = true
     @State private var warning: String?
     var body: some View {
@@ -15,7 +15,7 @@ struct MissingNotes: View {
                 Section(VaultEntry(file: path).shown) {
                     if let preview, preview.path == path {
                         Button(tr("Restore to Original Location")) { desk.restoreMissing(preview) }
-                        Button(tr("Restore as New Note")) { desk.recover(preview.text) }
+                        if let text = preview.text { Button(tr("Restore as New Note")) { desk.recover(text) } }
                         Button(tr("Erase for Good…"), role: .destructive) { ask(path) }
                             .alert(tr("Erase for good?"), isPresented: Binding(
                                 get: { warning != nil }, set: { if !$0 { warning = nil } }), presenting: warning) { _ in
@@ -27,9 +27,13 @@ struct MissingNotes: View {
                     Button(tr("Back to List")) { self.path = nil }
                 }
                 if let preview, preview.path == path {
-                    let excerpt = preview.text.prefix(4096)
-                    Text(verbatim: excerpt.isEmpty ? tr("(Empty note)") : String(excerpt)).textSelection(.enabled)
-                    if excerpt.endIndex != preview.text.endIndex { Text(tr("Partial preview")).font(.footnote) }
+                    if let text = preview.text {
+                        let excerpt = text.prefix(4096)
+                        Text(verbatim: excerpt.isEmpty ? tr("(Empty note)") : String(excerpt)).textSelection(.enabled)
+                        if excerpt.endIndex != text.endIndex { Text(tr("Partial preview")).font(.footnote) }
+                    } else if let size = preview.size {
+                        Text(verbatim: ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).foregroundStyle(.muted)
+                    }
                 }
             } else {
                 ForEach(names, id: \.self) { name in Button { path = name } label: { EntryName(name) } }
@@ -47,11 +51,11 @@ struct MissingNotes: View {
             loading = true
             do {
                 if let path {
-                    let note = try await desk.core.get(Note.self, "missingNote", ["path": path])
+                    let note = try await desk.core.get(MissingFile.self, "missingNote", ["path": path])
                     guard !Task.isCancelled, session == desk.panelSession else { return }
                     preview = note
                 } else {
-                    let paths = try await desk.core.get([String].self, "missingNotes")
+                    let paths = try await desk.core.get([String].self, "missingNotes", ["includeAttachments": true])
                     guard !Task.isCancelled, session == desk.panelSession else { return }
                     names = paths
                 }
@@ -70,7 +74,7 @@ struct MissingNotes: View {
             warning = notice.warning
         }
     }
-    private func erase(_ note: Note) {
+    private func erase(_ note: MissingFile) {
         let session = desk.panelSession
         desk.perform {
             let result = try await desk.core.get(Erased.self, "eraseMissing", ["path": note.path, "version": note.version])

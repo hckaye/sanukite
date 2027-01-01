@@ -7,6 +7,8 @@ struct Library: View {
     @State private var result: String?
     @State private var selected: String?
     @State private var requested: FileAction?
+    /// The open note, until its line is there to go to. After that the list stays where the person leaves it.
+    @State private var awaited: String?
 
     var body: some View {
         VStack {
@@ -17,7 +19,8 @@ struct Library: View {
                     if choice == Self.creation { create() }
                     else { desk.visit(choice, fromSearch: !desk.searchPosition.term.isEmpty) }
                 }
-                if desk.indexing || desk.searching { ProgressView().controlSize(.small) }
+                // It has its room also while it is not there, so that the field keeps its width.
+                ZStack { if desk.indexing || desk.searching { ProgressView().controlSize(.small) } }.frame(width: 20)
                 Menu {
                     rootActions
                 } label: {
@@ -40,6 +43,7 @@ struct Library: View {
                 if desk.hasNextPage || !desk.searchPosition.pages.isEmpty { pagination }
             }
         }
+        .onChange(of: requested?.id) { old, _ in if old == nil { desk.keepFocus() } }
         .sheet(item: $requested, onDismiss: { desk.returnFocus() }) { request in
             FileActionEditor(desk: desk, action: request)
         }
@@ -82,18 +86,18 @@ struct Library: View {
             .listStyle(.sidebar)
             .contextMenu(forSelectionType: String.self) { selection in
                 if let path = selection.first, let entry = desk.treeRows.first(where: { $0.path == path }) {
-                    actions(entry)
+                    // The line for the attachments of a folder has the menu of that folder.
+                    actions(entry.kind == .hidden ? VaultEntry(path: entry.parent, kind: .folder) : entry)
                 } else {
                     rootActions
                 }
             }
             .onChange(of: desk.note.path, initial: true) { _, path in
                 selected = path
-                if recent.isEmpty { proxy.scrollTo(path) }
+                awaited = path
+                arrive(proxy)
             }
-            .onChange(of: desk.indexing) { _, indexing in
-                if !indexing && recent.isEmpty { proxy.scrollTo(desk.note.path) }
-            }
+            .onChange(of: desk.treeRows) { _, _ in arrive(proxy) }
             .onKeyPress(.return) {
                 guard let selected, let entry = desk.treeRows.first(where: { $0.path == selected }) else {
                     return .ignored
@@ -104,6 +108,11 @@ struct Library: View {
         }
     }
 
+    private func arrive(_ proxy: ScrollViewProxy) {
+        guard let path = awaited, recent.isEmpty, desk.treeRows.contains(where: { $0.path == path }) else { return }
+        awaited = nil
+        proxy.scrollTo(path)
+    }
     private func recentRow(_ path: String) -> some View {
         let entry = VaultEntry(path: path, kind: .note)
         return Button { desk.visit(path) } label: {
@@ -137,7 +146,7 @@ struct Library: View {
                 Image(systemName: entry.symbol)
                     .frame(width: 18)
                     .foregroundStyle(active ? Color.jade : Color.muted)
-                Text(verbatim: entry.title).oneLine()
+                Text(verbatim: entry.title).oneLine().foregroundStyle(entry.kind == .hidden ? Color.muted : Color.primary)
             }
             .padding(.leading, CGFloat(entry.depth) * 14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -147,6 +156,7 @@ struct Library: View {
         .help(entry.hint)
         .accessibilityLabel(Text(verbatim: entry.title))
         .accessibilityValue(entry.kind == .folder ? (closed ? tr("Collapsed") : tr("Expanded")) : "")
+        .accessibilityHint(entry.kind == .hidden ? tr("Show Attachments") : "")
         .accessibilityAddTraits(active ? .isSelected : [])
         .listRowBackground(active ? Color.jade.opacity(0.12) : Color.clear)
     }
@@ -160,6 +170,7 @@ struct Library: View {
         Picker(tr("Sort By"), selection: Binding(get: { desk.sort }, set: { desk.sortList(by: $0) })) {
             ForEach(VaultSort.allCases, id: \.self) { Text($0.title).tag($0) }
         }.pickerStyle(.menu)
+        Toggle(tr("Show Attachments"), isOn: Binding(get: { desk.showsAttachments }, set: { desk.showAttachments($0) }))
         Button(tr("Collapse All")) { desk.setFoldersCollapsed(true) }.disabled(desk.tree.folders.isEmpty)
         Button(tr("Expand All")) { desk.setFoldersCollapsed(false) }.disabled(desk.collapsed.isEmpty)
         Button(tr("Refresh")) { desk.refreshLibrary() }
@@ -181,7 +192,7 @@ struct Library: View {
                 BookmarkButton(desk: desk, path: entry.path)
             }
         }
-        if entry.kind == .note || entry.kind == .folder {
+        if entry.kind != .source {
             Divider()
             Button(tr("Rename…")) { requested = .rename(entry) }
             Button(tr("Move to…")) { requested = .move(entry) }
@@ -388,7 +399,8 @@ private extension VaultEntry {
         switch kind {
         case .folder: return "folder"
         case .note: return "doc.text"
-        case .attachment: return "paperclip"
+        case .attachment: return NotePicture.types.contains(Markdown.attachmentType(name) ?? "") ? "photo" : "paperclip"
+        case .hidden: return "paperclip"
         case .source: return "chevron.left.forwardslash.chevron.right"
         }
     }

@@ -390,6 +390,7 @@ public sealed partial class Workspace
         Setting(Tr("Attachment folder"), attachments, () => attachments.Text = Tr("Attachments"),
             () => attachments.Text != Tr("Attachments"));
         Choice(Tr("Sort by"), SortLabels, (int)Sorting, 0, index => SortBy((FileOrder)index));
+        SwitchSetting(Tr("Show attachments"), session.ShowAttachments, false, on => { if (owner == vault) ShowAttachments(on); });
         var path = Label(vault.Root);
         path.FontSize = 13;
         Block(Tr("Vault location"), Column(Subheading(Tr("Vault location")), path));

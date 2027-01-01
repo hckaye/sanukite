@@ -2,6 +2,15 @@ package app.sanukite
 
 internal fun childPath(parent: String, name: String) = if (parent.isEmpty()) name else "$parent/$name"
 internal fun notePath(name: String) = if (name.endsWith(".md", ignoreCase = true)) name else "$name.md"
+/** Pictures, sounds, films and PDF files, which stand in the list when someone wants to see them there. */
+internal fun isAttachment(path: String) = mediaType(endingOf(path)) != null
+internal fun endingOf(path: String) = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+/** The path for a name that was typed for the file at [from]. It keeps its ending, which nobody has to type. */
+internal fun filePath(typed: String, from: String) = when {
+    !isAttachment(from) -> notePath(typed)
+    endingOf(typed) == endingOf(from) -> typed
+    else -> typed + "." + from.substringAfterLast('.')
+}
 /** Whether a typed text can be the path of a folder inside the vault. */
 internal fun folderName(path: String) = path.split('/').all { part ->
     part.isNotBlank() && !part.startsWith('.') && part.none { it in "\\:*?\"<>|#^[]" || it.isISOControl() }
@@ -24,11 +33,18 @@ internal fun noteName(path: String) = if (path.endsWith(".md", ignoreCase = true
 /** The same for the target of a link, which can also name a heading. */
 internal fun linkName(target: String) = target.substringBefore('#').let { noteName(it).removePrefix("./") + target.removePrefix(it) }
 
-/** A row of a list. A search gives it the words around what it found. */
-internal data class Entry(val path: String, val folder: Boolean = false, val hit: Hit? = null) {
+/** A row of a list. A search gives it the words around what it found. A row that stands for the attachments of the folder
+ *  [parent] that are not shown tells how many are [hidden]. */
+internal data class Entry(val path: String, val folder: Boolean = false, val hit: Hit? = null, val hidden: Int = 0) {
     val parent get() = path.substringBeforeLast('/', "")
     val name get() = path.substringAfterLast('/')
-    val title get() = if (folder) name else name.dropLast(3)
+    val attachment get() = !folder && isAttachment(path)
+    val title get() = when {
+        hidden == 1 -> tr("1 attachment")
+        hidden > 1 -> tr("{0} attachments", hidden)
+        folder || attachment -> name
+        else -> name.dropLast(3)
+    }
 }
 
 /** Whether a note or a folder can go into [folder]. It is not there yet, and no folder goes into itself. */
@@ -100,12 +116,16 @@ internal fun newNoteName(typed: String) = typed.trim().takeIf { name -> name.isN
 internal fun newLink(typed: String): Candidate? = newNoteName(typed)?.takeUnless(::attachmentLink)
     ?.let { Candidate(it, tr("Link to a new note: {0}", it), "") }
 
-/** Folders first, each with what it holds. Notes and folders keep the order in which they come. */
-internal class Library(notes: List<Hit>, folders: List<String>) {
-    private val children = buildList<Entry> {
-        folders.forEach { add(Entry(it, folder = true)) }
-        notes.forEach { add(Entry(it.path)) }
-    }.groupBy { it.parent }
+/** Folders first, each with what it holds. Files and folders keep the order in which they come. Without [attachments], a
+ *  folder with nothing else in it tells how many it has. */
+internal class Library(files: List<Hit>, folders: List<String>, attachments: Boolean = false) {
+    private val children: Map<String, List<Entry>>
+    init {
+        val (shown, hidden) = files.map { Entry(it.path) }.partition { attachments || !it.attachment }
+        val rows = (folders.map { Entry(it, folder = true) } + shown).groupBy { it.parent }
+        val counts = hidden.groupingBy { it.parent }.eachCount().filterKeys { it.isNotEmpty() && it !in rows }
+        children = rows + counts.map { (folder, count) -> folder to listOf(Entry("$folder/", hidden = count)) }
+    }
 
     fun visible(collapsed: Set<String>): List<Entry> {
         val visible = mutableListOf<Entry>()

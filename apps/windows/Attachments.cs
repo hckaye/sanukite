@@ -20,13 +20,17 @@ public sealed partial class Workspace
     private void Attach(object? sender = null, RoutedEventArgs? e = null) => Guard(async () =>
     {
         if (!CanEdit) return;
-        var picker = new FileOpenPicker();
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
-        foreach (var ext in await vault.Call<string[]>("attachmentTypes"))
-            picker.FileTypeFilter.Add("." + ext);
-        var found = new List<Incoming>();
-        foreach (var file in await picker.PickMultipleFilesAsync()) found.Add(new(file.Name, file.Path));
-        await AttachAll(found);
+        FocusEditor();
+        await AttachAll(async () =>
+        {
+            var picker = new FileOpenPicker();
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
+            foreach (var ext in await vault.Call<string[]>("attachmentTypes"))
+                picker.FileTypeFilter.Add("." + ext);
+            var found = new List<Incoming>();
+            foreach (var file in await picker.PickMultipleFilesAsync()) found.Add(new(file.Name, file.Path));
+            return found;
+        });
     });
 
     private static bool Brings(DataPackageView data) => data.Contains(StandardDataFormats.StorageItems) ||
@@ -73,12 +77,74 @@ public sealed partial class Workspace
         return target.ToArray();
     }
 
-    // Copies each into the folder for attachments and shows it at the caret.
-    private async Task AttachAll(IReadOnlyList<Incoming> sources)
+    // Where the links to files will stand that are still being copied: the caret or the selection of
+    // the moment when they came. It goes along with what is written meanwhile.
+    private sealed class Landing(Vault owner, string note, string text, int start, int end)
     {
-        if (!CanEdit || sources.Count == 0) return;
-        var owner = vault;
-        string note = current!.Path;
+        private string text = text;
+        private readonly string taken = text[start..end];
+        public readonly Vault Owner = owner;
+        public string Note = note;
+        public int Start = start, End = end;
+        // What will stand there, once the files are copied.
+        public string? Links;
+
+        public void Follow(string now)
+        {
+            if (ReferenceEquals(text, now)) return;
+            var parts = TextChange.Parts(text, now);
+            text = now;
+            Start = Math.Clamp(TextChange.Moved(parts, Start, first: true), 0, now.Length);
+            End = Math.Clamp(TextChange.Moved(parts, End, first: true), Start, now.Length);
+            // Words that were chosen and then changed are not replaced any more.
+            if (!now.AsSpan(Start, End - Start).SequenceEqual(taken)) End = Start;
+        }
+    }
+    private readonly List<Landing> landings = [];
+    private bool Lands(Landing place) => place.Owner == vault && Settled(place.Note) == current?.Path;
+    private void FollowLandings()
+    {
+        string? now = null;
+        foreach (var place in landings) if (Lands(place)) place.Follow(now ??= Source());
+    }
+    // Writes the links of the files that are copied. Those for a note that was left wait for it.
+    private async Task LandLinks()
+    {
+        while (!closed && (composing || navigating || dialogOpen || Editor.IsReadOnly)) await Task.Delay(50);
+        if (closed || !ready) return;
+        foreach (var place in landings.Where(place => place.Links != null && Lands(place)).ToArray())
+        {
+            landings.Remove(place);
+            if (prefs.Mode == "read" && !sheetVisible) ToggleReading();
+            place.Follow(Snapshot());
+            var (doc, links, tick) = (Editor.TextDocument, place.Links!, serial);
+            var (from, to) = (doc.Selection.StartPosition, doc.Selection.EndPosition);
+            int Shift(int at) => at < place.Start ? at : at < place.End ? place.Start + links.Length : at + links.Length - (place.End - place.Start);
+            doc.GetRange(place.Start, place.End).SetText(TextSetOptions.None, links);
+            doc.Selection.SetRange(Shift(from), Shift(to));
+            // The reading view hides the text control, which may then not tell that it changed.
+            if (tick == serial) Edited();
+            if (from <= place.End && to >= place.Start) Keep(false, new(0, Aim.Caret));
+        }
+    }
+
+    private Task AttachAll(List<Incoming> sources) => AttachAll(() => Task.FromResult(sources));
+    // Copies each into the folder for attachments and shows it where the caret was.
+    private async Task AttachAll(Func<Task<List<Incoming>>> find)
+    {
+        if (!CanEdit) return;
+        var (text, chosen) = (Snapshot(), Editor.TextDocument.Selection);
+        int start = Math.Min(chosen.StartPosition, text.Length);
+        var place = new Landing(vault, current!.Path, text, start, Math.Clamp(chosen.EndPosition, start, text.Length));
+        landings.Add(place);
+        try { await CopyAll(await find(), place); }
+        finally { if (place.Links == null) landings.Remove(place); }
+        await LandLinks();
+    }
+    private async Task CopyAll(List<Incoming> sources, Landing place)
+    {
+        if (sources.Count == 0) return;
+        var owner = place.Owner;
         var types = await owner.Call<string[]>("attachmentTypes");
         var links = new List<string>();
         string? problem = null;
@@ -88,11 +154,9 @@ public sealed partial class Workspace
             try { links.Add(await AttachOne(owner, source, types)); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { problem = $"{source.Name}: {error.Message}"; }
         }
-        // The text of an input method is finished first.
-        while (composing && !closed) await Task.Delay(50);
         if (closed || owner != vault) return;
         State.Text = blockedReason != null ? Tr("Cannot save") : dirty ? Tr("Editing") : syncLabel;
-        if (links.Count > 0 && current?.Path == Settled(note)) Insert(string.Join("\n", links));
+        if (links.Count > 0) place.Links = string.Join("\n", links);
         if (problem != null) Message(problem, InfoBarSeverity.Error);
         if (links.Count > 0) Guard(Refresh);
     }
@@ -128,7 +192,7 @@ public sealed partial class Workspace
         var content = Clipboard.GetContent();
         if (Brings(content))
         {
-            if (CanEdit) await AttachAll(await ReadIncoming(content));
+            await AttachAll(() => ReadIncoming(content));
             return;
         }
         if (!content.Contains(StandardDataFormats.Text)) return;
@@ -151,7 +215,8 @@ public sealed partial class Workspace
             try
             {
                 Editor.TextDocument.Selection.SetRange(at, at);
-                await AttachAll(await ReadIncoming(data));
+                FocusEditor();
+                await AttachAll(() => ReadIncoming(data));
             }
             finally { deferral.Complete(); }
         });

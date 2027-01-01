@@ -392,6 +392,130 @@ class Folders(private val context: Context) {
         return null
     }
 
+    /** The documents of an opened folder. A provider that fails at something does not allow it. */
+    private val shelf = object : Shelf<Uri> {
+        private val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_FLAGS)
+        private fun doc(id: Uri, row: android.database.Cursor): Doc<Uri> {
+            val folder = row.getString(2) == Document.MIME_TYPE_DIR
+            val flags = row.getInt(3)
+            fun has(flag: Int) = flags and flag != 0
+            return Doc(id, checkNotNull(row.getString(1)), folder, buildSet {
+                if (has(Document.FLAG_SUPPORTS_RENAME)) add(Deed.RENAME)
+                if (has(Document.FLAG_SUPPORTS_MOVE)) add(Deed.MOVE)
+                if (has(Document.FLAG_SUPPORTS_DELETE)) add(Deed.DELETE)
+                if (folder && has(Document.FLAG_DIR_SUPPORTS_CREATE)) add(Deed.CREATE)
+            })
+        }
+        private fun <T> attempt(work: () -> T): T? = try { work() }
+            catch (denied: SecurityException) { throw denied }
+            catch (_: Exception) { null }
+        override fun look(id: Uri) = checkNotNull(resolver.query(id, columns, null, null, null)).use {
+            check(it.moveToFirst()) { tr("Reconnect to the sync service.") }
+            doc(id, it)
+        }
+        override fun inside(folder: Uri) = buildList {
+            children(folder, columns) { add(doc(DocumentsContract.buildDocumentUriUsingTree(folder, it.getString(0)), it)) }
+        }
+        override fun rename(id: Uri, name: String) = attempt { DocumentsContract.renameDocument(resolver, id, name) }
+        override fun move(id: Uri, from: Uri, to: Uri) = attempt { DocumentsContract.moveDocument(resolver, id, from, to) }
+        override fun create(folder: Uri, name: String) =
+            attempt { DocumentsContract.createDocument(resolver, folder, Document.MIME_TYPE_DIR, name) }
+        override fun copy(id: Uri, to: Uri, name: String): Pair<Uri, String> {
+            val temp = ".sanukite-" + UUID.randomUUID() + ".new"
+            var made = attempt { DocumentsContract.createDocument(resolver, to, "application/octet-stream", temp) } ?: throw FolderRefused()
+            try {
+                val hash = verifiedCopy(-1, { checkNotNull(resolver.openInputStream(id)) },
+                    { checkNotNull(resolver.openOutputStream(made, "w")) }, { checkNotNull(resolver.openInputStream(made)) })
+                made = rename(made, name) ?: throw FolderRefused()
+                if (look(made).name != name) throw FolderRefused()
+                return made to hash
+            } catch (error: Exception) {
+                attempt { DocumentsContract.deleteDocument(resolver, made) }
+                throw error
+            }
+        }
+        override fun digest(id: Uri) =
+            checkNotNull(resolver.openInputStream(id)).use { transferDigest(it, -1, limit = Long.MAX_VALUE) }
+        override fun delete(id: Uri) = attempt { DocumentsContract.deleteDocument(resolver, id) } == true
+    }
+    private fun top(bridge: Bridge) = selected(linkedTree(bridge.name)).uri
+    /** Makes a file, or every file of a folder, the same on both sides before it gets another name or goes. One that is
+     *  [leaving] can be gone from the opened folder already. */
+    suspend fun settle(bridge: Bridge, path: String, folder: Boolean, leaving: Boolean = false) {
+        val paths = if (!folder) listOf(path) else
+            bridge.list("list", "includeAttachments" to true).strings().filter { it.startsWith("$path/") }
+        for (file in paths) {
+            currentCoroutineContext().ensureActive()
+            try { reconcile(bridge, file) }
+            catch (missing: MissingOriginal) { if (!leaving || !missing.copy.external) throw missing }
+        }
+    }
+    /** Gives a file or a folder another path in the opened folder, and then does the same [here]. */
+    fun <T> move(bridge: Bridge, from: String, to: String, folder: Boolean, here: () -> T): T {
+        if (to.startsWith("$from/")) throw FolderRefused()
+        val top = top(bridge)
+        val (parent, name) = Entry(from).let { it.parent to it.name }
+        val (next, title) = Entry(to).let { it.parent to it.name }
+        // An empty folder can be on this device alone.
+        val document = shelf.find(top, from) ?: return here()
+        val old = checkNotNull(shelf.find(top, parent))
+        val moved = shelf.relocate(document, old, shelf.folderAt(top, next), title)
+        val result = try { here() } catch (error: Exception) {
+            runCatching { shelf.relocate(moved, checkNotNull(shelf.find(top, next)), old, name) }
+            throw error
+        }
+        for (known in listOf(baseline(bridge.name), stamps(bridge.name))) {
+            val changes = known.edit()
+            for ((path, value) in known.all) {
+                val now = movedPath(path, from, to, folder)
+                if (now != path && value is String) changes.remove(path).putString(now, value)
+            }
+            check(changes.commit())
+        }
+        return result
+    }
+    /** Deletes a file [here], where its last version stays in the history, and then in the opened folder. When that does not
+     *  work, it comes [back]. */
+    fun delete(bridge: Bridge, path: String, here: () -> Unit, back: () -> Unit) {
+        val document = shelf.find(top(bridge), path)
+        if (document == null) here()
+        else {
+            if (Deed.DELETE !in shelf.look(document).allows) throw FolderRefused()
+            val known = baseline(bridge.name).getString(path, null)?.substringAfter('|')
+            check(shelf.digest(document) == known) { tr("Files changed. Compare again.") }
+            here()
+            try {
+                check(shelf.digest(document) == known) { tr("Files changed. Compare again.") }
+                if (!shelf.delete(document)) throw FolderRefused()
+            } catch (error: Exception) { back(); throw error }
+        }
+        // Without these, the file is a new one when it comes back.
+        check(baseline(bridge.name).edit().remove(path).commit())
+        stamps(bridge.name).edit().remove(path).apply()
+    }
+    fun createFolder(bridge: Bridge, path: String, here: () -> Unit) {
+        val top = top(bridge)
+        val before = shelf.find(top, path)
+        val made = shelf.folderAt(top, path)
+        try { here() } catch (error: Exception) {
+            if (before == null) runCatching { if (shelf.inside(made).isEmpty()) shelf.delete(made) }
+            throw error
+        }
+    }
+    fun deleteFolder(bridge: Bridge, path: String, here: () -> Unit, back: () -> Unit) {
+        val folder = shelf.find(top(bridge), path) ?: return here()
+        // A provider deletes what is in a folder with it, also files that this app does not show.
+        fun empty() = check(shelf.inside(folder).isEmpty()) { tr("Only empty folders can be deleted.") }
+        empty()
+        if (Deed.DELETE !in shelf.look(folder).allows) throw FolderRefused()
+        here()
+        try {
+            empty()
+            if (!shelf.delete(folder)) throw FolderRefused()
+        } catch (error: Exception) { back(); throw error }
+    }
+
     private fun publish(folder: Uri, old: DocumentFile?, name: String,
                         source: File, expected: String, previous: String?) {
         val rename = DocumentsContract.Document.FLAG_SUPPORTS_RENAME

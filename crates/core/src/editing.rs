@@ -912,7 +912,17 @@ mod table {
                 false,
             ));
         }
-        Some(Landing::Cell(from, to, false))
+        // Words that end a cell, and links after them, keep a space between them.
+        let words = found.iter().find(|cell| {
+            from == to
+                && !cell.is_empty()
+                && cell.end <= caret
+                && line[cell.end..caret].trim().is_empty()
+        });
+        Some(match words {
+            Some(words) => Landing::Cell(start + words.end, start + words.end, true),
+            None => Landing::Cell(from, to, false),
+        })
     }
 
     /// Adds, removes and aligns rows and columns around the caret.
@@ -1342,8 +1352,9 @@ mod tests {
             (
                 "T| x‸ | y |",
                 "![[1|60]]\n![[2]]",
-                "T| x![[1\\|60]] ![[2]]‸ | y |",
+                "T| x ![[1\\|60]] ![[2]]‸ | y |",
             ),
+            ("T| x ‸| y |", "![[1]]", "T| x ![[1]]‸ | y |"),
             ("T| ‸ | y |", "![[1]]", "T| ![[1]]‸ | y |"),
             (
                 "T| x | y |‸\n| z | |",

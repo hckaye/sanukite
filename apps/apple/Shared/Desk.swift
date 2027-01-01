@@ -1557,8 +1557,11 @@ extension EditorLink {
             guard typing, let tag = Markdown.tagLine(in: source, caret: caret), !looks.isCode(tag.mark) else { return Matches() }
             let letters = NSRange(location: tag.mark + 1, length: caret - tag.mark - 1)
             let name = Matches(typed: source.substring(with: letters), mark: tag.mark)
-            guard !refuses(name), let answer = try? await core.get(TagCandidates.self, "tagCandidates",
-                ["line": tag.line, "path": note.path, "limit": 8]), !answer.tags.isEmpty else { return name }
+            var request: [String: Any] = ["line": tag.line, "path": note.path, "limit": 8]
+            // Only the unsaved text tells which tags the note itself has.
+            if text.utf16.count <= 200_000 { request["text"] = text }
+            guard !refuses(name), let answer = try? await core.get(TagCandidates.self, "tagCandidates", request),
+                  !answer.tags.isEmpty else { return name }
             return Matches(found: answer.items, typed: answer.typed, mark: tag.mark)
         }
         let name = Matches(typed: query, mark: begin)

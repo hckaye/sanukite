@@ -448,7 +448,8 @@ struct Editor: UIViewRepresentable {
         }
         /// Opens the link at a place, or ticks its task.
         private func follow(_ index: Int) -> Bool {
-            guard let view else { return false }
+            // The places of an older page are no longer those of the text.
+            guard let view, reading == nil || desk.pageIsCurrent else { return false }
             let parsed = reading?.markdown ?? desk.structure
             if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
                 desk.resolve(link.target)
@@ -838,7 +839,7 @@ struct Editor: UIViewRepresentable {
         }
         func decorate(force: Bool = true, keepingCaret: Bool? = nil) {
             guard let view, view.markedTextRange == nil, document == desk.document,
-                  force || desk.looksReady || desk.mode == .source else { return }
+                  force || reading != nil || desk.looksReady || desk.mode == .source else { return }
             let storage = view.textStorage
             let target = painted.update(text: storage.mutableString, force: force) {
                 let rect = view.bounds
@@ -871,7 +872,9 @@ struct Editor: UIViewRepresentable {
         }
         private func paint(_ window: NSRange, in storage: NSTextStorage) {
             guard let view else { return }
-            let markdown = mode != .source && desk.looksReady ? (reading?.markdown ?? desk.structure) : nil
+            // A page with other notes brings its own looks. They belong to exactly its text, also while the looks of a
+            // tick are on their way.
+            let markdown: Markdown? = mode == .source ? nil : reading?.markdown ?? (desk.looksReady ? desk.structure : nil)
             // A block is drawn, or shows its source, as a whole.
             let window = mode == .live ? markdown?.whole(window, in: storage.mutableString) ?? window : window
             let plain = typography.apply(to: storage, in: window, markdown: markdown,

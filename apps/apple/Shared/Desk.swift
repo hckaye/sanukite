@@ -234,7 +234,11 @@ extension EditorLink {
     /// The list of the changes opens on those that were approved.
     private(set) var approvalsFirst = false
     @Published var mode = Editing.live {
-        didSet { if mode != .read { written = mode } }
+        didSet {
+            if mode != .read { written = mode }
+            // The reading view alone begins with the text as it is now.
+            else if reading != nil && !pageIsCurrent { reading = nil }
+        }
     }
     /// The view that the note was written in last, for the way back from the reading view.
     private var written = Editing.live
@@ -277,7 +281,8 @@ extension EditorLink {
     /// The text that they belong to.
     private var parsedText = ""
     @Published var reading: EmbeddedReading?
-    /// The change of the text that the reading view has already, although the looks of it are still on their way.
+    /// The change of the text that the reading view has already. Beside the text, an older page stays until the next
+    /// one is ready, so that other notes do not come and go with every pause in the typing.
     private var readRevision = -1
     @Published private(set) var searchPosition = SearchPosition(query: "")
     @Published private(set) var searching = false
@@ -1141,20 +1146,26 @@ extension EditorLink {
     func changed() {
         idle?.cancel()
         analysis?.cancel()
-        if reading != nil { reading = nil }
+        if reading != nil && !showsBeside { reading = nil }
         part.forget()
         revision += 1
         if !dirty { dirty = true }
         if status != "Editing" { status = "Editing" }
     }
-    /// A task was ticked. The reading view keeps its place, and shows it at once.
+    /// A page with the text as it is now: a new one, or the same one with another tick, which keeps its place.
     func keepReading(_ page: EmbeddedReading?) {
         guard let page else { return }
         reading = page
         readRevision = revision
     }
-    /// The reading view waits for the looks of the text that it shows.
-    var keepsReading: Bool { readRevision == revision && !looksReady && (mode == .read || isSplit) }
+    /// The reading view has the text as it is now.
+    var pageIsCurrent: Bool { readRevision == revision }
+    /// The reading view stands beside text that somebody writes in.
+    private var showsBeside: Bool { isSplit && mode != .read }
+    /// The reading view waits for the looks of the text.
+    var keepsReading: Bool {
+        showsBeside ? composing || !annotationsReady : mode == .read && pageIsCurrent && !looksReady
+    }
     func snapshot(_ text: String, marked: Bool) {
         composing = marked
         source = text
@@ -1425,6 +1436,8 @@ extension EditorLink {
                 if let place = sought { unfold(around: place) }
                 sought = nil
                 paint += 1
+                // Without a link there is no other note that the page would wait for.
+                if reading != nil, !pageIsCurrent, embedRequest == nil { reading = nil }
                 checkLinks()
                 recount()
                 if let heading { followHeading(heading, remember: false); return }

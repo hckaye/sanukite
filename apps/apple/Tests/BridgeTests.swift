@@ -3384,12 +3384,24 @@ final class BridgeTests: XCTestCase {
         await desk.loadEmbeds()
         let page = try XCTUnwrap(desk.reading)
         XCTAssertTrue(page.text.contains("海の記録"))
+        let reader = UITextView(usingTextLayoutManager: true), shown = Editor.Coordinator(desk, preview: false)
+        reader.text = page.text
+        shown.view = reader
+        shown.document = desk.document
+        shown.mode = .read
         let box = try XCTUnwrap(desk.structure.box(onLineOf: (source as NSString).range(of: "二つ").location, in: source as NSString))
         XCTAssertTrue(desk.toggleTask(at: box))
         // The box is ticked at once, and the other note stays between the lines.
         let ticked = page.text.replacingOccurrences(of: "- [ ] 二つ", with: "- [x] 二つ")
         XCTAssertEqual(desk.reading?.text, ticked)
         XCTAssertNil(desk.embedRequest)
+        // The looks of the page are there before those of the new text.
+        XCTAssertFalse(desk.looksReady)
+        shown.reading = desk.reading
+        reader.textStorage.become(ticked)
+        shown.decorate()
+        let mark = (ticked as NSString).range(of: "[x]").location
+        XCTAssertEqual(reader.textStorage.attribute(.glyph, at: mark, effectiveRange: nil) as? String, "☑")
         await desk.loadEmbeds()
         XCTAssertEqual(desk.reading?.text, ticked)
         try await settle { desk.embedRequest?.indexing == false }
@@ -3461,6 +3473,63 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(history.first?.version, created.version)
         let restored = try await core.get(Note.self, "undo", ["id": proposal.id])
         XCTAssertEqual(restored.text, source)
+    }
+
+    @MainActor
+    func testOtherNotesStayBesideTheTextWhileSomebodyWrites() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = Desk(), editor = InsertRecorder()
+        desk.core = Core(root: root, external: false)
+        for (name, text) in [("海.md", "海の記録\n"), ("旅.md", "![[海]]\n")] {
+            try await desk.core.run("save", ["path": name, "text": text, "version": ""])
+        }
+        try await desk.core.run("index")
+        desk.ready = true
+        desk.go("旅.md")
+        try await waitForDesk(desk)
+        desk.editor = editor
+        desk.mode = .live
+        desk.splitPreview = true
+        func settle(_ line: UInt = #line, _ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), line: line)
+        }
+        func write(_ text: String) {
+            desk.changed()
+            desk.snapshot(text, marked: false)
+        }
+        try await settle { desk.embedRequest?.indexing == false }
+        await desk.loadEmbeds()
+        let page = try XCTUnwrap(desk.reading)
+        XCTAssertTrue(page.text.contains("海の記録"))
+        // The old page stays until the next one is ready.
+        desk.changed()
+        XCTAssertNil(desk.embedRequest)
+        await desk.loadEmbeds()
+        XCTAssertEqual(desk.reading?.id, page.id)
+        desk.snapshot("![[海]]\n続き\n", marked: false)
+        try await settle { desk.embedRequest?.indexing == false }
+        XCTAssertEqual(desk.reading?.id, page.id)
+        XCTAssertFalse(desk.pageIsCurrent)
+        await desk.loadEmbeds()
+        XCTAssertTrue(desk.pageIsCurrent)
+        XCTAssertEqual(desk.reading?.text.contains("海の記録\n続き"), true)
+        desk.mode = .read
+        XCTAssertNotNil(desk.reading)
+        desk.mode = .live
+        // Alone on the screen, an old page would be taken for the note.
+        write("![[海]]\n続き\nまた\n")
+        XCTAssertNotNil(desk.reading)
+        desk.mode = .read
+        XCTAssertNil(desk.reading)
+        desk.mode = .live
+        try await settle { desk.embedRequest?.indexing == false }
+        await desk.loadEmbeds()
+        XCTAssertNotNil(desk.reading)
+        write("続き\n")
+        try await settle { desk.reading == nil }
     }
 
     func testLinkCandidatesCoverNotesAliasesAndHeadings() async throws {

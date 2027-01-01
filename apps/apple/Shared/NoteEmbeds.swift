@@ -236,7 +236,7 @@ extension Desk {
             if reading != nil && !keepsReading { reading = nil }
             return
         }
-        if request.indexing && reading != nil { return }
+        if request.indexing && reading != nil && pageIsCurrent { return }
         let current = core, path = note.path, parsed = structure, body = source
         let result = await Task.detached(priority: .userInitiated) { () -> EmbeddedReading? in
             let text = body as NSString
@@ -246,6 +246,6 @@ extension Desk {
             return EmbeddedReading(source: text, parsed: parsed, links: links, previews: previews)
         }.value
         guard !Task.isCancelled, request == embedRequest else { return }
-        reading = result
+        if let result { keepReading(result) } else { reading = nil }
     }
 }

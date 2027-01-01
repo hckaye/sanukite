@@ -642,7 +642,8 @@ struct Editor: NSViewRepresentable {
         func activate(at index: Int, command: Bool) -> Bool {
             guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,
                   desk.annotationsReady, !view.hasMarkedText() else { return false }
-            guard let text = view.textStorage?.mutableString else { return false }
+            // The places of an older page are no longer those of the text.
+            guard let text = view.textStorage?.mutableString, reading == nil || desk.pageIsCurrent else { return false }
             let parsed = reading?.markdown ?? desk.structure
             if preview || desk.mode != .source, parsed.taskAt(index, in: text) != nil {
                 return desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)
@@ -779,7 +780,7 @@ struct Editor: NSViewRepresentable {
         }
         func decorate(force: Bool = true, keepingCaret: Bool? = nil) {
             guard let view, !view.hasMarkedText(), let storage = view.textStorage, document == desk.document,
-                  force || desk.looksReady || desk.mode == .source else { return }
+                  force || reading != nil || desk.looksReady || desk.mode == .source else { return }
             let target = painted.update(text: storage.mutableString, force: force) {
                 let rect = view.visibleRect
                 return (view.characterIndexForInsertion(at: NSPoint(x: rect.minX, y: rect.minY)),
@@ -808,7 +809,9 @@ struct Editor: NSViewRepresentable {
         }
         private func paint(_ window: NSRange, in storage: NSTextStorage) {
             guard let view else { return }
-            let markdown = mode != .source && desk.looksReady ? (reading?.markdown ?? desk.structure) : nil
+            // A page with other notes brings its own looks. They belong to exactly its text, also while the looks of a
+            // tick are on their way.
+            let markdown: Markdown? = mode == .source ? nil : reading?.markdown ?? (desk.looksReady ? desk.structure : nil)
             // A block is drawn, or shows its source, as a whole.
             let window = mode == .live ? markdown?.whole(window, in: storage.mutableString) ?? window : window
             // A page whose long lines do not wrap has no width. What is drawn then takes that of the window.

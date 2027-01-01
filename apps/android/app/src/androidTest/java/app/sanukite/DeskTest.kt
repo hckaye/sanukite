@@ -939,6 +939,50 @@ class DeskTest {
         }
     }
 
+    /** A finger comes down at the first of these heights, is at the next ones 10 ms apart, and leaves. */
+    private fun NativeEditor.finger(across: Float, heights: List<Float>) {
+        val down = SystemClock.uptimeMillis()
+        fun send(action: Int, step: Int) {
+            val touch = MotionEvent.obtain(down, down + 10L * step, action, across, heights[step.coerceAtMost(heights.lastIndex)], 0)
+            dispatchTouchEvent(touch)
+            touch.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN, 0)
+        for (step in 1..heights.lastIndex) send(MotionEvent.ACTION_MOVE, step)
+        send(MotionEvent.ACTION_UP, heights.size)
+    }
+
+    @Test fun aFlickCarriesThePageOnUntilAFingerStopsIt() {
+        val text = (1..600).joinToString("\n") { "行 $it" }
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            try {
+                for (next in listOf(Mode.LIVE, Mode.READ)) {
+                    onMain { desk.mode = next; desk.jump(0) }
+                    // Until then the editor holds the place that it jumped to.
+                    Thread.sleep(1500)
+                    val (width, height) = onMain { editor.width to editor.height }
+                    val way = List(11) { height * (.7f - .03f * it) }
+                    val start = onMain { editor.scrollY }
+                    val dragged = onMain { editor.finger(width / 2f, way + List(20) { way.last() }); editor.scrollY }
+                    assertTrue("The page follows the finger in $next", dragged > start)
+                    Thread.sleep(500)
+                    assertEquals("A finger that rests before it leaves throws nothing in $next", dragged, onMain { editor.scrollY })
+                    val left = onMain { editor.finger(width / 2f, way); editor.scrollY }
+                    until("a page that goes further than the finger in $next", 5) { onMain { editor.scrollY > left + height / 3 } }
+                    val stopped = onMain { editor.finger(width / 2f, listOf(height / 2f, height / 2f)); editor.scrollY }
+                    Thread.sleep(500)
+                    assertEquals("A finger stops it in $next", stopped, onMain { editor.scrollY })
+                    onMain { editor.finger(width / 2f, way); desk.jump(0) }
+                    Thread.sleep(1500)
+                    assertTrue("A jump ends it in $next", onMain { editor.scrollY < height / 3 })
+                }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
     @Test fun theSourceAndTheReadingViewBesideItLeadEachOther() {
         val text = (1..200).joinToString("\n") { if (it % 9 == 0) "## 見出し $it" else "本文 $it の **太字**" }
         withNote(text) { desk, editor, _ ->
@@ -1125,6 +1169,67 @@ class DeskTest {
         }
     }
 
+    @Test fun aTabThatIsLeftLetsGoOfItsPicturesAndShowsThemAgain() {
+        val picture = "図-" + UUID.randomUUID() + ".png"
+        withNote("朝\n\n![[$picture]]\n") { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val path = onMain { desk.note.path }
+            val image = File(file.parentFile, picture)
+            fun shown() = onMain { editor.text.getSpans(0, editor.length(), PictureSpan::class.java).firstOrNull { it.bitmap != null } }
+            try {
+                image.outputStream().use { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+                onMain { desk.refreshLibrary() }
+                for (next in listOf(Mode.LIVE, Mode.READ)) {
+                    onMain { desk.mode = next }
+                    until("the picture in $next") { shown() != null }
+                    Thread.sleep(500)
+                    val span = shown()!!
+                    onMain { desk.go() }
+                    until("a blank note") { onMain { !desk.busy && desk.note.version.isEmpty() && editor.length() == 0 } }
+                    assertEquals("The tab keeps the picture of $next", null, onMain { span.bitmap })
+                    onMain { desk.go(path) }
+                    until("the note again") { onMain { !desk.busy && desk.note.path == path } }
+                    until("the picture again in $next") { shown() != null }
+                }
+            } finally {
+                image.delete()
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
+    @Test fun aTapOpensTheOneOfTwoPicturesOnALineThatItTouches() {
+        val names = List(2) { "図-" + UUID.randomUUID() + ".png" }
+        withNote(names.joinToString(" ", postfix = "\n") { "![[$it|40]]" }) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val files = names.map { File(file.parentFile, it) }
+            fun pictures() = editor.text.getSpans(0, editor.length(), PictureSpan::class.java).sortedBy { editor.text.getSpanStart(it) }
+            try {
+                for (next in files) next.outputStream().use { Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+                onMain { desk.refreshLibrary(); desk.mode = Mode.READ }
+                until("both pictures") { onMain { pictures().count { it.bitmap != null } == 2 } }
+                // Until then the editor holds its place.
+                Thread.sleep(1000)
+                for (which in listOf(1, 0)) {
+                    onMain {
+                        val lines = editor.layout
+                        val start = editor.text.getSpanStart(pictures()[which])
+                        assertEquals("They share a line", 0, lines.getLineForOffset(start))
+                        val y = editor.totalPaddingTop - editor.scrollY + lines.getLineBottom(0) / 2f
+                        editor.finger(editor.totalPaddingLeft + lines.getPrimaryHorizontal(start) + 8f, listOf(y))
+                    }
+                    until("the picture") { onMain { !desk.busy && desk.panel == Panel.ATTACHMENT } }
+                    assertEquals(names[which], onMain { desk.attachment?.file?.name })
+                    onMain { desk.closePanel() }
+                    until("the note") { onMain { desk.panel == Panel.CLOSED && editor.isEnabled } }
+                }
+            } finally {
+                files.forEach { it.delete() }
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
     @Test fun theReadingViewLoadsPicturesAndNotesAsTheyComeNear() {
         val id = UUID.randomUUID().toString()
         val text = (1..30).joinToString("\n\n") { "$it\n\n![[図-$id-$it.png|200]]\n\n![[旅-$id-$it]]" } + "\n"
@@ -1154,6 +1259,37 @@ class DeskTest {
                 until("the memory of those far away", 10) { onMain { pictures().count { it.bitmap != null } < 30 } }
                 assertEquals(text, onMain { editor.text.toString() })
                 assertFalse(onMain { desk.dirty })
+            } finally {
+                files.forEach { it.delete() }
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
+    @Test fun manyLargePicturesNearbyStayWithinTheirMemory() {
+        val id = UUID.randomUUID().toString()
+        val text = (1..30).joinToString(" ") { "![[図-$id-$it.png|40]]" } + "\n"
+        withNote(text) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val files = (1..30).map { File(file.parentFile, "図-$id-$it.png") }
+            fun pictures() = editor.text.getSpans(0, editor.length(), PictureSpan::class.java).toList()
+            try {
+                val large = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888)
+                files.first().outputStream().use { large.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                files.drop(1).forEach { files.first().copyTo(it) }
+                onMain { desk.refreshLibrary(); desk.mode = Mode.READ }
+                var most = 0L
+                until("a place for every picture") {
+                    val (count, bytes) = onMain { pictures().size to pictures().mapNotNull { it.bitmap }.sumOf { it.allocationByteCount.toLong() } }
+                    most = maxOf(most, bytes)
+                    count == 30
+                }
+                until("the pictures that fit") { onMain { pictures().count { it.bitmap != null } >= 3 } }
+                Thread.sleep(1000)
+                val drawn = onMain { pictures().mapNotNull { it.bitmap } }
+                most = maxOf(most, drawn.sumOf { it.allocationByteCount.toLong() })
+                assertTrue("$most bytes", most <= PICTURE_MEMORY)
+                assertTrue("Some are there", drawn.size >= 3)
             } finally {
                 files.forEach { it.delete() }
                 onMain { desk.mode = mode; desk.refreshLibrary() }

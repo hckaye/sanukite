@@ -36,6 +36,15 @@ class ScrollingTest {
         assertEquals(0, Aim.Below(-20).at(0))
     }
 
+    @Test fun aFlickGoesOnTheWayOfTheFingerAndOtherTouchesDoNot() {
+        assertEquals("The finger goes up and the page on down", 2400, flick(-2400.4f, least = 150, moved = 300, caret = false))
+        assertEquals(-900, flick(900f, least = 150, moved = -40, caret = false))
+        assertEquals("It turned back at the end", 900, flick(-900f, least = 150, moved = -40, caret = false))
+        assertEquals("Too slow", 0, flick(149f, least = 150, moved = -40, caret = false))
+        assertEquals("The page is at its end", 0, flick(-2400f, least = 150, moved = 0, caret = false))
+        assertEquals("The finger marked words or took the caret along", 0, flick(-2400f, least = 150, moved = 300, caret = true))
+    }
+
     @Test fun aLineIsHeldUntilNothingMovedForAWhile() {
         val hold = Hold(Spot(12, 340))
         assertEquals(12 to Aim.Below(340), hold.line to hold.aim)

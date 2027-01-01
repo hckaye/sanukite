@@ -137,6 +137,7 @@ pub fn target_key(value: &str) -> String {
 
 mod code;
 mod comments;
+pub(crate) mod emphasis;
 mod layout;
 pub mod metadata;
 mod references;
@@ -265,7 +266,9 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
     let mut options = options();
     // The index keeps every link and tag. Only a reading view turns a formula into a picture.
     options.set(Options::ENABLE_MATH, layout.is_some());
-    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+    let read = emphasis::readable(text);
+    for event in Parser::new_ext(&read, options).into_offset_iter() {
+        let (event, range) = emphasis::original(text, &read, event);
         if let Some(layout) = &mut layout {
             layout.event(&event, &range);
         }

@@ -311,6 +311,35 @@ fn properties_have_names() {
 }
 
 #[test]
+fn bold_ends_beside_a_sign_where_words_have_no_spaces() {
+    for (text, bold, said) in [
+        (
+            "**締切は1月20日（水）**まで",
+            "**締切は1月20日（水）**",
+            "締切は1月20日（水）まで",
+        ),
+        ("**「引用」**です", "**「引用」**", "「引用」です"),
+        (
+            "今日は**「引用」**です",
+            "**「引用」**",
+            "今日は「引用」です",
+        ),
+        ("値は**`x`**で", "**`x`**", "値はxで"),
+        ("**[海](b.md)**へ", "**[海](b.md)**", "海へ"),
+        ("**완료(끝)**입니다", "**완료(끝)**", "완료(끝)입니다"),
+    ] {
+        assert_eq!(spans(text, "strong"), [bold], "{text}");
+        assert_eq!(read(text), said, "{text}");
+    }
+    let text = "一つ目は**（水）**まで、二つ目は**（木）**まで。~~「無し」~~と `日**「` と 5*3*2\n";
+    assert_eq!(spans(text, "strong"), ["**（水）**", "**（木）**"]);
+    assert_eq!(spans(text, "strike"), ["~~「無し」~~"]);
+    assert_eq!(spans(text, "code"), ["`日**「`"]);
+    let doc = parse("# 第**（一）**章\n");
+    assert_eq!(doc["headings"][0]["plain"], "第（一）章");
+}
+
+#[test]
 fn comments_of_html_are_comments_too() {
     let text = "a <!-- b --> c\n\n<!--\n[[無い]]\n-->\n\n`<!-- d -->`\n";
     let doc = parse(text);

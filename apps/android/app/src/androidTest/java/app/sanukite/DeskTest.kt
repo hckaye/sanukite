@@ -1676,7 +1676,14 @@ class DeskTest {
             val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
             until("the note") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "# 原本\n" } }
             file.writeText("# ほかのアプリの内容\n")
-            onMain { editor.append("手元の行"); editor.snapshot(); desk.go() }
+            onMain { editor.append("手元の行"); editor.snapshot(); desk.saveNow() }
+            until("the word about the save") { onMain { desk.failure.action != null } }
+            val said = onMain { desk.problem }
+            onMain { desk.exportPdf() }
+            until("the PDF") { onMain { !desk.makingPdf } }
+            onMain { checkNotNull(desk.pdf).file.delete(); desk.pdf = null }
+            assertEquals("A PDF does not take the word away", said to true, onMain { desk.problem to (desk.failure.action != null) })
+            onMain { desk.go() }
             until("another note") { onMain { !desk.busy && desk.note.version.isEmpty() } }
             assertTrue(onMain { desk.failure.action } != null)
             assertEquals("# ほかのアプリの内容\n", file.readText())

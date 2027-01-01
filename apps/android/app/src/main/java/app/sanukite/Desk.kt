@@ -360,6 +360,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var problem: String
         get() = failure.text
         set(value) { failure = Notice(value) }
+    /** A new try takes away what went wrong before, but not what still waits for the person, such as text that is not saved. */
+    private fun forgetProblem() { if (failure.action == null) problem = "" }
     var news by mutableStateOf<Notice?>(null)
     private fun inform(text: String, action: String? = null, run: () -> Unit = {}) { news = Notice(text, action, run = run) }
     var note by mutableStateOf(Note("", "", ""), referentialEqualityPolicy())
@@ -2921,13 +2923,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         makingPdf = true
         task {
             try {
-                problem = ""
+                forgetProblem()
                 val path = settled(target)
                 val text = source.takeIf { path == note.path }
                 val font = preferences.font
                 val code = preferences.codeFont
                 pdf = io { db -> db.exportPdf(path, text, font, code, app.cacheDir) { preview(db.attachment(it), 2400) } }
-            } finally { makingPdf = false }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (e: Exception) { if (failure.action == null) throw e else inform(e.forDisplay()) }
+            finally { makingPdf = false }
         }
     }
     fun savePdf(made: PdfFile, uri: Uri) = task {
@@ -2941,7 +2945,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** The note is saved first. Then the files are copied beside the page, and people write and look around as before. */
     fun export(uri: Uri) = transition {
         if (exporting) return@transition
-        problem = ""
+        forgetProblem()
         stopsExport = false
         exported = 0 to 0
         val from = vault

@@ -2917,6 +2917,38 @@ final class BridgeTests: XCTestCase {
         XCTAssertNotNil(PdfFile.png(pixel))
         XCTAssertNil(PdfFile.png(Data("x".utf8)))
     }
+
+    func testASharedPictureKeepsItsSizeUpToTheLimit() throws {
+        // Grain, because an even colour needs hardly any bytes.
+        let width = 3000, height = 40
+        var state: UInt32 = 7
+        let grain = Data((0..<width * height).map { _ -> UInt8 in
+            state = state &* 1_664_525 &+ 1_013_904_223
+            return UInt8(state >> 24)
+        })
+        let provider = try XCTUnwrap(CGDataProvider(data: grain as CFData))
+        let image = try XCTUnwrap(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let drawn = NSMutableData()
+        let target = try XCTUnwrap(CGImageDestinationCreateWithData(drawn, "public.tiff" as CFString, 1, nil))
+        CGImageDestinationAddImage(target, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        func longest(_ png: Data) throws -> Int {
+            XCTAssertEqual(AttachmentSource.kind(of: png), "png")
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+            return try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)).width
+        }
+        let whole = try XCTUnwrap(PdfFile.png(drawn as Data, within: AttachmentSource.largest))
+        XCTAssertEqual(try longest(whole), width)
+        let limit = whole.count / 2, smaller = try XCTUnwrap(PdfFile.png(drawn as Data, within: limit))
+        XCTAssertLessThanOrEqual(smaller.count, limit)
+        let side = try longest(smaller)
+        XCTAssertTrue(side > 1000 && side < width, String(side))
+        // A page of a PDF needs no more than this.
+        XCTAssertEqual(try longest(try XCTUnwrap(PdfFile.png(drawn as Data))), 2400)
+    }
+
     @MainActor
     func testReadingViewDrawsFormulasAndCallouts() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

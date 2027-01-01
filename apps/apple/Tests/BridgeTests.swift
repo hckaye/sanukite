@@ -1,3 +1,4 @@
+import AuthenticationServices
 import ImageIO
 import PDFKit
 import SwiftUI
@@ -4144,6 +4145,12 @@ final class BridgeTests: XCTestCase {
         desk.problem = "ほかのこと"
         desk.syncWorked()
         XCTAssertEqual(desk.problem, "ほかのこと")
+    }
+
+    func testClosingTheBrowserOfASignInIsNoError() {
+        XCTAssertTrue(ASWebAuthenticationSessionError(.canceledLogin).closesSignIn)
+        XCTAssertFalse(ASWebAuthenticationSessionError(.presentationContextInvalid).closesSignIn)
+        XCTAssertFalse(Failure("遠い").closesSignIn)
     }
 
     @MainActor

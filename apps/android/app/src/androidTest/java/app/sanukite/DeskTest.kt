@@ -515,6 +515,16 @@ class DeskTest {
             assertTrue(onMain { editor.inTable })
             assertTrue(onMain { editor.format("rowBelow") })
             assertEquals("1. 朝\n2. 昼\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n|  |  |\n", onMain { editor.text.toString() })
+            // Enter with a cell selected goes to the next row and leaves the words as they are.
+            onMain { editor.setSelection(editor.text.indexOf("1 | 2"), editor.text.indexOf("1 | 2") + 1) }
+            val rows = onMain { editor.text.toString() }
+            assertTrue(onMain { editor.onKeyDown(KeyEvent.KEYCODE_ENTER, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)) })
+            assertEquals(rows to rows.indexOf("|  |") + 2, onMain { editor.text.toString() to editor.selectionEnd })
+            caret("| a")
+            onMain { desk.news = null; editor.changeTable(TableEdit.ROW_DELETE) }
+            assertEquals(tr("The heading row cannot be deleted.") to rows, onMain { desk.news?.text to editor.text.toString() })
+            onMain { desk.news = null }
+            caret("| 1")
             settled()
             assertTrue(onMain { editor.format("alignRight") })
             onMain { repeat(2) { editor.onTextContextMenuItem(android.R.id.undo) } }

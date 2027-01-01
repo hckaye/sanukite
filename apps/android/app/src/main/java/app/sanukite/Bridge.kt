@@ -245,9 +245,10 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             it.getString("target") to note
         }
 
-    /** Notes, aliases and headings for the text typed after "[[". Unsaved [text] supplies own headings. */
-    fun linkCandidates(query: String, path: String, text: String?): List<Candidate> {
-        val input = mutableListOf<Pair<String, Any>>("query" to query, "path" to path, "limit" to 8)
+    /** Notes, aliases and headings for the text typed after "[[", as a row of a [table] can hold them. Unsaved [text]
+     *  supplies own headings. */
+    fun linkCandidates(query: String, path: String, text: String?, table: Boolean = false): List<Candidate> {
+        val input = mutableListOf<Pair<String, Any>>("query" to query, "path" to path, "limit" to 8, "table" to table)
         if (text != null) input += "text" to text
         return list("linkCandidates", *input.toTypedArray()).objects().map {
             Candidate(it.getString("insert"), it.getString("label"), it.getString("detail"))

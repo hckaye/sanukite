@@ -294,6 +294,34 @@ class EditingTest {
         for (line in listOf("", "   ", "文章", "2026年", "2026", ".", "# 題", "(1)")) assertFalse(line, startsWithMarker(line))
     }
 
+    @Test fun enterAsksTheCoreForAPartOfOneRowThatIsSelected() {
+        val text = "前 | 後\n  | a | b |\n| --- | --- |\n- 卵"
+        fun asks(from: String, to: String) = enterAsks(text, text.indexOf(from), text.indexOf(to) + to.length)
+        assertTrue(asks("a", "a"))
+        assertTrue("The whole row", asks("  | a", "b |"))
+        assertFalse("Two rows", asks("b |", "| ---"))
+        assertFalse("A line break takes the place of other words", asks("前", "前") || asks("卵", "卵"))
+        assertTrue(enterAsks(text, text.length, text.length))
+        assertTrue("The last line has no end", enterAsks("| a", 2, 3))
+        assertFalse(enterAsks("| a", 0, 0))
+        assertEquals(listOf(false, true, true, false), listOf(0, 7, 12, text.length).map { inRow(text, it) })
+    }
+
+    @Test fun aLinkInARowKeepsItsCellTogether() {
+        fun completed(text: String, insert: String) = text.indexOf('‸').let { at ->
+            val plain = text.replace("‸", "")
+            completedLink(plain, at, insert)?.let { plain.replaceRange(it.start, it.end, it.value) }
+        }
+        assertEquals("| [[旅\\|京都]] |", completed("| [[き‸ |", "旅\\|京都"))
+        assertEquals("The words of the link stay", "| [[旅\\|古都]] |", completed("| [[き‸\\|古都]] |", "旅\\|京都"))
+        assertEquals("| [[旅\\|古都]] |", completed("| [[き‸\\|古都]] |", "旅"))
+        assertEquals("[[旅|古都]]", completed("[[き‸|古都]]", "旅|京都"))
+        fun words(text: String, part: String) = text.indexOf(part).let { linkWords(text, it, it + part.length) }
+        assertEquals("旅\\|京都", words("| 旅|京都 |", "旅|京都"))
+        assertEquals("旅\\|京都", words("| 旅\\|京都 |", "旅\\|京都"))
+        assertEquals("旅|京都", words("旅|京都", "旅|京都"))
+    }
+
     @Test fun wordsAndCharactersAreCountedWithoutMarksAndLineBreaks() {
         assertEquals(0 to 0, countText(""))
         assertEquals(3 to 15, countText("one, two\nthree 😀"))

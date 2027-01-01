@@ -1552,11 +1552,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** After Esc, Tab moves the focus. A keyboard alone could not reach the bars around the text otherwise. */
     private var tabLeaves = false
     private fun continueList(): Boolean {
-        if (!desk.preferences.smartLists || !isEnabled || hasSelection() || selectionStart <= 0 ||
+        if (!desk.preferences.smartLists || !isEnabled || selectionStart < 0 ||
             composing || showing == Mode.READ || desk.panel != Panel.CLOSED) return false
-        val start = text.lastIndexOf('\n', selectionStart - 1) + 1
-        return selectionStart - start <= 4096 &&
-            startsWithMarker(TextUtils.substring(text, start, selectionStart)) && format("enter")
+        return enterAsks(text, minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd)) && format("enter")
     }
     /** Runs one of the commands of the core on the lines of the selection. False where the key keeps its own meaning. */
     fun format(action: String): Boolean {
@@ -1591,8 +1589,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private fun runTable(item: MenuItem): Boolean {
         if (item.groupId != R.id.table_commands) return false
         val edit = TableEdit.entries.getOrNull(item.itemId - 1) ?: return false
-        format(edit.action)
+        changeTable(edit)
         return true
+    }
+    /** Changes the rows or the columns around the caret, and says why when nothing would be left. */
+    internal fun changeTable(edit: TableEdit) {
+        if (!format(edit.action) && edit.refusal != null && inTable) desk.news = Notice(tr(edit.refusal))
     }
     /** A mouse opens this menu. Android asks for it before every other menu as well, and only then has no items of its own. */
     override fun onCreateContextMenu(menu: ContextMenu) {
@@ -1609,7 +1611,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (showing == Mode.READ || !isEnabled) return
         val start = minOf(selectionStart, selectionEnd)
         val end = maxOf(selectionStart, selectionEnd)
-        val selected = TextUtils.substring(text, start, end)
+        val selected = linkWords(text, start, end)
         val linked = start >= 2 && end + 2 <= length() && TextUtils.substring(text, start - 2, start) == "[[" &&
             TextUtils.substring(text, end, end + 2) == "]]"
         requestFocus()

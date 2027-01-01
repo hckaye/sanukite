@@ -57,16 +57,23 @@ internal fun touchedBeside(text: CharSequence, from: Int, to: Int): Pair<Int, Ed
 }
 
 /** The commands for the rows and the columns of a table. [action] is their name in the core. */
-internal enum class TableEdit(val label: String, val action: String) {
+internal enum class TableEdit(val label: String, val action: String, val refusal: String? = null) {
     ROW_ABOVE("Insert row above", "rowAbove"),
     ROW_BELOW("Insert row below", "rowBelow"),
-    ROW_DELETE("Delete row", "rowDelete"),
+    ROW_DELETE("Delete row", "rowDelete", "The heading row cannot be deleted."),
     COLUMN_BEFORE("Insert column before", "columnBefore"),
     COLUMN_AFTER("Insert column after", "columnAfter"),
-    COLUMN_DELETE("Delete column", "columnDelete"),
+    COLUMN_DELETE("Delete column", "columnDelete", "The last column cannot be deleted."),
     LEFT("Align left", "alignLeft"),
     CENTER("Align center", "alignCenter"),
     RIGHT("Align right", "alignRight")
+}
+
+/** Whether a place is in a row of a table that begins with a bar. */
+internal fun inRow(text: CharSequence, at: Int): Boolean {
+    var start = text.lastIndexOf('\n', at - 1) + 1
+    while (start < text.length && (text[start] == ' ' || text[start] == '\t')) start++
+    return start < text.length && text[start] == '|'
 }
 
 /** The lines that the core needs for a command. */
@@ -164,6 +171,14 @@ internal fun startsWithMarker(line: CharSequence): Boolean {
     if (line[start] in "-+*>|") return true
     val end = (start until line.length).firstOrNull { line[it] !in '0'..'9' } ?: return false
     return end > start && line[end] in ".)"
+}
+
+/** Whether the core has to say what Enter does: with the caret in a list, a quote or a table, and with a part of one row
+ *  selected, which a line break would take out of its cell. */
+internal fun enterAsks(text: CharSequence, from: Int, to: Int): Boolean {
+    if (from < to) return inRow(text, from) && text.indexOf('\n', from).let { it < 0 || it >= to }
+    val start = text.lastIndexOf('\n', from - 1) + 1
+    return from > start && from - start <= 4096 && startsWithMarker(text.subSequence(start, from))
 }
 
 /** Words as the system divides them, also in Japanese, and characters without line breaks. */
@@ -383,14 +398,21 @@ fun linkQuery(text: CharSequence, caret: Int): String? {
 }
 
 /** What a chosen candidate makes of the link that is typed before the caret: the part of the text and what takes its place.
- *  Inside a link that is there already, that is the whole link, and the words it shows stay. */
+ *  Inside a link that is there already, that is the whole link, and the words it shows stay. In a table, the bar before them
+ *  has a backslash, or it would end the cell. */
 internal fun completedLink(text: CharSequence, caret: Int, insert: String): PropertyEdit? {
     val start = caret - 2 - (linkQuery(text, caret) ?: return null).length
     val rest = text.subSequence(caret, minOf(text.length, caret + 1000)).toString().substringBefore('\n')
     val close = rest.indexOf("]]")
     if (close < 0 || rest.indexOf("[[").let { it in 0 until close }) return PropertyEdit(start, caret, "[[$insert]]")
     val words = rest.substring(0, close).substringAfter('|', "")
-    return PropertyEdit(start, caret + close + 2, if (words.isEmpty()) "[[$insert]]" else "[[${insert.substringBefore('|')}|$words]]")
+    val target = insert.substringBefore('|').removeSuffix("\\")
+    return PropertyEdit(start, caret + close + 2,
+        if (words.isEmpty()) "[[$insert]]" else "[[$target${if (inRow(text, caret)) "\\|" else "|"}$words]]")
+}
+/** What is selected, as the inside of a link at this place. */
+internal fun linkWords(text: CharSequence, from: Int, to: Int): String = text.substring(from, to).let {
+    if (inRow(text, from)) it.replace(Regex("(?<!\\\\)\\|"), "\\\\|") else it
 }
 
 /** Lowercase extension of a link target without its "#fragment" or "|size" suffix. */

@@ -107,6 +107,10 @@ fn dispatch(r: &Value) -> Result<Value> {
         // to the client.
         let lines = serde_json::from_value(r["lines"].clone())?;
         let tab = r["tab"].as_u64().unwrap_or(4) as usize;
+        if r["action"] == "insert" {
+            let links = field(r, "text")?;
+            return Ok(serde_json::to_value(editing::insert(&lines, links))?);
+        }
         return Ok(serde_json::to_value(editing::edit(
             field(r, "action")?,
             &lines,

@@ -485,3 +485,17 @@ fn addresses_of_the_web_are_found_with_and_without_marks() {
     assert_eq!(doc.links.len(), 1);
     assert!(!doc.spans.iter().any(|s| s.kind == "tag"));
 }
+
+#[test]
+fn a_picture_in_a_cell_goes_by_its_words_or_its_file_and_not_by_its_size() {
+    let cell = |text: &str| {
+        let doc = parse(&format!("| {text} |\n|--|\n"));
+        doc["tables"][0]["rows"][0][0]["text"].clone()
+    };
+    assert_eq!(cell("a ![[図/海.png\\|60]] b"), "a 海.png b");
+    assert_eq!(cell("![60x40](海.png)"), "海.png");
+    assert_eq!(cell("![](図/海.png)"), "海.png");
+    assert_eq!(cell("![[海.png\\|波]]"), "波");
+    assert_eq!(cell("![`波`](海.png) 60"), "波 60");
+    assert_eq!(cell("[[海\\|60]]"), "60");
+}

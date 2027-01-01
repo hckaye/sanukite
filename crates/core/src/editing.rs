@@ -84,6 +84,92 @@ pub fn edit(action: &str, lines: &Lines, tab: usize) -> Option<Lines> {
     ))
 }
 
+/// Links to files or notes, one to a line, that are attached, pasted or dropped at the caret. They
+/// never break the block that they meet: in a row of a table they stay in its cell, and after a
+/// table, a fence, the properties or an embedded note they get a line of their own.
+pub fn insert(lines: &Lines, links: &str) -> Lines {
+    let all = lines.all();
+    let at = lines.before.len();
+    let caret = lines.selected.is_empty();
+    // `gap` stands between what ends there and the links.
+    let below =
+        |end: usize, gap: &str| Lines::new(all[..end].to_owned() + gap + links, "", &all[end..]);
+    let above = |start: usize| {
+        Lines::new(
+            all[..start].to_owned() + links,
+            "",
+            "\n".to_owned() + &all[start..],
+        )
+    };
+    if caret
+        && let Some((open, close)) = properties(&all)
+        && (at <= open || close.contains(&at) || at == close.end)
+    {
+        return below(close.end, "\n");
+    }
+    if let Some(place) = table::landing(lines) {
+        return match place {
+            table::Landing::Below(end, gap) => below(end, &gap),
+            table::Landing::Cell(from, to, space) => {
+                let links = links.split('\n').map(table::escaped).collect::<Vec<_>>();
+                let space = if space { " " } else { "" };
+                Lines::new(
+                    all[..from].to_owned() + space + &links.join(" "),
+                    "",
+                    &all[to..],
+                )
+            }
+        };
+    }
+    let start = lines.before.rfind('\n').map_or(0, |n| n + 1);
+    let end = at + lines.after.find('\n').unwrap_or(lines.after.len());
+    if caret {
+        let line = &all[start..end];
+        let text = line.trim_start_matches([' ', '\t', '>']);
+        let fence = text.starts_with("~~~")
+            || text.starts_with("```") && !text[3..].trim_start_matches('`').contains('`');
+        let embed = text
+            .trim_end()
+            .strip_prefix("![[")
+            .and_then(|text| text.strip_suffix("]]"))
+            .is_some_and(|name| !name.contains("[["));
+        let lead = &line[..line.len() - text.len()];
+        if fence || embed {
+            if at <= start + lead.len() {
+                return if at == start || lead.trim().is_empty() {
+                    above(start)
+                } else {
+                    Lines::new(
+                        all[..at].to_owned() + links,
+                        "",
+                        format!("\n{lead}{}", &all[at..]),
+                    )
+                };
+            }
+            if fence || at >= start + line.trim_end().len() {
+                return below(end, &format!("\n{lead}"));
+            }
+        }
+    }
+    Lines::new(lines.before.clone() + links, "", lines.after.as_str())
+}
+
+// The end of the first line of the properties and the whole last one.
+fn properties(text: &str) -> Option<(usize, Range<usize>)> {
+    let open = text.find('\n')?;
+    if text[..open].trim_end() != "---" {
+        return None;
+    }
+    let mut start = open + 1;
+    for line in text[start..].split_inclusive('\n') {
+        if matches!(line.trim_end(), "---" | "...") {
+            return Some((open, start..start + line.trim_end_matches('\n').len()));
+        }
+        start += line.len();
+    }
+    None
+}
+
 // Items below a new item of a numbered list count on from it.
 fn counted(before: &str, below: &str) -> String {
     let new = before.rsplit('\n').next().unwrap_or("");
@@ -754,6 +840,81 @@ mod table {
         found
     }
 
+    pub enum Landing {
+        /// Below the table that ends here, after this gap.
+        Below(usize, String),
+        /// In a cell, in the place of this text, perhaps with a space before it.
+        Cell(usize, usize, bool),
+    }
+
+    /// A bar in a link would end its cell.
+    pub fn escaped(link: &str) -> String {
+        let mut text = link.to_owned();
+        for at in pipes(link).into_iter().rev() {
+            text.insert(at, '\\');
+        }
+        text
+    }
+
+    /// Where links go that are put into a table or right below it.
+    pub fn landing(lines: &Lines) -> Option<Landing> {
+        let all = lines.all();
+        let (from, to) = (
+            lines.before.len(),
+            lines.before.len() + lines.selected.len(),
+        );
+        if lines.selected.contains('\n') {
+            return None;
+        }
+        let start = all[..from].rfind('\n').map_or(0, |n| n + 1);
+        let end = all[to..].find('\n').map_or(all.len(), |n| to + n);
+        let line = &all[start..end];
+        let row = |line: &&str| !pipes(line).is_empty();
+        let upper: Vec<&str> = all[..start].lines().rev().take_while(row).collect();
+        let lower: Vec<&str> = all[end..].split('\n').skip(1).take_while(row).collect();
+        let gap = |line: &str| {
+            let lead = &line[..lead(line)];
+            format!("\n{}\n{lead}", lead.trim_end())
+        };
+        if pipes(line).is_empty() {
+            // An empty line right below a table: another one keeps the links out of it.
+            let last = upper.first()?;
+            let ends =
+                line[lead(line)..].is_empty() && upper.iter().rev().skip(1).any(|row| divides(row));
+            return ends.then(|| Landing::Below(end, format!("\n{}", &last[..lead(last)])));
+        }
+        let mut rows: Vec<&str> = upper.iter().rev().copied().collect();
+        let mut at = rows.len();
+        rows.push(line);
+        rows.extend(&lower);
+        let skipped = rows.iter().skip(1).position(|line| divides(line))?;
+        at = at.checked_sub(skipped)?;
+        let edges = pipes(line);
+        let found = cells(line);
+        let (first, last) = (found.first()?, found.last()?);
+        let (caret, trimmed) = (from - start, line.trim_end().len());
+        let after = edges.last() == Some(&(trimmed - 1)) && caret >= trimmed;
+        let bottom = end + lower.iter().map(|line| line.len() + 1).sum::<usize>();
+        if from == to && (at == 1 || after && lower.is_empty()) {
+            return Some(Landing::Below(bottom, gap(line)));
+        }
+        if from == to && after {
+            return Some(Landing::Cell(
+                start + last.end,
+                start + last.end,
+                !last.is_empty(),
+            ));
+        }
+        if from == to && edges[0] == lead(line) && caret <= edges[0] {
+            return Some(Landing::Cell(
+                start + first.start,
+                start + first.start,
+                false,
+            ));
+        }
+        Some(Landing::Cell(from, to, false))
+    }
+
     /// Adds, removes and aligns rows and columns around the caret.
     pub fn change(action: &str, above: &str, touched: &Lines, below: &str) -> Option<Lines> {
         let line = touched.all();
@@ -1169,6 +1330,67 @@ mod tests {
             after("columnDelete", "| a‸ | b |\n|---|---|\n| 1 | 2 | 3 |"),
             "| b‸ |\n| --- |\n| 2 | 3 |"
         );
+    }
+
+    #[test]
+    fn links_that_are_dropped_keep_the_block_that_they_meet() {
+        let put = |text: &str, links: &str| show(insert(&parse(text), links));
+        let table = "| a | b |\n|---|---|\n";
+        for (text, links, expected) in [
+            ("one‸ two", "![[1]]\n![[2]]", "one![[1]]\n![[2]]‸ two"),
+            // In a cell.
+            (
+                "T| x‸ | y |",
+                "![[1|60]]\n![[2]]",
+                "T| x![[1\\|60]] ![[2]]‸ | y |",
+            ),
+            ("T| ‸ | y |", "![[1]]", "T| ![[1]]‸ | y |"),
+            (
+                "T| x | y |‸\n| z | |",
+                "![[1]]",
+                "T| x | y ![[1]]‸ |\n| z | |",
+            ),
+            ("T‸| x | y |", "![[1]]", "T| ![[1]]‸x | y |"),
+            // Below it.
+            (
+                "T| x | y |‸",
+                "![[1]]\n![[2]]",
+                "T| x | y |\n\n![[1]]\n![[2]]‸",
+            ),
+            ("T| x | y |\n‸", "![[1]]", "T| x | y |\n\n![[1]]‸"),
+            ("T| x | y |\n\n‸", "![[1]]", "T| x | y |\n\n![[1]]‸"),
+            (
+                "| a | b |\n|---|---|‸\n| x | y |\n\nend",
+                "![[1]]",
+                "T| x | y |\n\n![[1]]‸\n\nend",
+            ),
+            (
+                "> | a |\n> |---|\n> | x |‸",
+                "![[1]]",
+                "> | a |\n> |---|\n> | x |\n>\n> ![[1]]‸",
+            ),
+            ("a | b‸", "![[1]]", "a | b![[1]]‸"),
+            // Code, properties and embedded notes.
+            ("```\nx\n```‸", "![[1]]", "```\nx\n```\n![[1]]‸"),
+            ("‸```\nx\n```", "![[1]]", "![[1]]‸\n```\nx\n```"),
+            ("```\nx‸\n```", "![[1]]", "```\nx![[1]]‸\n```"),
+            ("---\nkey: 1\n---‸", "![[1]]", "---\nkey: 1\n---\n![[1]]‸"),
+            (
+                "‸---\nkey: 1\n---\n# T",
+                "![[1]]",
+                "---\nkey: 1\n---\n![[1]]‸\n# T",
+            ),
+            ("---\ncover: ‸\n---", "[[1]]", "---\ncover: [[1]]‸\n---"),
+            ("![[note]]‸", "![[1]]", "![[note]]\n![[1]]‸"),
+            ("‸![[note]]", "![[1]]", "![[1]]‸\n![[note]]"),
+            ("see ![[note]]‸", "![[1]]", "see ![[note]]![[1]]‸"),
+        ] {
+            let full = |text: &str| match text.strip_prefix('T') {
+                Some(rest) => table.to_owned() + rest,
+                None => text.to_owned(),
+            };
+            assert_eq!(put(&full(text), links), full(expected), "{text}");
+        }
     }
 
     #[test]

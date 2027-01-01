@@ -265,6 +265,9 @@ final class FilePanelTests: XCTestCase {
         // The app saves a note 300 ms after its last change. Until then the line can still
         // say that the version before was saved.
         Thread.sleep(forTimeInterval: 1)
-        expect(app.staticTexts["保存済み"], "the line that says the note is saved")
+        // A new note whose only line rests is saved after 30 seconds.
+        if !app.staticTexts["保存済み"].waitForExistence(timeout: 60) {
+            XCTFail("The app shows no line that says the note is saved\n\(app.debugDescription)")
+        }
     }
 }

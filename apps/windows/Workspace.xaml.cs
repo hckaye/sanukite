@@ -415,7 +415,7 @@ public sealed partial class Workspace : UserControl
         }
         if (!await LeaveSheet()) return;
         Note? initial = null;
-        try { initial = await next.FirstNote(prev?.Active).WaitAsync(TimeSpan.FromSeconds(5)); }
+        try { initial = await next.FirstNote(prev).WaitAsync(TimeSpan.FromSeconds(5)); }
         catch (TimeoutException) { throw new IOException(Tr("The storage location did not respond.")); }
         catch (IOException e) when (e is not DirectoryNotFoundException && prev?.Active != null)
         {
@@ -473,12 +473,20 @@ public sealed partial class Workspace : UserControl
         if (Recovery != null) Recovery.Visibility = Visibility.Collapsed;
         ready = true;
         if (!navigating) Editor.IsReadOnly = false;
+        // Another program took the last note away, and the one beside it opens.
+        string? gone = initial != null && session.Active is { } last && last != initial.Path ? last : null;
+        if (gone != null)
+        {
+            session.Tabs.Remove(gone);
+            session.Pinned.Remove(gone);
+        }
         LoadNote(initial ?? Blank());
         DispatcherQueue.TryEnqueue(() =>
         {
             if (closed || vault != next) return;
             try { EnsurePanels(); }
             catch (Exception e) { if (IsSmoke) throw; Warn(e); return; }
+            if (gone != null) Message(Tr("“{0}” was deleted.", NoteTitle(gone)));
             if (IsSmoke) return;
             Guard(async () =>
             {

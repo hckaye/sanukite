@@ -191,12 +191,26 @@ internal sealed class Vault(string root)
 
     // A provider-backed path may block even in Directory.Exists. Probe it on
     // the pool and never let a late read change the active editor by itself.
-    public Task<Note?> FirstNote(string? active, bool create = false) => Task.Run(async () =>
+    // When only the last note is gone, a tab beside it opens in its place, or else the first note.
+    public Task<Note?> FirstNote(VaultSession? last, bool create = false)
     {
-        if (create) Directory.CreateDirectory(Root);
-        else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Check the vault folder."));
-        return active == null ? null : await Read(active);
-    });
+        string? active = last?.Active;
+        string[] tabs = last == null ? [] : [.. last.Tabs];
+        return Task.Run(async () =>
+        {
+            if (create) Directory.CreateDirectory(Root);
+            else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Check the vault folder."));
+            if (active == null) return null;
+            bool There(string path) => File.Exists(Path.Combine(Root, path));
+            try { return await Read(active); }
+            catch (IOException) when (!There(active)) { }
+            int index = Array.IndexOf(tabs, active);
+            var beside = tabs.Skip(index + 1).Concat(tabs.Take(Math.Max(0, index)).Reverse())
+                .FirstOrDefault(tab => tab.EndsWith(".md", StringComparison.OrdinalIgnoreCase) && There(tab));
+            beside ??= (await Call<string[]>("list")).FirstOrDefault();
+            return beside == null ? null : await Read(beside);
+        });
+    }
 
     // Move JSON serialization, FFI, disk and network requests off the dispatcher.
     // Every result is owned by Rust until copied and released with sanukite_free.
@@ -477,8 +491,8 @@ internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>
         else root = settings.Vaults.FirstOrDefault(v => !v.Hidden)?.Root;
         bool create = !Workspace.IsSmoke && root == null;
         if (create) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Sanukite");
-        var active = settings.Vaults.FirstOrDefault(s => s.Root == root)?.Active;
-        return new(settings, root, root == null ? null : new Vault(root).FirstNote(active, create));
+        var last = settings.Vaults.FirstOrDefault(s => s.Root == root);
+        return new(settings, root, root == null ? null : new Vault(root).FirstNote(last, create));
     }
 }
 

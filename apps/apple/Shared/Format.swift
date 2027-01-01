@@ -65,12 +65,10 @@ struct NoteLines: Decodable, Equatable {
     }
     var fields: [String: String] { ["before": before, "selected": selected, "after": after] }
     /// Enter has a meaning of its own only behind one of these marks. The core is not asked about other lines.
-    /// It writes over what is selected, except in a row of a table, where Tab selects the cells.
     var mayContinue: Bool {
         let above = before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        let line = String(above.last ?? "") + selected
-        guard let first = line.first(where: { $0 != " " && $0 != "\t" }) else { return false }
-        return selected.isEmpty ? "-*+>|0123456789".contains(first) : first == "|" && !selected.contains(where: \.isNewline)
+        guard selected.isEmpty, let first = above.last?.first(where: { $0 != " " && $0 != "\t" }) else { return false }
+        return "-*+>|0123456789".contains(first)
     }
 }
 
@@ -133,6 +131,16 @@ enum NoteStyle: String, CaseIterable, Identifiable {
         case .table: return "Table"
         case .rule: return "Horizontal Line"
         case .weblink: return "Web Link"
+        }
+    }
+    /// What somebody may look for who wants to put one in.
+    var otherName: String? {
+        switch self {
+        case .quote: return "Insert Quote"
+        case .codeblock: return "Insert Code"
+        case .table: return "Insert Table"
+        case .rule: return "Insert Line"
+        default: return nil
         }
     }
     /// The key that the app begins with.
@@ -198,6 +206,15 @@ struct FormatItems: View {
 }
 
 extension Desk {
+    /// The tables of the text in the editor, where they are known already.
+    var tables: [NoteTable] { looksReady ? structure.tables : [] }
+    /// Whether Enter may do something else than break the line. It writes over what is selected, except in a row of a
+    /// table, where Tab selects the cells. That is no matter of lists.
+    func takesEnter(_ lines: NoteLines, at place: NSRange, in text: NSString) -> Bool {
+        let row = Markdown.isRow(place.location, in: text, of: tables)
+        if !lines.selected.isEmpty { return row && !lines.selected.contains(where: \.isNewline) }
+        return writing.continuesLists && (row || lines.mayContinue)
+    }
     /// The caret, or all that is selected, is in one table.
     var inTable: Bool {
         editable && annotationsReady && structure.tables.contains { $0.start <= selection.location && NSMaxRange(selection) <= $0.end }
@@ -226,7 +243,7 @@ extension Desk {
     /// key keeps its own meaning.
     func format(_ action: String, at place: NSRange, in text: NSString) -> Bool {
         guard editable, !composing, let editor, let found = NoteLines.at(place, in: text, reach: NoteLines.Reach(action)),
-              action != "enter" || (found.lines.mayContinue && writing.continuesLists),
+              action != "enter" || takesEnter(found.lines, at: place, in: text),
               let answer = try? core.decoded(NoteLines?.self, "edit",
                   ["action": action, "lines": found.lines.fields, "tab": writing.indent]),
               let edit = NoteEdit.change(found.lines, to: answer, at: found.place.location) else { return false }

@@ -26,7 +26,8 @@ struct CommandFilter {
     private func found(in label: String) -> Bool { words.allSatisfy { label.contains($0) } }
 
     /// What was typed comes first as a whole, and then as words, in either language of the app.
-    func rank(_ names: String...) -> Int? {
+    func rank(_ names: String...) -> Int? { rank(names) }
+    func rank(_ names: [String]) -> Int? {
         let labels = names.map(Self.fold)
         let whole = labels.compactMap { label -> Int? in
             if label == term { return 0 }
@@ -55,10 +56,14 @@ struct CommandFilter {
         let ranked = items.enumerated().compactMap { index, item in rank(item).map { (score: $0, index: index, item: item) } }
         return ranked.sorted { ($0.score, $0.index) < ($1.score, $1.index) }.map(\.item)
     }
-    /// The commands that fit. Those of a table come last, so that "delete" finds the note first.
+    /// The commands that fit, by their names first and then by other words for them. Those of a table come last, so that
+    /// "delete" finds the note first.
     func commands(_ items: [CommandItem]) -> [CommandItem] {
         guard !isEmpty else { return [] }
-        let found = sorted(items) { rank($0.title, $0.id) }
+        let found = sorted(items) { item in
+            let names = [item.title, item.id]
+            return rank(names) ?? (item.words.isEmpty ? nil : rank(names + item.words).map { $0 + 4 })
+        }
         return found.filter { !$0.ofTable } + found.filter(\.ofTable)
     }
 }

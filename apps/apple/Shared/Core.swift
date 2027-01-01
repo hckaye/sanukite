@@ -512,7 +512,7 @@ struct Markdown: Decodable {
     }
     /// What a chosen link takes the place of, and the link itself. Where the caret is in a link that was there before,
     /// that goes up to its end, and the words that stand for it stay.
-    static func completion(_ link: String, in text: NSString, caret: Int) -> (range: NSRange, link: String)? {
+    static func completion(_ link: String, in text: NSString, caret: Int, tables: [NoteTable] = []) -> (range: NSRange, link: String)? {
         guard let typed = completionRange(in: text, caret: caret) else { return nil }
         var end = caret
         while end < text.length, end - caret < 1000, ![10, 13, 91, 93].contains(text.character(at: end)) { end += 1 }
@@ -524,17 +524,19 @@ struct Markdown: Decodable {
             target = String(target.prefix { $0 != "|" })
             if target.hasSuffix("\\") { target.removeLast() }
             let words = String(rest[from...])
-            target += isRow(caret, in: text) ? rowSafe(words) : words
+            target += isRow(caret, in: text, of: tables) ? rowSafe(words) : words
         }
         return (NSRange(location: typed.location, length: end + 2 - typed.location), "[[" + target + "]]")
     }
-    /// Whether the line of a place is a row of a table.
-    static func isRow(_ place: Int, in text: NSString) -> Bool {
+    /// Whether the line of a place is a row of a table: it begins with a bar, perhaps behind the marks of a quote, or
+    /// the core found a table there.
+    static func isRow(_ place: Int, in text: NSString, of tables: [NoteTable] = []) -> Bool {
         guard place <= text.length else { return false }
-        var at = 0, end = 0
-        text.getLineStart(&at, end: nil, contentsEnd: &end, for: NSRange(location: place, length: 0))
-        while at < end, [9, 32].contains(text.character(at: at)) { at += 1 }
-        return at < end && text.character(at: at) == 124
+        var start = 0, end = 0
+        text.getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: place, length: 0))
+        var at = start
+        while at < end, [9, 32, 62].contains(text.character(at: at)) { at += 1 }
+        return at < end && (text.character(at: at) == 124 || tables.contains { $0.start < end && $0.end > start })
     }
     /// In a row, a bar without a backslash is the edge of a cell.
     static func rowSafe(_ words: String) -> String {

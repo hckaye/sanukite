@@ -172,7 +172,7 @@ struct NoteTypography: Equatable, Codable {
                 let first = text.rangeOfComposedCharacterSequence(at: range.location), letter = text.substring(with: first).uppercased()
                 if letter.utf16.count == first.length { storage.addAttribute(.glyph, value: letter, range: first) }
             case _ where reading && ReadingLayout.kinds.contains(kind):
-                ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
+                ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent, embedded: card || inside(quoted, range))
             case "callout-title" where reading || marks != nil:
                 ReadingLayout.title(at: range, to: storage, face: emphasis(body, bold: true))
             case _ where (reading || marks != nil) && CalloutMarks.color(kind) != nil:
@@ -270,7 +270,12 @@ struct NoteTypography: Equatable, Codable {
         // How wide the picture is on the page, or nil while it is not there.
         func drawFormula(_ item: NoteFormula) -> CGFloat? {
             let scale: CGFloat = item.heading == 0 ? 1 : item.heading == 1 ? 1.65 : 1.24, room = space(at: item.start)
-            guard let picture = formula(item, body.pointSize * 1.12 * scale, room) else { return nil }
+            guard let picture = formula(item, body.pointSize * 1.12 * scale, room) else {
+                if card || inside(quoted, NSRange(location: item.start, length: item.end - item.start)) {
+                    ReadingLayout.plain(item, in: storage, face: codeFont, clear: hidden(foreground))
+                }
+                return nil
+            }
             ReadingLayout.draw(item, picture, to: storage, room: room, clear: hidden(foreground))
             return min(room, picture.size.width)
         }
@@ -337,9 +342,7 @@ struct NoteTypography: Equatable, Codable {
                     ReadingLayout.embed(all, in: page, accent: accent)
                     words.append(GlyphParagraphs.shown(page, in: all) ?? page)
                     ReadingLayout.groundMarked(words)
-                    let size = CGSize(width: room, height: LineDrawing.height(of: words, width: room))
-                    let card = LineDrawing([LineDrawing.Piece(text: words, area: CGRect(origin: .zero, size: size))], size: size)
-                    ReadingLayout.place(card, at: block.range, base: base, storage: storage, clear: hidden(foreground))
+                    ReadingLayout.place(LineDrawing.card(words, width: room), at: block.range, base: base, storage: storage, clear: hidden(foreground))
                     // Formulas and pictures come later than the text, so a note with some is drawn again each time.
                     folded = FoldedBlock(alone: true, line: line, stamp: found.waits ? nil : stamp(block))
                 case .name, .properties: continue

@@ -318,9 +318,13 @@ impl Vault {
         if moves.is_empty() {
             return Ok(json!([]));
         }
+        // A note that cannot be read may hold a link that would break. One that is no text has none,
+        // and does not keep the others from getting another name.
         let scanned = self.index_all()?;
+        let skipped = scanned["skipped"].as_array().into_iter().flatten();
+        let mut skipped = skipped.filter_map(Value::as_str);
         ensure!(
-            scanned["skipped"] == json!([]),
+            skipped.all(|path| matches!(self.bytes(path), Ok(Some(_)))),
             crate::t("Some notes could not be read.")
         );
         let db = self.index_db()?;

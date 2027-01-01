@@ -133,3 +133,17 @@ fn a_move_that_was_cut_off_is_finished_or_forgotten() {
         assert_eq!(left, 0);
     }
 }
+
+#[test]
+fn a_file_that_is_no_text_keeps_no_other_note_from_its_new_name() {
+    let d = Device::new();
+    fs::write(d.root.join("a.md"), "# A\n").unwrap();
+    fs::write(d.root.join("b.md"), "[[a]]\n").unwrap();
+    fs::write(d.root.join("old.md"), [0x93, 0xfa, 0x96, 0x7b]).unwrap();
+    let version = d.call(json!({"op":"read","path":"a.md"}))["version"].clone();
+    let moved = d.call(
+        json!({"op":"rename","path":"a.md","version":version,"to":"c.md","suggestLinks":true}),
+    );
+    assert_eq!(moved["proposals"][0]["after"], "[[c]]\n");
+    assert!(d.root.join("c.md").exists());
+}

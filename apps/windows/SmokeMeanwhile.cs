@@ -98,6 +98,26 @@ public sealed partial class Workspace
         await Until(() => Task.FromResult(landings.Count == 0 && Source().StartsWith("頭![[")), "It is written when the note comes back");
         await Save();
 
+        // A new note gets its name while someone fills in a property.
+        LoadNote(Blank());
+        Insert("名前の来る紙");
+        await Task.Yield();
+        string provisional = current!.Path;
+        var adding = EditProperties();
+        var form = await Opened("プロパティを追加");
+        await Save();
+        check(current!.Path == "名前の来る紙.md" && current.Path != provisional, "The note gets its name behind the dialog");
+        TextBox Field(string name) => Inside(form).OfType<TextBox>().Single(box => box.Header as string == Tr(name));
+        Field("Property name").Text = "季節";
+        Field("Value").Text = "冬";
+        var keep = Inside(form).OfType<Button>().Single(button => button.Content as string == "保存");
+        await Until(() => Task.FromResult(keep.IsEnabled), "A property with a name");
+        ((IInvokeProvider)new ButtonAutomationPeer(keep)).Invoke();
+        await adding;
+        check(Snapshot() == "---\n季節: \"冬\"\n---\n名前の来る紙", "The property reaches the note under its new name");
+        await Task.Yield();
+        await Save();
+
         // The names belong to the letters that stand before the caret when the key comes.
         doc.Selection.SetRange(0, 0);
         Insert("[[合");

@@ -641,6 +641,7 @@
   "The links of this note appear here. Type [[ to make one.": "このノートのリンクが、ここに並びます。[[ と入力するとリンクを作れます。",
   "The note changed on disk. Reopen it.": "ノートが外部で変更されました。開き直してください。",
   "The note changed since then.": "そのあとにノートが変わっています。",
+  "The note changed. Reopen its properties.": "ノートが変更されました。プロパティを開き直してください。",
   "The note could not be saved": "ノートを保存できませんでした",
   "The page stopped responding.": "ページが応答しません。",
   "The picture is too large.": "画像が大きすぎます。",

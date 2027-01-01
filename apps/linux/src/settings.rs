@@ -194,6 +194,7 @@ impl Ui {
             let palette = look::Palette::choose(dark, contrast);
             self.palette.set(palette);
             self.colors.load_from_data(&palette.css());
+            self.color_matches();
             for name in ["task", "ref", "name"] {
                 if let Some(tag) = self.text().tag_table().lookup(name) {
                     tag.set_foreground(Some(palette.jade));

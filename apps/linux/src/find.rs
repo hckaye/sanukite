@@ -17,6 +17,8 @@ pub(crate) struct FindBar {
     close: gtk::Button,
     counter: gtk::Label,
     context: RefCell<sourceview5::SearchContext>,
+    /// What colors all of the matches.
+    matches: RefCell<Option<gtk::TextTag>>,
     /// The match that is marked, and the version of the text that it belongs to.
     marked: Cell<Option<(i32, i32, u64)>>,
     /// Where the search began, and in which version of the text. Other words are looked for from
@@ -37,7 +39,7 @@ impl FindBar {
             .wrap_around(true)
             .case_sensitive(false)
             .build();
-        let context = sourceview5::SearchContext::new(buffer, Some(&settings));
+        let (context, matches) = search_in(buffer, &settings);
         let area = gtk::Box::new(Vertical, 4);
         area.add_css_class("find");
         area.set_visible(false);
@@ -98,6 +100,7 @@ impl FindBar {
             close,
             counter,
             context: RefCell::new(context),
+            matches: RefCell::new(matches),
             marked: Default::default(),
             origin: Default::default(),
         }
@@ -107,6 +110,25 @@ impl FindBar {
         self.context.borrow().clone()
     }
 }
+
+/// The search in a buffer and the tag of its matches. The colors of a style can only come from a
+/// file, so they are given to the tag, which is above all others when it is new.
+fn search_in(
+    buffer: &sourceview5::Buffer,
+    settings: &sourceview5::SearchSettings,
+) -> (sourceview5::SearchContext, Option<gtk::TextTag>) {
+    let context = sourceview5::SearchContext::new(buffer, Some(settings));
+    let table = buffer.tag_table();
+    let (top, mut found) = (table.size() - 1, None);
+    table.foreach(|tag| {
+        if tag.priority() == top && tag.name().is_none() {
+            found = Some(tag.clone());
+        }
+    });
+    (context, found)
+}
+
+const MARKED: &str = "marked-match";
 
 impl Ui {
     fn count_matches(&self) {
@@ -119,9 +141,67 @@ impl Ui {
     /// The editor shows another buffer, so that one is searched from now on.
     pub fn find_in_buffer(&self) {
         let settings = self.find.context().settings();
-        let context = sourceview5::SearchContext::new(&self.text(), Some(&settings));
+        let (context, matches) = search_in(&self.text(), &settings);
         self.find.context.replace(context);
+        self.find.matches.replace(matches);
+        self.color_matches();
         self.count_matches();
+    }
+
+    /// The matches in a quiet color and the one that Replace would change in a strong one, both
+    /// with letters that can be read on them.
+    pub fn color_matches(&self) {
+        let palette = self.palette.get();
+        let (all, one, letters) = if palette.dark() {
+            ("#4D421C", "#F5D48B", "#1A1E21")
+        } else {
+            ("#FFEDB3", "#F5B83D", "#1F2322")
+        };
+        if let Some(tag) = &*self.find.matches.borrow() {
+            tag.set_background(Some(all));
+            tag.set_foreground(Some(palette.ink));
+        }
+        for buffer in [self.text().upcast(), self.reader.buffer()] {
+            let table = buffer.tag_table();
+            let tag = table.lookup(MARKED).unwrap_or_else(|| {
+                let tag = gtk::TextTag::new(Some(MARKED));
+                table.add(&tag);
+                tag
+            });
+            tag.set_background(Some(one));
+            tag.set_foreground(Some(letters));
+        }
+        self.show_marked();
+    }
+
+    /// Colors the marked match. The selection does not show it once a field of the bar has one.
+    fn show_marked(&self) {
+        let found = self.find.marked.get();
+        let found = found.filter(|m| self.find.area.is_visible() && m.2 == self.generation.get());
+        // The color of the selection would lie over that of the match.
+        let chosen = self.text().selection_bounds();
+        let same = |m: (i32, i32, u64)| {
+            (chosen.as_ref()).is_none_or(|(a, b)| a.offset() == m.0 && b.offset() == m.1)
+        };
+        for view in [self.edit.upcast_ref::<gtk::TextView>(), &self.reader] {
+            if found.is_some_and(same) {
+                view.add_css_class("finding");
+            } else {
+                view.remove_css_class("finding");
+            }
+        }
+        for buffer in [self.text().upcast::<gtk::TextBuffer>(), self.reader.buffer()] {
+            let Some(tag) = buffer.tag_table().lookup(MARKED) else {
+                continue;
+            };
+            buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+            if let Some((start, end, _)) = found {
+                // The editor puts the color of all matches above every new tag.
+                tag.set_priority(buffer.tag_table().size() - 1);
+                let (start, end) = (buffer.iter_at_offset(start), buffer.iter_at_offset(end));
+                buffer.apply_tag(&tag, &start, &end);
+            }
+        }
     }
 
     pub fn wire_find(&self) {
@@ -264,6 +344,7 @@ impl Ui {
         if f.area.is_visible() {
             f.area.set_visible(false);
             f.context().settings().set_search_text(None);
+            self.show_marked();
             self.show_folds(false);
         }
     }
@@ -307,6 +388,7 @@ impl Ui {
         if !f.area.is_visible() {
             return;
         }
+        self.show_marked();
         let count = f.context().occurrences_count();
         let empty = f.query.text().is_empty();
         let invalid = f.regex.is_active() && !empty && f.context().regex_error().is_some();

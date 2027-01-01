@@ -1009,8 +1009,10 @@ public sealed partial class Workspace
         {
             SortBy(order);
             await Refresh();
-            check(string.Join(" ", visibleRows.Where(row => row.Path.StartsWith("並び/")).Select(row => row.Title)) == expected && Sorting == order,
-                $"The list in the order {order}");
+            string Listed() => string.Join(" ", visibleRows.Where(row => row.Path.StartsWith("並び/")).Select(row => row.Title));
+            // Another reading of the folder that began meanwhile brings the list a little later.
+            await Until(() => Task.FromResult(Listed() == expected), $"The list in the order {order}");
+            check(Sorting == order, $"The list in the order {order}");
         }
         await Shows(FileOrder.Descending, "10 2 1");
         await Shows(FileOrder.Modified, "2 10 1");

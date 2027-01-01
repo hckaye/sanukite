@@ -348,7 +348,8 @@ struct Workspace: View {
                 #if os(iOS)
                 .environmentObject(store)
                 #else
-                .frame(minWidth: desk.panel == .app ? 760 : 500, minHeight: desk.panel == .app ? 560 : 440)
+                .frame(minWidth: desk.panel == .app ? 760 : desk.panel == .graph ? 640 : 500,
+                       minHeight: desk.panel == .app || desk.panel == .graph ? 560 : 440)
                 #endif
         }
         .onChange(of: phase) { _, mode in

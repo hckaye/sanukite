@@ -139,7 +139,7 @@ public sealed partial class Workspace
 
         // The letters of the line with the caret are covered once, except where the caret or a selection is.
         Border[] Covers() => [.. activeViews.Select(view => view.View).OfType<Border>().Where(view => view.Child != null)];
-        string Covered() => string.Concat(Covers().Select(cover => ((Run)((Paragraph)((RichTextBlock)cover.Child).Blocks[0]).Inlines[0]).Text));
+        string Covered() => string.Concat(Covers().Select(cover => ((Run)((Paragraph)((RichTextBlock)cover.Child).Blocks[0]).Inlines[0]).Text)).Replace('\u00A0', ' ');
         async Task Show(int from, int to)
         {
             doc.Selection.SetRange(from, to);

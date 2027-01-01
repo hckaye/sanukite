@@ -199,6 +199,7 @@ impl Ui {
     }
 
     pub async fn sync_menu(&self) -> Result<()> {
+        self.after_sync().await?;
         ensure!(
             !self.busy.get() && !self.syncing.replace(true),
             t("Another operation is in progress.")
@@ -692,21 +693,13 @@ impl Ui {
         } else {
             layout.append(&full);
         }
-        let choices = choice(t("Version to keep"));
         let options = c["choices"].as_array().unwrap();
-        for choice in options {
-            choices.append_text(match choice.as_str() {
-                Some("both") => t("Keep both"),
-                Some("local") => t("This device"),
-                Some("remote") => t("Sync destination"),
-                _ => t("Merge by hand"),
-            });
-        }
         // A text that was begun waits until the conflict is solved.
         let begun = self.merges.borrow().get(&path_of(c)).cloned();
         let manual = options.iter().position(|choice| choice == "manual");
         let first = manual.filter(|_| begun.is_some()).unwrap_or(0);
-        choices.set_active(Some(first as u32));
+        let chosen = Rc::new(Cell::new(first));
+        let choices = version_choices(options, first, chosen.clone());
         layout.append(&choices);
         if self
             .ask(t("Choose a version"), &layout, t("Next"), "")
@@ -715,9 +708,7 @@ impl Ui {
         {
             return Ok(());
         }
-        let choice = options[choices.active().unwrap_or(0) as usize]
-            .as_str()
-            .unwrap();
+        let choice = options[chosen.get()].as_str().unwrap();
         let mut text = String::new();
         if choice == "manual" {
             let v = gtk::TextView::builder()
@@ -750,11 +741,26 @@ impl Ui {
         {
             return Ok(());
         }
-        self.call(
-            "resolveConflict",
-            json!({"id":c["id"],"choice":choice,"text":text}),
-        )
-        .await?;
+        let solved = self
+            .call(
+                "resolveConflict",
+                json!({"id":c["id"],"choice":choice,"text":text}),
+            )
+            .await;
+        if let Err(error) = solved {
+            let now = self.call("conflicts", json!({})).await?;
+            let known = |found: &Value| found["id"] == c["id"];
+            let now = now.as_array().into_iter().flatten().collect::<Vec<_>>();
+            if now.iter().any(|found| known(found)) {
+                return Err(error);
+            }
+            // A sync brought other versions while the question was open.
+            self.report(&error.to_string());
+            if now.is_empty() {
+                return Ok(());
+            }
+            return Box::pin(self.conflicts(c["path"].as_str())).await;
+        }
         self.merges.borrow_mut().remove(&path_of(c));
         let path = self.page.borrow().path.clone();
         if c["path"] == path {
@@ -770,5 +776,97 @@ impl Ui {
             ui.synchronize().await
         });
         Ok(())
+    }
+}
+
+/// The versions that can be kept, one below the other. Enter goes on with the chosen one, and the
+/// button says what it does.
+fn version_choices(options: &[Value], first: usize, chosen: Rc<Cell<usize>>) -> gtk::Box {
+    let list = named(gtk::Box::new(Vertical, 2), t("Version to keep"));
+    let mut group: Option<gtk::CheckButton> = None;
+    for (index, choice) in options.iter().enumerate() {
+        let both = choice == "both";
+        let row = gtk::CheckButton::with_label(match choice.as_str() {
+            Some("both") => t("Keep both"),
+            Some("local") => t("This device"),
+            Some("remote") => t("Sync destination"),
+            _ => t("Merge by hand"),
+        });
+        row.set_group(group.as_ref());
+        group.get_or_insert_with(|| row.clone());
+        row.set_active(index == first);
+        let name = move |row: &gtk::CheckButton| {
+            let dialog = row.root().and_downcast::<gtk::Dialog>();
+            let accept = dialog.and_then(|d| d.widget_for_response(gtk::ResponseType::Accept));
+            if let Some(accept) = accept.and_downcast::<gtk::Button>() {
+                // The others ask once more.
+                accept.set_label(if both { t("Keep both") } else { t("Next") });
+            }
+        };
+        let chosen = chosen.clone();
+        row.connect_toggled(move |row| {
+            if row.is_active() {
+                chosen.set(index);
+                name(row);
+            }
+        });
+        if index == first {
+            row.connect_map(move |row| {
+                name(row);
+                let row = row.clone();
+                glib::idle_add_local_once(move || {
+                    row.grab_focus();
+                    if let Some(dialog) = row.root().and_downcast::<gtk::Window>() {
+                        dialog.set_focus_visible(true);
+                    }
+                });
+            });
+        }
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let here = row.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let plain = (state & gtk::accelerator_get_default_mod_mask()).is_empty();
+            if !plain || !matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(row) = here.upgrade() {
+                row.set_active(true);
+                if let Some(dialog) = row.root().and_downcast::<gtk::Dialog>() {
+                    dialog.response(gtk::ResponseType::Accept);
+                }
+            }
+            glib::Propagation::Stop
+        });
+        row.add_controller(keys);
+        list.append(&row);
+    }
+    list
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+    #[gtk::test]
+    #[ignore = "Requires a GTK display"]
+    fn the_button_says_what_the_chosen_version_leads_to() {
+        let options: Vec<Value> = ["both", "local", "merge"].map(Value::from).into();
+        let chosen = Rc::new(Cell::new(0));
+        let list = version_choices(&options, 0, chosen.clone());
+        let dialog = gtk::Dialog::new();
+        dialog.add_button("", gtk::ResponseType::Accept);
+        dialog.content_area().append(&list);
+        let says = || {
+            let accept = dialog.widget_for_response(gtk::ResponseType::Accept);
+            accept.and_downcast::<gtk::Button>().unwrap().label()
+        };
+        let rows = list.observe_children();
+        let row = |at: u32| rows.item(at).and_downcast::<gtk::CheckButton>().unwrap();
+        for (at, label) in [(1, t("Next")), (0, t("Keep both")), (2, t("Next"))] {
+            row(at).set_active(true);
+            assert_eq!(chosen.get(), at as usize);
+            assert_eq!(says().unwrap(), label);
+        }
+        dialog.destroy();
     }
 }

@@ -288,8 +288,17 @@ impl Ui {
         self.config.borrow_mut().standin = !path.as_os_str().is_empty() && path != local;
         Ok(())
     }
+    /// What someone asks for waits for a sync that began by itself.
+    pub async fn after_sync(&self) -> Result<()> {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while self.syncing.get() {
+            ensure!(std::time::Instant::now() < end, t("Sync in progress."));
+            glib::timeout_future(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
     pub async fn open_root(&self, path: PathBuf, os_folder: bool) -> Result<()> {
-        ensure!(!self.syncing.get(), t("Sync in progress."));
+        self.after_sync().await?;
         ensure!(
             !self.sending.get(),
             t("Stop the assistant before switching vaults.")
@@ -309,7 +318,7 @@ impl Ui {
             );
         }
         self.stop_agent().await?;
-        ensure!(!self.syncing.get(), t("Sync in progress."));
+        self.after_sync().await?;
         // Pages, grants in use and note references belong to the Vault they were opened in.
         ensure!(
             self.close_sheets().await,

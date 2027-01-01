@@ -38,6 +38,8 @@ pub enum Aim {
 struct Hold {
     line: i32,
     aim: Aim,
+    /// The line with the caret stays in sight, whatever the aim is.
+    caret: bool,
     frames: u32,
     still: u32,
 }
@@ -50,6 +52,8 @@ pub struct Holds {
     key: std::cell::Cell<Option<Instant>>,
     /// The side of the split view that someone moves: the reading view, or the source.
     leads: std::cell::Cell<bool>,
+    /// Someone writes, and did not scroll or click since.
+    writes: std::cell::Cell<bool>,
 }
 
 // Half a second without a change is enough, and four are the most.
@@ -71,6 +75,8 @@ impl Ui {
             wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
             let ui = self.clone();
             wheel.connect_scroll(move |_, _, _| {
+                ui.scrolling.writes.set(false);
+                ui.scrolling.leads.set(reading);
                 ui.release(reading);
                 glib::Propagation::Proceed
             });
@@ -79,8 +85,25 @@ impl Ui {
             // The pointer is over the side that is moved with the wheel or the scroll bar.
             let pointer = gtk::EventControllerMotion::new();
             let ui = self.clone();
-            pointer.connect_motion(move |_, _, _| ui.scrolling.leads.set(reading));
+            let last = std::rc::Rc::new(std::cell::Cell::new((-1., -1.)));
+            let entered = last.clone();
+            pointer.connect_enter(move |_, x, y| entered.set((x, y)));
+            pointer.connect_motion(move |_, x, y| {
+                // GTK also says so when the page moves below a pointer that rests.
+                if last.replace((x, y)) != (x, y) {
+                    ui.scrolling.leads.set(reading);
+                }
+            });
             pane.add_controller(pointer);
+            let press = gtk::GestureClick::new();
+            press.set_button(0);
+            press.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let ui = self.clone();
+            press.connect_pressed(move |_, _, _, _| {
+                ui.scrolling.writes.set(false);
+                ui.scrolling.leads.set(reading);
+            });
+            pane.add_controller(press);
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             let ui = self.clone();
@@ -123,16 +146,29 @@ impl Ui {
             return;
         }
         if bar.value() <= bar.lower() {
-            return self.hold(!reading, 0, Aim::Below(bar.page_size()));
+            return self.hold_along(!reading, 0, Aim::Below(bar.page_size()));
         }
         if bar.value() >= bar.upper() - bar.page_size() - 1. {
             let end = view.buffer().char_count();
-            return self.hold(!reading, end, Aim::Below(0.));
+            return self.hold_along(!reading, end, Aim::Below(0.));
         }
         let (line, top) = view.line_at_y(bar.value() as i32);
         let (_, height) = view.line_yrange(&line);
         let past = (bar.value() - f64::from(top)) / f64::from(height.max(1));
-        self.hold(!reading, line.offset(), Aim::Past(past.clamp(0., 1.)));
+        self.hold_along(!reading, line.offset(), Aim::Past(past.clamp(0., 1.)));
+    }
+
+    pub fn scroll_along_writing(&self) {
+        if self.scrolling.writes.get() {
+            self.scroll_along(false);
+        }
+    }
+
+    /// Keeps a line of the reading view in its place. While someone writes beside it, what they
+    /// write comes first: a picture is much higher than its source.
+    pub fn hold_along(&self, reading: bool, line: i32, aim: Aim) {
+        let beside = reading && self.mode.get() == Mode::Split && !self.scrolling.leads.get();
+        self.hold_with(reading, line, aim, beside && self.scrolling.writes.get());
     }
 
     /// The person scrolls, so the page is theirs.
@@ -159,6 +195,8 @@ impl Ui {
         let recent = |key: Instant| key.elapsed() < Duration::from_secs(1);
         if self.scrolling.key.get().is_some_and(recent) && !self.injecting.get() {
             self.hold(false, 0, Aim::Caret);
+            self.scrolling.writes.set(true);
+            self.scroll_along(false);
         }
     }
 
@@ -271,10 +309,14 @@ impl Ui {
     }
 
     pub fn hold(&self, reading: bool, line: i32, aim: Aim) {
+        self.hold_with(reading, line, aim, false);
+    }
+    fn hold_with(&self, reading: bool, line: i32, aim: Aim, caret: bool) {
         let index = usize::from(reading);
         let next = Hold {
             line,
             aim,
+            caret,
             frames: 0,
             still: 0,
         };
@@ -309,13 +351,28 @@ impl Ui {
         // Two lines above and below the caret.
         let room = (height * 2.).min(60.).min(page / 4.);
         let lowest = (page - height - room).max(0.);
+        // How much further down the page has to be for the line with the caret.
+        let more = |wanted: f64| {
+            let text = self.text();
+            // The reading view gets the text at the next pause. What follows the caret is the same.
+            let after = text.char_count() - text.cursor_position();
+            let caret = self.page_view(reading).0.buffer().char_count() - after;
+            let Some((at, height, page)) = self.line_below(reading, caret).filter(|_| hold.caret)
+            else {
+                return wanted;
+            };
+            let (room, at) = ((height * 2.).min(60.).min(page / 4.), at - below + wanted);
+            let lowest = (page - height - room).max(0.);
+            wanted + at.clamp(room.min(lowest), lowest) - at
+        };
         if let Aim::Past(part) = hold.aim {
             let (view, _) = self.page_view(reading);
             let buffer = view.buffer();
             let at = buffer.iter_at_offset(hold.line.clamp(0, buffer.char_count()));
             let (_, whole) = view.line_yrange(&at);
             let above = f64::from(view.iter_location(&at).y() - view.line_yrange(&at).0);
-            return Some(self.bring(reading, hold, below, above - part * f64::from(whole)));
+            let wanted = more(above - part * f64::from(whole));
+            return Some(self.bring(reading, hold, below, wanted));
         }
         let wanted = match hold.aim {
             Aim::At(part) => page * part,
@@ -329,6 +386,7 @@ impl Ui {
             }
             Aim::Past(_) => below,
         };
+        let wanted = more(wanted);
         Some(self.bring(reading, hold, below, wanted))
     }
 
@@ -376,6 +434,7 @@ impl Ui {
 
     /// Shows a place of the note in every view that is open.
     pub fn show_spot(&self, line: i32, aim: Aim) {
+        self.scrolling.writes.set(false);
         if matches!(aim, Aim::Show(_)) {
             self.unfold(line);
         }

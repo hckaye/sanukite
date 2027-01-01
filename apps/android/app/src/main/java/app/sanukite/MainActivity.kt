@@ -1076,6 +1076,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     val history = d.reviewHistory
     val proposals = d.reviewItems
     var open by remember(proposals) { mutableStateOf(proposals.singleOrNull()?.id) }
+    LaunchedEffect(proposals, d.reviewDone) {
+        if (d.reviewDone.isNotEmpty()) open = nextToReview(proposals.map { it.id }, d.reviewDone, open)
+    }
     PanelTitle(if (history) tr("Approval history") else tr("Suggested changes"), d::closePanel)
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
@@ -1109,7 +1112,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
             Text(if (history) tr("Undo selected") else tr("Approve selected"))
         }
         if (!history) TextButton({ d.processReview("reject") }, enabled = chosen) { Text(tr("Reject selected")) }
-        TextButton({ d.selectAllProposals() }, enabled = proposals.isNotEmpty() && !d.busy) { Text(tr("Select or clear all")) }
+        TextButton({ d.selectAllProposals() }, enabled = proposals.any { it.id !in d.reviewDone } && !d.busy) {
+            Text(if (d.allSelected) tr("Deselect all") else tr("Select all"))
+        }
         TextButton({ d.openReview(!history) }, enabled = !d.busy) { Text(if (history) tr("Back to suggested changes") else tr("Approval history")) }
     }
 }

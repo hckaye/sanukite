@@ -705,14 +705,15 @@ struct Editor: NSViewRepresentable {
             showMarks()
             hold.hold(hit.place, .below(hit.below), enough: 8)
         }
-        /// Where something is put in that is let go over a place: never into the source of something that is drawn, or
-        /// between signs that are hidden.
+        /// Where something is put in that is let go over a place: never into the source of something that is drawn, into
+        /// a link, or between signs that are hidden. Below the last line that is the end of the note.
         func opening(at point: NSPoint) -> Int? {
             guard let view, let text = view.textStorage?.mutableString else { return nil }
             if let place = hold.page?.block(at: point)?.place { return place }
-            let place = view.characterIndexForInsertion(at: point)
-            guard mode == .live, document == desk.document, desk.looksReady, place <= text.length else { return place }
-            return desk.structure.opening(at: place, in: text)
+            let place = hold.page?.isBelowText(point) == true ? text.length : view.characterIndexForInsertion(at: point)
+            guard document == desk.document, place <= text.length else { return place }
+            guard desk.looksReady else { return Markdown.besideLink(place, in: text) }
+            return mode == .live ? desk.structure.opening(at: place, in: text) : desk.structure.besideLink(place)
         }
         func tick(_ range: NSRange, _ value: String) -> Bool {
             guard reading == nil, let view, let storage = view.textStorage, !applying, document == desk.document,

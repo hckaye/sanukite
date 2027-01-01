@@ -487,15 +487,18 @@ struct Editor: UIViewRepresentable {
             buffer.capture(desk, in: view.textStorage, marked: false)
             return true
         }
-        /// Where something is put in that is let go over a place: never into the source of something that is drawn, or
-        /// between signs that are hidden.
+        /// Where something is put in that is let go over a place: never into the source of something that is drawn, into
+        /// a link, or between signs that are hidden. Below the last line that is the end of the note.
         func opening(at point: CGPoint) -> Int? {
             guard let view else { return nil }
             if let place = hold.page?.block(at: point)?.place { return place }
-            guard let position = view.closestPosition(to: point) else { return nil }
+            let text = view.textStorage.mutableString
+            guard let position = hold.page?.isBelowText(point) == true ? view.endOfDocument : view.closestPosition(to: point)
+            else { return nil }
             let place = view.offset(from: view.beginningOfDocument, to: position)
-            guard mode == .live, document == desk.document, desk.looksReady, place <= view.textStorage.length else { return place }
-            return desk.structure.opening(at: place, in: view.textStorage.mutableString)
+            guard document == desk.document, place <= text.length else { return place }
+            guard desk.looksReady else { return Markdown.besideLink(place, in: text) }
+            return mode == .live ? desk.structure.opening(at: place, in: text) : desk.structure.besideLink(place)
         }
         // Pictures and files of other apps. The entries of the vault have a place of their own to land.
         func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
@@ -509,10 +512,11 @@ struct Editor: UIViewRepresentable {
         }
         func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
             guard let view, let place = opening(at: session.location(in: view)) else { return }
-            let page = desk.document
-            AttachmentSource.load(session.items.map { $0.itemProvider }) { [weak self] sources in
-                guard let self, self.desk.document == page else { return }
-                self.desk.attach(sources, at: place)
+            let page = desk.document, before = view.textStorage.string
+            AttachmentSource.load(session.items.map { $0.itemProvider }) { [weak self, weak view] sources in
+                guard let self, let view, self.desk.document == page else { return }
+                // Somebody can have written on while the files were copied.
+                self.desk.attach(sources, at: TextMove(from: before, to: view.textStorage.string)?.place(place) ?? place)
             }
         }
         /// The rows and columns of the table with the caret, in the menu of the text.

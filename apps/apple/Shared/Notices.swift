@@ -94,6 +94,7 @@ struct KeptText {
         app.reply(toApplicationShouldTerminate: true)
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        for desk in Self.desks.allObjects { desk.keepSource() }
         let open = Self.desks.allObjects.filter { $0.hasUnfinishedEdits }
         guard !open.isEmpty else { return .terminateNow }
         answered = false
@@ -200,6 +201,7 @@ struct Notice: View {
             }
         } else if desk.folderWaits {
             Button(tr("Reconnect Folder")) { desk.reconnect() }.disabled(desk.busy)
+            Button(tr("Open Another Folder…")) { desk.present(.vault) }.disabled(desk.busy)
         }
         Button(tr("Close")) {
             desk.problem = ""

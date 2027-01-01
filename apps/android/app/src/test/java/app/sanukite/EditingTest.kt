@@ -853,6 +853,34 @@ class SharedNoteTest {
         assertEquals("", sharedNote(null, "  "))
     }
 
+    @Test fun theNextSuggestionFollowsTheOnesThatWereDecided() {
+        val ids = listOf("a", "b", "c")
+        assertEquals("c", nextToReview(ids, setOf("a", "b"), "b"))
+        assertEquals("a", nextToReview(ids, setOf("b", "c"), "b"))
+        assertEquals("One that waits stays open", "c", nextToReview(ids, setOf("a"), "c"))
+        assertEquals("b", nextToReview(ids, setOf("a"), null))
+        assertEquals("a", nextToReview(ids, ids.toSet(), "a"))
+    }
+
+    @Test fun aDroppedLinkStandsBesideTheOneUnderIt() {
+        val links = listOf(NoteLink("a", 2, 12), NoteLink("b", 20, 40), NoteLink("c", 21, 29))
+        for (at in listOf(0, 2, 12, 15, 20, 40)) assertEquals(at, besideLinks(at, links))
+        assertEquals(2, besideLinks(5, links))
+        assertEquals(12, besideLinks(7, links))
+        assertEquals("A picture that is the name of a link", 20, besideLinks(28, links))
+        assertEquals(40, besideLinks(35, links))
+    }
+
+    @Test fun theWordsOfASharedFileBecomeTheNote() {
+        assertTrue(holdsWords("メモ.txt", "text/plain") && holdsWords(null, "text/markdown"))
+        assertTrue("A type that the other app does not know", holdsWords("メモ.MD", "application/octet-stream"))
+        assertFalse(holdsWords("写真.png", "text/plain") || holdsWords("資料.pdf", null) || holdsWords("箱.zip", "application/zip"))
+        assertEquals("一行目\n\n  二行目\n三行目", sharedWords("\uFEFF一行目\r\n\r\n  二行目\r三行目\r\n".toByteArray()))
+        assertEquals("", sharedWords(ByteArray(0)))
+        val refusal = runCatching { sharedWords("日本".toByteArray(charset("Shift_JIS"))) }.exceptionOrNull()
+        assertEquals("This file is not UTF-8 text.", refusal?.message)
+    }
+
     @Test fun aSharedFileGetsANameThatEverySystemCanStore() {
         val stamp = "2026-12-31 101112-013"
         assertEquals("写真 $stamp.jpg", sharedFileName("写真.jpg", "jpg", stamp))
@@ -866,6 +894,7 @@ class SharedNoteTest {
     @Test fun aPickedFileKeepsItsNameAndANumberedPictureGetsItsTime() {
         val stamp = "2026-12-31 101112"
         assertEquals("資料.pdf", attachmentName("資料.PDF", "pdf", stamp))
+        assertEquals("A link can hold it", "a-b-c-d-e-f.pdf", attachmentName("a#b^c[d]e|f.pdf", "pdf", stamp))
         assertEquals("2026.pdf", attachmentName("2026.pdf", "pdf", stamp))
         assertEquals("Picture $stamp.jpg", attachmentName("1000000033.jpg", "jpg", stamp))
         assertEquals("Picture $stamp.png", attachmentName(null, "png", stamp))

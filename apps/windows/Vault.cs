@@ -210,7 +210,7 @@ internal sealed class Vault(string root)
         return Task.Run(async () =>
         {
             if (create) Directory.CreateDirectory(Root);
-            else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Check the vault folder."));
+            else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Folder not found: {0}", Root));
             if (active == null) return null;
             bool There(string path) => File.Exists(Path.Combine(Root, path));
             try { return await Read(active); }

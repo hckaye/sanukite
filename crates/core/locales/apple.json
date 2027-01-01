@@ -558,7 +558,6 @@
   "The command returned more than 100 items.": "コマンドの結果が100件を超えています。",
   "The file has changed. Ask for a new suggestion.": "提案後にファイルが変更されました。提案を作り直してください。",
   "The file was also edited elsewhere.": "ファイルが外部でも編集されています。",
-  "The folder couldn’t be opened. Using the scratchpad.": "保存先を開けないため、一時ノートに切り替えました。",
   "The headings of this note appear here.": "このノートの見出しが、ここに並びます。",
   "The key is forgotten when the app ends.": "キーは、アプリを終了すると消えます。",
   "The key stays in the keychain of this device.": "キーは、この端末のキーチェーンに保存されます。",
@@ -628,6 +627,7 @@
   "Words: {0} · Characters: {1}": "{0}語 · {1}文字",
   "Wrap Long Lines": "長い行を折り返す",
   "Your message and notes may be sent to the provider. Direct edits by the tool bypass review.": "メッセージやノートが外部に送信される場合があります。ツールが直接編集した内容は承認なしで保存されます。",
+  "Your unsaved changes from last time are here.": "前回保存しなかった変更を表示しています。",
   "Zoom In": "拡大",
   "Zoom Out": "縮小",
   "a picture": "画像",
@@ -647,8 +647,10 @@
   "{0}, pinned": "{0}、固定",
   "{0}–{1}": "{0}–{1}件",
   "“Restore Deleted Notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
+  "“{0}” could not be attached. {1}": "「{0}」を添付できませんでした。{1}",
   "“{0}” could not be saved ({1}). Your text is kept in the scratchpad.": "「{0}」を保存できませんでした（{1}）。書いた文章は、一時ノートに残っています。",
   "“{0}” could not be saved ({1}). Your text is kept under “Drafts and History”.": "「{0}」を保存できませんでした（{1}）。書いた文章は残っています。「下書きと履歴」から戻せます。",
+  "“{0}” couldn’t be opened. Its notes are not lost. Using the scratchpad.": "「{0}」を開けないため、一時ノートに切り替えました。中のノートはなくなっていません。",
   "“{0}” is now “{1}”.": "「{0}」は「{1}」になりました。",
   "“{0}” was deleted.": "「{0}」は削除されました。"
 }

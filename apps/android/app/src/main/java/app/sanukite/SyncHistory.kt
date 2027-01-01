@@ -148,24 +148,24 @@ fun ColumnScope.MissingNotes(d: Desk) {
 @Composable
 fun SyncHistory(d: Desk) {
     val vault = remember { d.vaultName }
-    val path = remember { d.note.path }
-    val generation = remember { d.display }
-    fun selected() = d.panel == Panel.SYNC_HISTORY && d.hasSyncHistory &&
-        d.vaultName == vault && d.note.path == path && d.display == generation
+    val path = d.note.path
+    // A sync can bring a new version of the open note. The list is read again then, and the version that is open stays.
+    val loaded = d.display
+    fun selected() = d.panel == Panel.SYNC_HISTORY && d.hasSyncHistory && d.vaultName == vault && d.note.path == path
     if (!selected()) return
 
     val dates = remember(Messages.language) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM, Messages.locale)
     }
     val list = rememberLazyListState()
-    var entries by remember { mutableStateOf(emptyList<SyncVersion>()) }
-    var more by remember { mutableStateOf(true) }
-    var preview by remember { mutableStateOf<SyncVersion?>(null) }
-    var body by remember { mutableStateOf<String?>(null) }
-    var request by remember { mutableStateOf<Request?>(Request()) }
-    var failed by remember { mutableStateOf<Request?>(null) }
+    var entries by remember(path, loaded) { mutableStateOf(emptyList<SyncVersion>()) }
+    var more by remember(path, loaded) { mutableStateOf(true) }
+    var preview by remember(path) { mutableStateOf<SyncVersion?>(null) }
+    var body by remember(path) { mutableStateOf<String?>(null) }
+    var request by remember(path, loaded) { mutableStateOf<Request?>(Request()) }
+    var failed by remember(path, loaded) { mutableStateOf<Request?>(null) }
     // Only the selected revision is decrypted. No account keys or text in saved state.
-    LaunchedEffect(request) {
+    LaunchedEffect(path, loaded, request) {
         val job = request ?: return@LaunchedEffect
         failed = null
         try {

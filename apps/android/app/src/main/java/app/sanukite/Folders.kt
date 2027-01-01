@@ -39,6 +39,8 @@ class Folders(private val context: Context) {
             throw SecurityException()
         return tree
     }
+    /** Fails when the opened folder is not there, and with a [SecurityException] when this app may not open it any more. */
+    fun reach(name: String) { selected(linkedTree(name)) }
     /** How the files of the folder looked when they were last read, by path. */
     private fun stamps(name: String) = context.getSharedPreferences("stamps-$name", Context.MODE_PRIVATE)
     fun detach(name: String) {

@@ -65,6 +65,12 @@ extension NotePage {
         guard let line = textLayoutManager?.line(at: offset) else { return nil }
         return (line.top + textTop, line.height)
     }
+    /// Whether a place of the text view is below the last line.
+    func isBelowText(_ point: CGPoint) -> Bool {
+        guard let length = (textLayoutManager?.textContentManager as? NSTextContentStorage)?.textStorage?.length,
+              let last = place(of: length) else { return false }
+        return point.y >= last.top + last.height
+    }
     /// The line to come back to: the one with the caret when it can be seen, or else the top one.
     func spot(withCaret: Bool) -> PageSpot? {
         guard pageHeight > 1 else { return nil }

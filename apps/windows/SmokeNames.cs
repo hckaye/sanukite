@@ -593,12 +593,18 @@ public sealed partial class Workspace
     private async Task CheckVaults(string folder, Action<bool, string> check)
     {
         static string Name(DependencyObject item) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(item);
+        prefs.Vaults.Add(new() { Root = Path.Combine(folder, "留守") });
         var list = ShowVaults();
         await Until(() => Task.FromResult(list.IsOpen), "The list of vaults opens");
         var lines = ((StackPanel)list.Content).Children;
         var names = lines.OfType<Grid>().SelectMany(line => line.Children).Select(Name).ToArray();
         check(names[0] == "作業、開いています" && names.Contains("active") && names.Contains("active を一覧から外す"),
             "The list shows the vaults by name and marks the open one");
+        var absent = (Button)lines.OfType<Grid>().Single(line => Name(line.Children[0]).StartsWith("留守")).Children[0];
+        await Until(() => Task.FromResult(Name(absent).Contains("見つかりません：")), "The list tells which vault is not there");
+        check(absent.IsEnabled && lines.OfType<Grid>().All(line => ((Button)line.Children[0]).IsEnabled),
+            "A vault that is not there can be tried again, and the keyboard never begins at a button that removes one");
+        prefs.Vaults.RemoveAll(v => v.Root == Path.Combine(folder, "留守"));
         int count = lines.Count;
         var remove = lines.OfType<Grid>().SelectMany(line => line.Children).OfType<Button>().Single(b => Name(b) == "active を一覧から外す");
         ((IInvokeProvider)new ButtonAutomationPeer(remove)).Invoke();
@@ -810,6 +816,45 @@ public sealed partial class Workspace
         review.Hide();
         await choosing;
         await vault.Run("reject", new() { ["id"] = item.Id });
+        await CheckDeciding(check);
+    }
+
+    // Suggestions are decided one after another, and one of a note that is gone says so.
+    private async Task CheckDeciding(Action<bool, string> check)
+    {
+        async Task<Proposal> Suggest(string path)
+        {
+            var saved = await vault.Save(new(path, "・ 観察", ""));
+            return await vault.Call<Proposal>("command", new() { ["path"] = path, ["version"] = saved.Version, ["start"] = 0,
+                ["end"] = TextMap.ByteAt(saved.Text, saved.Text.Length), ["command"] = "markdownList" });
+        }
+        Proposal[] items = [await Suggest("提案 1.md"), await Suggest("提案 2.md"), await Suggest("提案 3.md")];
+        check(NextOf(items, [items[0]])?.Id == items[1].Id && NextOf(items, [items[2]])?.Id == items[1].Id && NextOf(items, items) == null &&
+            Others(items, [items[1]]).Length == 2, "After a suggestion comes the next one that is left");
+        var deciding = Navigate(() => Review(items));
+        var first = await Opened("変更を確認");
+        CheckBox Box(ContentDialog dialog, string name) =>
+            Inside(dialog).OfType<CheckBox>().Single(box => box.Content as string == name || box.Content is TextBlock { Text: var text } && text == name);
+        await Until(() => Task.FromResult(Inside(first).OfType<CheckBox>().Count() == 4), "Every suggestion has its box");
+        Box(first, "提案 2").IsChecked = true;
+        check(Box(first, "この提案元をすべて選択").IsChecked == null && first.IsPrimaryButtonEnabled, "Some of them are chosen");
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(first).OfType<Button>().Single(button => button.Content as string == first.PrimaryButtonText))).Invoke();
+        await Until(() => Task.FromResult(openDialog is { } shown && shown != first && Inside(shown).OfType<CheckBox>().Count() == 3), "The others are shown after one is approved");
+        var second = openDialog!;
+        check(Box(second, "この提案元をすべて選択").IsChecked == false && !second.IsPrimaryButtonEnabled && Inside(second).OfType<ListView>().Single().SelectedIndex == 1 &&
+            Inside(second).OfType<TextBlock>().Any(line => line.Text == "提案 2    承認済み"), "Nothing is chosen, and the next suggestion is shown with the word about the last");
+        second.Hide();
+        await deciding;
+        check((await vault.Read("提案 2.md")).Text == items[1].After && Notice.Message == "承認済み", "The approved one can be taken back at the end");
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        await Until(async () => !navigating && (await vault.Read("提案 2.md")).Text == items[1].Before, "Undo takes an approved suggestion back");
+
+        File.Delete(Path.Combine(vault.Root, "提案 3.md"));
+        Outcome[] decided = [];
+        await Navigate(async () => { decided = await ProcessChanges([items[2]], ReviewAction.Approve); });
+        check(decided is [{ Success: false, Detail: "「提案 3」は削除されました。" }], "A suggestion for a note that is gone says so");
+        foreach (var left in new[] { items[0], items[2] }) await vault.Run("reject", new() { ["id"] = left.Id });
+        Notice.IsOpen = false;
     }
 
     private async Task CheckAttachments(string folder, Action<bool, string> check)
@@ -821,10 +866,11 @@ public sealed partial class Workspace
         File.WriteAllText(place, "%PDF-1.7\n");
         await AttachAll([new("報告.pdf", place)]);
         File.WriteAllText(place, "%PDF-1.7\n%2\n");
-        await AttachAll([new("報告.pdf", place), new("外.md", Path.Combine(outside, "外.md"))]);
+        await AttachAll([new("報告.pdf", place), new("外.md", Path.Combine(outside, "外.md")), new("絵.png", null, Problem: "読めません。")]);
         check(Snapshot() == "絵：![[添付/報告.pdf]]![[添付/報告 2.pdf]]" && File.ReadAllText(Path.Combine(vault.Root, "添付/報告.pdf")) == "%PDF-1.7\n",
             "Another file of the same name gets a number");
-        check(Notice.IsOpen && Notice.Severity == InfoBarSeverity.Error && Notice.Message.StartsWith("外.md: "), "A file that cannot be attached is named with the reason");
+        check(Notice.IsOpen && leaving.IsEnabled && Notice.Message.StartsWith("外.md: ") && Notice.Message.EndsWith("\n絵.png: 読めません。"),
+            "Each file that cannot be attached is named with the reason, and the news leaves by itself");
         while (Editor.TextDocument.CanUndo()) Editor.TextDocument.Undo();
         await AttachAll([new("報告.pdf", Path.Combine(vault.Root, "添付", "報告.pdf")), new("版.md", Path.Combine(vault.Root, "版.md"))]);
         check(Snapshot().Contains("![[添付/報告.pdf]]\n[[./版]]"), "A file of the vault is linked where it is");

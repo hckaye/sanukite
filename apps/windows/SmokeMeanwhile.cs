@@ -93,16 +93,28 @@ public sealed partial class Workspace
         await Open(note.Path);
         found.SetResult([new("待った.pdf", outside)]);
         await attaching;
-        check(landings.Count == 1 && !Source().Contains("待った"), "The link waits for its note");
+        check(!Copying && !Source().Contains("待った") && (await vault.Read("待つ.md")).Text.StartsWith($"頭![[{session.AttachmentFolder}/待った.pdf]]前"), "A note that was left gets its link in the file");
         await Open("待つ.md");
-        await Until(() => Task.FromResult(landings.Count == 0 && Source().StartsWith("頭![[")), "It is written when the note comes back");
-        await Save();
+        check(Source().StartsWith("頭![[") && !dirty, "It is there when the note comes back");
+        string provisional = Blank().Path;
+        LoadNote(new(provisional, "", ""));
+        found = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        attaching = AttachAll(() => found.Task);
+        await Open("待つ.md");
+        found.SetResult([new("待った.pdf", outside)]);
+        await attaching;
+        check(!Copying, "The link is written");
+        await Until(async () =>
+        {
+            await vault.Run("index");
+            return (await vault.Call<string[]>("backlinks", new() { ["path"] = $"{session.AttachmentFolder}/待った.pdf" })).Length == 2;
+        }, "A new note that was left without words begins with its file");
 
         // A new note gets its name while someone fills in a property.
         LoadNote(Blank());
         Insert("名前の来る紙");
         await Task.Yield();
-        string provisional = current!.Path;
+        provisional = current!.Path;
         var adding = EditProperties();
         var form = await Opened("プロパティを追加");
         await Save();

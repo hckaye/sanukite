@@ -201,10 +201,12 @@ public sealed partial class Workspace
         closing = true;
         try
         {
-            // An open dialog is canceled. Work that goes on gets a few seconds to end.
-            for (int i = 0; i < 100 && (dialogOpen || navigating || savingSettings || exporting); ++i)
+            // An open dialog is canceled. A file that is copied and other work that goes on gets a few seconds to end.
+            for (int i = 0; i < 100 && (dialogOpen || navigating || savingSettings || exporting || Copying); ++i)
             {
                 openDialog?.Hide();
+                // A link waits for the end of a word, and the window waits for the link.
+                if (Copying && !dialogOpen && !navigating) await EndComposition();
                 await Task.Delay(50);
             }
             await EndComposition();

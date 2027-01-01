@@ -461,7 +461,6 @@ public sealed partial class Workspace : UserControl
         session = prefs.Select(vault.Root);
         if (osFolder) session.OsFolder = true;
         approvals.Clear();
-        landings.Clear();
         if (Notice != null) Notice.IsOpen = false;
         back.Clear();
         forward.Clear();
@@ -868,6 +867,7 @@ public sealed partial class Workspace : UserControl
                     current = saved;
                     session.Active = current.Path;
                     if (isNew) named = (note.Path, current.Path);
+                    foreach (var place in landings.Where(place => OfVault(place) && place.Note == note.Path)) (place.Note, place.Unnamed) = (current.Path, false);
                     if (isNew && previewNote == note.Path) previewNote = current.Path;
                     if (isNew && tab >= 0) session.Tabs[tab] = current.Path;
                     if (isNew)

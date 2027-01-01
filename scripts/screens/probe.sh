@@ -12,9 +12,6 @@ build() { xcodebuild -project apps/apple/Sanukite.xcodeproj -scheme Sanukite-iOS
     -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO "$@"; }
 build -quiet build-for-testing || exit 1
 app="$(build -showBuildSettings 2>/dev/null | awk -F' = ' '$1 ~ /^ *BUILT_PRODUCTS_DIR$/ { print $2; exit }')/Sanukite.app"
-xcrun simctl install "$device" "$app"
-data="$(xcrun simctl get_app_container "$device" app.sanukite data)"
-sh "$here/vault.sh" "$data/Library/Application Support/Sanukite/Vaults/研究ノート"
 reports="$HOME/Library/Logs/DiagnosticReports"
 # When the app does not answer 30 seconds after the tap, it is ended with a report of what it was doing.
 watch() {
@@ -34,9 +31,16 @@ watch() {
     done
 }
 watch & watcher=$!
-TEST_RUNNER_SANUKITE_SCREENS="$out" TEST_RUNNER_SANUKITE_LOOK=ja-light build -only-testing:SanukiteUITests/ProbeTests test-without-building > "$out/probe.log" 2>&1
+for round in 1 2 3 4; do
+    rm -f "$out"/tapped-* "$out"/answers-* "$out"/killed-*
+    xcrun simctl uninstall "$device" app.sanukite || true
+    xcrun simctl install "$device" "$app"
+    data="$(xcrun simctl get_app_container "$device" app.sanukite data)"
+    sh "$here/vault.sh" "$data/Library/Application Support/Sanukite/Vaults/研究ノート"
+    TEST_RUNNER_SANUKITE_SCREENS="$out" TEST_RUNNER_SANUKITE_LOOK=ja-light build -only-testing:SanukiteUITests/ScreensTests test-without-building > "$out/probe.log" 2>&1
+    grep -E '^(Step (settings|new|typ|land)|Test Case)|error:|EXECUTE' "$out/probe.log"
+done
 kill "$watcher"
-grep -E '^(Probe|No button|Test Case)|error:|EXECUTE|hang|Hang' "$out/probe.log"
 cat "$out/busy.log"
 sleep 15
 ls -t "$reports" | head

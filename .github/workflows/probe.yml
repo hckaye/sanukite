@@ -30,8 +30,8 @@ jobs:
           cargo build --locked --lib -p sanukite
           cargo run --locked -p sanukite --features bindgen --bin uniffi-bindgen -- generate --library target/debug/libsanukite.dylib --language swift --out-dir "$out" --no-format
           cp "$out/sanukiteFFI.modulemap" "$out/module.modulemap"
-          IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --locked --lib -p sanukite --target aarch64-apple-ios-sim
-          cp target/aarch64-apple-ios-sim/debug/libsanukite.a "$out/iphonesimulator/"
+          IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --locked --release --lib -p sanukite --target aarch64-apple-ios-sim
+          cp target/aarch64-apple-ios-sim/release/libsanukite.a "$out/iphonesimulator/"
           cd apps/apple && xcodegen generate
       - name: Probe
         timeout-minutes: 40

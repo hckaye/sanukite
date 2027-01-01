@@ -79,10 +79,12 @@ final class ScreensTests: XCTestCase {
             picture("settings-end")
             shut(close)
         }
+        try? Data().write(to: URL(fileURLWithPath: folder + "/tapped-tour"))
         if tap(word("新規ノート", "New Note")) {
             picture("new-note")
             let editor = app.textViews.firstMatch
             if editor.waitForExistence(timeout: 5) {
+                try? Data().write(to: URL(fileURLWithPath: folder + "/answers-tour"))
                 editor.tap()
                 pause(1.5)
                 picture("typing")

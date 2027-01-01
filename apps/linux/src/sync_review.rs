@@ -1,5 +1,5 @@
 use super::*;
-use crate::commands::{message, text_list, viewer};
+use crate::commands::{message, text_list, text_rows, viewer};
 
 pub(crate) const REVIEW: &str = "Review sync";
 
@@ -31,6 +31,17 @@ fn item_row(item: &Value) -> (&str, String) {
     (item["path"].as_str().unwrap_or("—"), detail)
 }
 
+/// What somebody chose in the state of the sync.
+pub(crate) enum Way {
+    Close,
+    Settings,
+    Sync,
+    Preview,
+    /// All of them, or the one of a path.
+    Conflicts(Option<String>),
+    Drafts,
+}
+
 impl Ui {
     fn destination(&self, peer: &str) -> String {
         let config = self.config.borrow();
@@ -42,17 +53,27 @@ impl Ui {
 
     /// The queue is device-local. Opening it never requires a working
     /// provider, a secret-service prompt or a new network request.
-    pub async fn sync_details(&self, peer: &str, state: &Value) -> gtk::ResponseType {
+    pub async fn sync_details(&self, peer: &str, state: &Value) -> Way {
         let form = gtk::Box::new(Vertical, 10);
         form.append(&message(&self.destination(peer)));
         form.append(&message(&self.root().display().to_string()));
-        let primary = if state["review"] == true {
+        let items = state["items"].as_array();
+        let waits = |reason: &str| {
+            let mut items = items.into_iter().flatten();
+            items.any(|item| item["reason"] == reason && item["operation"] != "held")
+        };
+        // What somebody has to decide comes before another attempt.
+        let (primary, way) = if state["review"] == true {
             self.cancel_watch();
             self.set_sync_status(t(REVIEW));
             form.append(&message(t("Waiting for initial approval")));
-            t(REVIEW)
+            (t(REVIEW), Way::Preview)
+        } else if waits("conflict") {
+            (t("Review conflicts"), Way::Conflicts(None))
+        } else if waits("draft") {
+            (t("Review drafts"), Way::Drafts)
         } else {
-            t("Sync now")
+            (t("Sync now"), Way::Sync)
         };
         if let Some(reason) = self.sync_failure.borrow().as_deref() {
             form.append(&message(reason));
@@ -66,12 +87,36 @@ impl Ui {
         ));
         summary.add_css_class("heading");
         form.append(&summary);
-        if let Some(items) = state["items"].as_array().filter(|v| !v.is_empty()) {
-            form.append(&text_list(
-                t("Files to sync"),
-                items.iter().take(50).map(item_row),
-                224,
-            ));
+        let chosen: Rc<Cell<Option<usize>>> = Default::default();
+        if let Some(items) = items.filter(|v| !v.is_empty()) {
+            let (view, list) =
+                text_rows(t("Files to sync"), items.iter().take(50).map(item_row), 224);
+            // A conflict or a draft leads to where it is solved.
+            for (index, item) in items.iter().take(50).enumerate() {
+                let reason = item["reason"].as_str().unwrap_or_default();
+                let leads = item["operation"] != "held" && ["conflict", "draft"].contains(&reason);
+                if let Some(row) = list.row_at_index(index as i32).filter(|_| leads) {
+                    row.set_activatable(true);
+                    row.add_css_class("leads");
+                    // A press on the words is one on the row.
+                    let mut words = row.child().and_then(|lines| lines.first_child());
+                    while let Some(line) = words {
+                        words = line.next_sibling();
+                        if let Ok(line) = line.downcast::<gtk::Label>() {
+                            line.set_selectable(false);
+                        }
+                    }
+                }
+            }
+            let chosen = chosen.clone();
+            list.connect_row_activated(move |list, row| {
+                chosen.set(Some(row.index() as usize));
+                let dialog = list.root().and_downcast::<gtk::Dialog>();
+                if let Some(dialog) = dialog {
+                    dialog.response(gtk::ResponseType::Accept);
+                }
+            });
+            form.append(&view);
             if total > items.len() as u64 {
                 form.append(&caption(&tr!("Showing first {0}", items.len())));
             }
@@ -101,8 +146,31 @@ impl Ui {
                     .build(),
             );
         }
-        self.ask(t("Sync status"), &form, primary, t("Settings"))
-            .await
+        form.add_css_class("to-answer");
+        let dialog = self.dialog(t("Sync status"), &form);
+        dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
+        dialog.add_button(t("Settings"), gtk::ResponseType::No);
+        if matches!(way, Way::Conflicts(_) | Way::Drafts) {
+            dialog.add_button(t("Sync now"), gtk::ResponseType::Apply);
+        }
+        let accept = dialog.add_button(primary, gtk::ResponseType::Accept);
+        accept.add_css_class("suggested-action");
+        gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&accept));
+        let answer = dialog.run_future().await;
+        dialog.close();
+        match answer {
+            gtk::ResponseType::No => Way::Settings,
+            gtk::ResponseType::Apply => Way::Sync,
+            gtk::ResponseType::Accept => {
+                let item = chosen.get().and_then(|index| items?.get(index));
+                match item {
+                    Some(item) if item["reason"] == "draft" => Way::Drafts,
+                    Some(item) => Way::Conflicts(item["path"].as_str().map(str::to_owned)),
+                    None => way,
+                }
+            }
+            _ => Way::Close,
+        }
     }
 
     pub async fn preview_sync(&self, peer: &str) -> Result<bool> {
@@ -180,6 +248,7 @@ impl Ui {
         form.append(&message(t(
             "Edits and deletions will sync to other devices.",
         )));
+        form.add_css_class("to-read");
         if self.ask(t(REVIEW), &form, t("Start sync"), "").await != gtk::ResponseType::Accept {
             return Ok(false);
         }

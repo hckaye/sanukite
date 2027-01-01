@@ -626,6 +626,12 @@ impl Ui {
                 Some(accept)
             };
             gtk::prelude::GtkWindowExt::set_focus(&dialog, first.as_ref());
+        } else if widget.has_css_class("to-read") {
+            // The keyboard starts on the button that changes nothing.
+            let cancel = dialog.widget_for_response(gtk::ResponseType::Cancel);
+            gtk::prelude::GtkWindowExt::set_focus(&dialog, cancel.as_ref());
+        } else if let Some(first) = focus::first_control(widget.upcast_ref()) {
+            gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&first));
         }
         let result = dialog.run_future().await;
         dialog.close();
@@ -1315,6 +1321,13 @@ pub(crate) fn text_list<'a>(
     items: impl Iterator<Item = (&'a str, String)>,
     height: i32,
 ) -> gtk::ScrolledWindow {
+    text_rows(name, items, height).0
+}
+pub(crate) fn text_rows<'a>(
+    name: &str,
+    items: impl Iterator<Item = (&'a str, String)>,
+    height: i32,
+) -> (gtk::ScrolledWindow, gtk::ListBox) {
     let list = named(gtk::ListBox::new(), name);
     list.set_selection_mode(gtk::SelectionMode::None);
     list.set_show_separators(true);
@@ -1337,7 +1350,7 @@ pub(crate) fn text_list<'a>(
     }
     let view = scroll(&list);
     view.set_height_request(height);
-    view
+    (view, list)
 }
 pub(crate) fn message(text: &str) -> gtk::Label {
     gtk::Label::builder()

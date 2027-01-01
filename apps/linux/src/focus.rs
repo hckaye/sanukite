@@ -153,6 +153,25 @@ impl Ui {
     }
 }
 
+/// The first thing to work with. A text that can be selected takes the keyboard too, but nobody
+/// starts there.
+pub(crate) fn first_control(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    if widget.is::<gtk::Label>() || !widget.get_visible() || !widget.get_sensitive() {
+        return None;
+    }
+    if widget.is_focusable() {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        if let Some(found) = first_control(&next) {
+            return Some(found);
+        }
+        child = next.next_sibling();
+    }
+    None
+}
+
 fn hush(widget: &gtk::Widget, tips: &mut Vec<glib::WeakRef<gtk::Widget>>) {
     if widget.has_tooltip() {
         widget.set_has_tooltip(false);

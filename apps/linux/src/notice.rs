@@ -24,10 +24,16 @@ pub(crate) struct Notice {
     waits: Cell<bool>,
     /// The problem is that the folder of the vault is not there.
     lost: Cell<bool>,
+    /// The problem is one of the sync, and why it failed when that was told last.
+    sync: Cell<bool>,
+    told: RefCell<Option<String>>,
 }
 
+/// What the core says about a note with a text that waits for a decision.
+const WAITS: &str = "Check drafts or sync conflicts first.";
+
 /// What the core says then.
-const LOST: &str = "Vault not found.";
+pub(crate) const LOST: &str = "Vault not found.";
 
 impl Bar {
     fn new(problem: bool) -> Self {
@@ -83,6 +89,8 @@ impl Notice {
             leaving: Default::default(),
             unsaved: Default::default(),
             lost: Default::default(),
+            sync: Default::default(),
+            told: Default::default(),
         }
     }
 
@@ -92,6 +100,7 @@ impl Notice {
         }
         self.unsaved.set(false);
         self.lost.set(false);
+        self.sync.set(false);
         let [first, second] = &self.bars;
         let (bar, other) = if problem {
             (first, second)
@@ -169,11 +178,33 @@ impl Ui {
     }
     /// Something failed or waits for a decision.
     pub fn report(&self, message: &str) {
+        if message == t(WAITS) {
+            self.lead_to_what_waits();
+        }
         let waits = self.notice.lost.get();
         self.notice.show(message, true, None);
         if message == t(LOST) {
             self.keep_waiting(waits);
         }
+    }
+    /// The button leads to the drafts or to the conflicts, whatever there is.
+    fn lead_to_what_waits(&self) {
+        self.spawn(|ui| async move {
+            let drafts = ui.call("drafts", json!({})).await?;
+            let drafts = drafts.as_array().is_some_and(|found| !found.is_empty());
+            let bar = &ui.notice.bars[0];
+            if !bar.area.is_visible() || bar.text.text() != t(WAITS) {
+                return Ok(());
+            }
+            if drafts {
+                ui.report_with(t(WAITS), t("Review drafts"), |ui| ui.dispatch("recovery"));
+            } else {
+                ui.report_with(t(WAITS), t("Review conflicts"), |ui| {
+                    ui.transition(|ui| async move { ui.conflicts(None).await });
+                });
+            }
+            Ok(())
+        });
     }
     /// A note that cannot be saved because the folder is away is saved once it is back.
     pub fn report_unsaved(&self, message: &str, error: &str, run: impl Fn(&Ui) + 'static) {
@@ -233,6 +264,25 @@ impl Ui {
         self.notice
             .show(message, false, Some((label, Box::new(move || run(&ui)))));
         self.leave_after(12);
+    }
+    /// The sync did not work. By itself it tries again and again, so a reason is told once, and a
+    /// connection that is lost for a while stands only in the line of the state.
+    pub fn report_sync(&self, error: &anyhow::Error, asked: bool) {
+        let reason = error.to_string();
+        let known = self.notice.told.borrow().as_ref() == Some(&reason);
+        if !asked && (known || sanukite::temporary(error)) {
+            return;
+        }
+        self.report(&reason);
+        self.notice.sync.set(true);
+        self.notice.told.replace(Some(reason));
+    }
+    /// The sync works, or nothing is connected any more.
+    pub fn forget_sync_problem(&self) {
+        self.notice.told.take();
+        if self.notice.sync.take() {
+            self.show_panel(&self.notice.area, false);
+        }
     }
     /// The text is saved now, so nothing says any longer that it is not.
     pub fn forget_problem(&self) {

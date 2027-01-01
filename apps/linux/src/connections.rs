@@ -118,12 +118,20 @@ impl Ui {
 
     // The reason stays available after the message at the bottom of the window is gone.
     fn set_sync_failure(&self, reason: Option<String>) {
+        if reason.is_none() {
+            self.forget_sync_problem();
+        }
         self.state
             .set_tooltip_text(Some(reason.as_deref().unwrap_or(t("Save and sync"))));
         self.sync_failure.replace(reason);
     }
 
     pub async fn synchronize(&self) -> Result<()> {
+        self.sync_once(false).await
+    }
+
+    /// `asked` by somebody who waits for it, and not by the clock or by a save.
+    async fn sync_once(&self, asked: bool) -> Result<()> {
         if self.config.borrow().os_folder
             || self.config.borrow().peer.is_none()
             || self.composing.get()
@@ -174,7 +182,14 @@ impl Ui {
         };
         self.set_sync_status(label);
         self.set_sync_failure(result.as_ref().err().map(ToString::to_string));
-        if result?["received"].as_u64().unwrap_or_default() > 0 {
+        let update = match result {
+            Ok(update) => update,
+            Err(error) => {
+                self.report_sync(&error, asked);
+                return Ok(());
+            }
+        };
+        if update["received"].as_u64().unwrap_or_default() > 0 {
             self.check_external().await?;
             if self.root() == root {
                 self.refresh().await?;
@@ -193,7 +208,7 @@ impl Ui {
         let result = self.sync_settings().await;
         self.syncing.set(false);
         if result? {
-            self.synchronize().await?;
+            self.sync_once(true).await?;
         }
         Ok(())
     }
@@ -221,12 +236,18 @@ impl Ui {
             self.save().await?;
             let state = self.call("syncDetails", json!({})).await?;
             match self.sync_details(&peer, &state).await {
-                gtk::ResponseType::Accept if state["review"] == true => {
-                    return self.preview_sync(&peer).await;
+                sync_review::Way::Preview => return self.preview_sync(&peer).await,
+                sync_review::Way::Sync => return Ok(true),
+                sync_review::Way::Settings => (),
+                sync_review::Way::Conflicts(path) => {
+                    self.transition(|ui| async move { ui.conflicts(path.as_deref()).await });
+                    return Ok(false);
                 }
-                gtk::ResponseType::Accept => return Ok(true),
-                gtk::ResponseType::No => (),
-                _ => return Ok(false),
+                sync_review::Way::Drafts => {
+                    self.dispatch("recovery");
+                    return Ok(false);
+                }
+                sync_review::Way::Close => return Ok(false),
             }
             let mut actions = vec![
                 t("Review conflicts").into(),
@@ -261,7 +282,7 @@ impl Ui {
                     }
                     return Ok(confirmed);
                 }
-                Some(0) => self.transition(|ui| async move { ui.conflicts().await }),
+                Some(0) => self.transition(|ui| async move { ui.conflicts(None).await }),
                 Some(1) => self.dispatch("recovery"),
                 Some(2) => {
                     if self.confirm_disconnect(&peer, &state).await {
@@ -614,7 +635,8 @@ impl Ui {
         Ok(())
     }
 
-    async fn conflicts(&self) -> Result<()> {
+    /// Lists them, or goes to the one of this path.
+    pub async fn conflicts(&self, path: Option<&str>) -> Result<()> {
         let data = self.call("conflicts", json!({})).await?;
         let records = data.as_array().unwrap();
         let mut options: Vec<String> = records
@@ -625,7 +647,14 @@ impl Ui {
         if records.len() > 1 {
             options.push(all.clone());
         }
-        let Some(i) = self.pick(t("Review conflicts"), options).await else {
+        let one = path.and_then(|path| records.iter().position(|c| c["path"] == path));
+        // There is nothing to choose from one alone.
+        let one = one.or((records.len() == 1).then_some(0));
+        let chosen = match one {
+            Some(one) => Some(one),
+            None => self.pick(t("Review conflicts"), options).await,
+        };
+        let Some(i) = chosen else {
             return Ok(());
         };
         let Some(c) = records.get(i) else {

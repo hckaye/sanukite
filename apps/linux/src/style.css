@@ -133,6 +133,7 @@ stacksidebar row { border-radius:6px; padding:8px 12px; min-height:0; }
 .status { background:@panel; border-top:1px solid @rule; padding:2px 8px; font-size:9pt; color:@muted; }
 .status button { padding:2px 8px; min-height:20px; font-weight:normal; }
 .result-row { padding:7px 9px; }
+.leads .result-row > label:first-child { color:@jade; }
 .sync-summary { background:@canvas; border:1px solid @rule; border-radius:8px; padding:10px 13px; }
 .picker { padding:12px; }
 .picker row { padding:6px 12px; border-radius:6px; }

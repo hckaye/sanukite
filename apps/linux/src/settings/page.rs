@@ -772,6 +772,7 @@ impl Ui {
             .hexpand(false)
             .width_request(210)
             .build();
+        open::pass_with_tab(&sidebar);
         let sheet = gtk::Box::new(Horizontal, 16);
         sheet.append(&sidebar);
         sheet.append(&pages);

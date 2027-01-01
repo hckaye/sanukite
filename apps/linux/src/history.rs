@@ -65,6 +65,7 @@ impl Ui {
         layout.set_vexpand(true);
         let list = named(gtk::ListBox::new(), t("Drafts and history"));
         list.add_css_class("versions");
+        open::pass_with_tab(&list);
         let side = gtk::Box::new(Vertical, 6);
         let scroller = scroll(&list);
         scroller.set_vexpand(true);

@@ -1308,6 +1308,7 @@ pub(crate) fn text_list<'a>(
     let list = named(gtk::ListBox::new(), name);
     list.set_selection_mode(gtk::SelectionMode::None);
     list.set_show_separators(true);
+    open::pass_with_tab(&list);
     for (title, description) in items {
         let row = gtk::Box::new(Vertical, 3);
         row.add_css_class("result-row");

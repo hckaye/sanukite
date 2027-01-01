@@ -188,11 +188,56 @@ pub(crate) fn choose_best(menu: &gtk::ListBox, fits: impl Fn(i32) -> bool) {
     }
 }
 
+/// Tab leaves a list for the control after it, and the arrows go from row to row. By itself a
+/// list takes one Tab for every row.
+pub(crate) fn pass_with_tab(list: &impl IsA<gtk::Widget>) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(|event, key, _, modifiers| {
+        let way = match key {
+            gdk::Key::Tab | gdk::Key::KP_Tab => gtk::DirectionType::TabForward,
+            gdk::Key::ISO_Left_Tab => gtk::DirectionType::TabBackward,
+            _ => return glib::Propagation::Proceed,
+        };
+        let held = modifiers & gtk::accelerator_get_default_mod_mask();
+        if !held.difference(gdk::ModifierType::SHIFT_MASK).is_empty() {
+            return glib::Propagation::Proceed;
+        }
+        let mut at = event.widget();
+        while let Some(widget) = at {
+            let mut beside = Some(widget.clone());
+            loop {
+                beside = beside.and_then(|widget| match way {
+                    gtk::DirectionType::TabForward => widget.next_sibling(),
+                    _ => widget.prev_sibling(),
+                });
+                match &beside {
+                    Some(next) if next.is_child_visible() && next.child_focus(way) => {
+                        return glib::Propagation::Stop;
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+            at = widget.parent();
+            if let Some(window) = at.and_downcast_ref::<gtk::Window>() {
+                // From the last control to the first one.
+                gtk::prelude::GtkWindowExt::set_focus(window, None::<&gtk::Widget>);
+                window.child_focus(way);
+                break;
+            }
+        }
+        glib::Propagation::Stop
+    });
+    list.add_controller(keys);
+}
+
 pub(crate) fn steer(query: &gtk::SearchEntry, menu: &gtk::ListBox) {
     let none = caption(t("No results"));
     none.set_halign(gtk::Align::Center);
     none.add_css_class("dim-label");
     menu.set_placeholder(Some(&none));
+    pass_with_tab(menu);
     let list = menu.downgrade();
     query.connect_activate(move |_| {
         if let Some(row) = list.upgrade().and_then(|list| list.selected_row()) {

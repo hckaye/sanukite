@@ -47,6 +47,7 @@ pub(crate) struct ClosedTab {
     pub path: String,
     index: usize,
     position: Option<TabPosition>,
+    pinned: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -399,10 +400,10 @@ impl Ui {
 
     pub fn remember(&self) -> Result<()> {
         let mut cfg = self.config.borrow_mut();
-        let page = self.page.borrow();
         if cfg.root.as_os_str().is_empty() {
             return Ok(());
         }
+        let page = self.page.borrow();
         // A vault in the usual view has none of its own, and follows when another one is chosen.
         let view = self.edit_mode.get();
         cfg.edit_mode = if view == self.preferences.borrow().view() {
@@ -656,6 +657,7 @@ impl Ui {
                 path: path.to_owned(),
                 index,
                 position,
+                pinned: cfg.pinned.contains(path),
             });
         }
         cfg.tabs.retain(|p| p != path);
@@ -674,6 +676,9 @@ impl Ui {
         if !cfg.tabs.contains(&tab.path) {
             let index = tab.index.min(cfg.tabs.len());
             cfg.tabs.insert(index, tab.path.clone());
+        }
+        if tab.pinned {
+            cfg.pinned.insert(tab.path.clone());
         }
         if let Some(position) = tab.position {
             cfg.positions.insert(tab.path, position);

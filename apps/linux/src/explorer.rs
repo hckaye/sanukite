@@ -1041,6 +1041,8 @@ impl Ui {
             .map(Value::take)
             .unwrap_or_default();
         let skipped = saved["skipped"].as_array().map_or(0, Vec::len);
+        let offered = proposals.as_array().into_iter().flatten();
+        let offered: Vec<Value> = offered.map(|item| item["id"].clone()).collect();
         if id == "duplicate" {
             self.open_saved(serde_json::from_value(saved)?);
         } else if !create {
@@ -1071,7 +1073,12 @@ impl Ui {
             };
             self.inform_with(&message, t("Undo"), move |ui| {
                 let (from, now) = (from.clone(), now.clone());
+                let offered = offered.clone();
                 ui.transition(move |ui| async move {
+                    // Links that were not changed yet are right again. The others are offered anew.
+                    for id in offered {
+                        let _ = ui.call("reject", json!({"id":id})).await;
+                    }
                     Box::pin(ui.edit_entry("undo-move", &now, folder, Some(from))).await
                 });
             });

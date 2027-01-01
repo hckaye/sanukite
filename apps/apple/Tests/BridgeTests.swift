@@ -2615,6 +2615,8 @@ final class BridgeTests: XCTestCase {
         room.window.width = 900
         XCTAssertTrue(room.outlineCovers(besideSidebar: true))
         XCTAssertFalse(room.outlineCovers(besideSidebar: false))
+        room.outline = room.widestOutline(besideSidebar: false)
+        XCTAssertFalse(room.outlineCovers(besideSidebar: false), "The edge stops before the text gets too narrow")
         room.window.width = 760
         XCTAssertEqual(room.widestSidebar, 340)
         XCTAssertFalse(room.isSlim)

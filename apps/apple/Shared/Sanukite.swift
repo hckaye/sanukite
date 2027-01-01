@@ -412,7 +412,9 @@ struct Workspace: View {
                 HStack(spacing: 0) {
                     paper
                     if visibleInspector.wrappedValue {
-                        DragEdge(upright: true, size: CGFloat(outlineWidth), range: 190...360) { outlineWidth = Double($0) }
+                        DragEdge(upright: true, size: CGFloat(outlineWidth), range: 190...room.widestOutline(besideSidebar: !sidebarCovers && sidebarHidden != true)) {
+                            outlineWidth = Double($0)
+                        }
                         Outline(desk: desk)
                             .modifier(EscapeToText(desk: desk))
                             .modifier(Measured { if $0.width > 100, room.outline != $0.width { room.outline = $0.width } })
@@ -495,7 +497,7 @@ struct Workspace: View {
             }
             PaperStage(desk: desk, assistant: desk.assistant, compact: compact, showsSidebar: showsSidebar)
             if desk.panel == nil && !desk.problem.isEmpty { Notice(desk: desk) }
-            if !low { foot }
+            foot
         }
         .background(Color.page)
         #if os(iOS)
@@ -503,14 +505,14 @@ struct Workspace: View {
         .toolbar(hidesBar ? .hidden : .automatic, for: .navigationBar)
         #endif
     }
-    /// The bar below the text. While somebody writes on the screen, an iPhone or iPad has the formats there. The
-    /// search of the system takes the same place.
+    /// The bar below the text. While somebody writes on the screen, an iPhone or iPad has the formats there, also in
+    /// a low window, which has no room for the other buttons. The search of the system takes the same place.
     @ViewBuilder private var foot: some View {
         #if os(iOS)
         if keyboard && desk.editorFocused && desk.editable && desk.panel == nil && preferences.writing.showsTools && !desk.finding {
             Divider()
             WritingRow(desk: desk)
-        } else if !desk.finding {
+        } else if !desk.finding && !low {
             Divider()
             PaperBar(desk: desk, compact: compact, outline: turnOutline)
         }

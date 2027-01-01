@@ -17,6 +17,10 @@ struct SideRoom: Equatable {
     }
     /// Too narrow for the sidebar and the text side by side.
     var isSlim: Bool { window.width > 0 && window.width < Self.narrowestSidebar + Self.text }
+    /// The edge of the outline stops before the text gets too narrow, as the outline would then lie over it.
+    func widestOutline(besideSidebar: Bool) -> CGFloat {
+        window.width > 0 ? max(190, min(360, window.width - (besideSidebar ? min(sidebar, widestSidebar) : 0) - Self.text)) : 360
+    }
     func outlineCovers(besideSidebar: Bool) -> Bool {
         window.width > 0 && window.width - (besideSidebar ? min(sidebar, widestSidebar) : 0) - outline < Self.text
     }

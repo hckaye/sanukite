@@ -133,8 +133,11 @@ private final class NoteTextView: UITextView {
     @objc private func chooseNext() { _ = desk?.stepMatching(1, at: selectedRange) }
     @objc private func choosePrevious() { _ = desk?.stepMatching(-1, at: selectedRange) }
     @objc private func acceptChosen() { _ = desk?.completeChosen(at: selectedRange) }
-    @objc private func closeCandidates() { desk?.dismissMatching() }
-    @objc private func goBack() { escape?() }
+    @objc private func closeCandidates() { _ = desk?.closeMatching() }
+    @objc private func goBack() {
+        // The list can still be that of the letter before.
+        if desk?.closeMatching() != true { escape?() }
+    }
     @objc private func foldKey(_ command: UIKeyCommand) {
         if let step = command.propertyList as? Int { fold?(step) }
     }

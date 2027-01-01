@@ -4567,6 +4567,109 @@ final class BridgeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testTypedTagsAreOfferedAndEscapeKeepsTheListClosed() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        // The note is not saved in the middle of the test.
+        defaults.set(2000, forKey: "saveDelay")
+        let desk = Desk(defaults: defaults)
+        defer {
+            desk.changed()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "庭.md", "version": "", "text": "#home/garden #home\n"])
+        try await desk.core.run("save", ["path": "仕事/会議.md", "version": "", "text": "# 議題\n"])
+        let own = try await desk.core.get(Note.self, "save", ["path": "山.md", "version": "", "text": "#山の道 #山の道具\n"])
+        try await desk.core.run("index")
+        desk.note = own
+        desk.ready = true
+        let recorder = InsertRecorder()
+        desk.editor = recorder
+        func edit(_ text: String, caret: Int? = nil) async throws -> NSRange {
+            let place = NSRange(location: caret ?? text.utf16.count, length: 0)
+            desk.changed()
+            desk.selection = place
+            desk.snapshot(text, marked: false)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !desk.annotationsReady && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(desk.annotationsReady)
+            return place
+        }
+        // A tag that only this note has is complete too, once it was taken.
+        var caret = try await edit("#山の")
+        XCTAssertEqual(desk.matching.map(\.label), ["#山の道", "#山の道具"])
+        XCTAssertTrue(desk.completeChosen(at: caret))
+        caret = try await edit("#山の道")
+        XCTAssertTrue(desk.matching.isEmpty)
+        XCTAssertFalse(desk.completeChosen(at: caret))
+        _ = try await edit("#山の")
+        XCTAssertEqual(desk.matching.count, 2)
+
+        caret = try await edit("今日は #ho")
+        XCTAssertEqual(desk.matching, [LinkCandidate(insert: "home", label: "#home", detail: "1", kind: "tag"),
+                                       LinkCandidate(insert: "home/garden", label: "#home/garden", detail: "1", kind: "tag")])
+        // The list opens where the letters begin, and the tag takes their place in one step.
+        XCTAssertEqual(desk.suggestionLine, CGRect(x: 50, y: 0, width: 1, height: 20))
+        XCTAssertTrue(desk.stepMatching(1, at: caret))
+        XCTAssertTrue(desk.completeChosen(at: caret))
+        XCTAssertEqual(recorder.edits.last?.range, NSRange(location: 5, length: 2))
+        XCTAssertEqual(recorder.edits.last?.replacement, "home/garden")
+        XCTAssertEqual(recorder.edits.last?.selection, NSRange(location: 16, length: 0))
+        XCTAssertTrue(recorder.inserted.isEmpty && desk.matching.isEmpty)
+        // Behind a complete tag Enter breaks the line.
+        caret = try await edit("今日は #home")
+        XCTAssertFalse(desk.completeChosen(at: caret))
+        // A late click finds the caret elsewhere and writes nothing.
+        caret = try await edit("今日は #ho")
+        let taken = recorder.edits.count, late = try XCTUnwrap(desk.matching.first)
+        desk.selection = NSRange(location: 1, length: 0)
+        desk.complete(late)
+        XCTAssertEqual(recorder.edits.count, taken)
+        XCTAssertTrue(desk.matching.isEmpty)
+        // Code has no tags, and brackets keep their headings.
+        _ = try await edit("`#ho` x", caret: 4)
+        XCTAssertTrue(desk.matching.isEmpty)
+        _ = try await edit("[[仕事/会議#議")
+        XCTAssertEqual(desk.matching.map(\.kind), ["heading"])
+
+        // Escape closes the list for this tag or link. The next one gets its own.
+        _ = try await edit("海 #ho")
+        XCTAssertEqual(desk.matching.count, 2)
+        XCTAssertTrue(desk.closeMatching())
+        XCTAssertFalse(desk.closeMatching())
+        caret = try await edit("海 #hom")
+        XCTAssertTrue(desk.matching.isEmpty)
+        XCTAssertFalse(desk.completeChosen(at: caret))
+        _ = try await edit("海 #hom #ho")
+        XCTAssertEqual(desk.matching.count, 2)
+        _ = try await edit("[[会")
+        XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"])
+        XCTAssertTrue(desk.closeMatching())
+        caret = try await edit("[[会議")
+        XCTAssertTrue(desk.matching.isEmpty)
+        XCTAssertFalse(desk.completeChosen(at: caret))
+        _ = try await edit("[[会議]] [[会")
+        XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"])
+    }
+
+    func testTheCoreIsAskedForTagsOnlyNearAHash() throws {
+        func found(_ text: String) throws -> (line: String, mark: Int) {
+            try XCTUnwrap(Markdown.tagLine(in: text as NSString, caret: text.utf16.count))
+        }
+        XCTAssertEqual(try found("海 #ho").line, "海 #ho")
+        XCTAssertEqual(try found("海 #ho").mark, 2)
+        XCTAssertEqual(try found("朝\n海 #ho").line, "海 #ho")
+        for text in ["本文", "#", "# 題", "海 #ho と", "#ho\n海", "#" + String(repeating: "あ", count: 100)] {
+            XCTAssertNil(Markdown.tagLine(in: text as NSString, caret: text.utf16.count), text)
+        }
+    }
+
     func testSuggestionsStayInsideTheEditorNextToTheLine() {
         let room = CGSize(width: 400, height: 300), list = CGSize(width: 320, height: 120)
         let top = CGRect(x: 40, y: 20, width: 1, height: 20), bottom = CGRect(x: 390, y: 260, width: 1, height: 20)

@@ -73,7 +73,7 @@ struct LinkedMentions: Decodable, Equatable {
         var id: String { path }
     }
 }
-// A completion for the text typed after "[[". Kind is "note", "alias" or "heading".
+// A completion for the text typed after "[[" or "#". Kind is "note", "alias", "heading", "new" or "tag".
 struct LinkCandidate: Decodable, Hashable { let insert, label, detail, kind: String }
 struct Version: Decodable, Identifiable {
     let id: String
@@ -570,6 +570,18 @@ struct Markdown: Decodable {
               typed.rangeOfCharacter(from: CharacterSet(charactersIn: "[]|\n\r\0")) == nil else { return nil }
         return typed
     }
+    /// What stands before the caret in its line, where a tag may be typed there, and the place of its "#". Most
+    /// lines have none near the caret, and the core is not asked about them.
+    static func tagLine(in text: NSString, caret: Int) -> (line: String, mark: Int)? {
+        guard caret >= 2, caret <= text.length else { return nil }
+        let near = NSRange(location: max(0, caret - 96), length: min(caret, 96))
+        let mark = text.range(of: "#", options: [.backwards, .literal], range: near).location
+        guard mark != NSNotFound, mark + 1 < caret,
+              text.rangeOfCharacter(from: .whitespacesAndNewlines, options: [],
+                                    range: NSRange(location: mark, length: caret - mark)).location == NSNotFound else { return nil }
+        let start = text.lineRange(for: NSRange(location: mark, length: 0)).location
+        return (text.substring(with: NSRange(location: start, length: caret - start)), mark)
+    }
     // Lowercase extension of a link target that names a file other than a note.
     static func attachmentType(_ target: String) -> String? {
         let file = target.prefix(while: { $0 != "#" && $0 != "|" })
@@ -708,7 +720,8 @@ struct Core {
         if ["read", "readCurrent", "moved", "list", "folders", "search", "searchPage", "mentions", "linkedMentions", "noteEmbeds",
             "tags", "graph", "status",
             "index", "history", "backlinks", "aliases", "noteOptions",
-            "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
+            "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "tagCandidates",
+            "bookmarks", "setBookmark", "templateList", "templateText",
             "image", "exportPdf", "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose", "missingNotes", "missingNote", "eraseWarning", "proposals", "appliedProposals"]
             .contains(operation) {

@@ -50,6 +50,7 @@ public sealed partial class Workspace
             State.Text = Tr("Checking the sync destination…");
             var plan = await WithCredentials<SyncPreview>("syncPreview");
             lastSyncError = null;
+            SyncWorked();
             if (closed || closing || dirty || composing || dialogOpen) return;
             var action = plan.Action switch {
                 "create" => Tr("Upload and start"), "open" => Tr("Download and start"), _ => Tr("Merge and start")
@@ -59,7 +60,12 @@ public sealed partial class Workspace
             awaitingReview = false;
             syncLabel = Tr("Checking sync…");
         }
-        catch (Exception error) { lastSyncError = error.Message; throw; }
+        catch (Exception error)
+        {
+            // Somebody asked for it, so the notice comes at once.
+            lastSyncError = syncNotice = error.Message;
+            throw;
+        }
         finally
         {
             syncing = false;

@@ -47,6 +47,27 @@ public sealed partial class Workspace
     }
     private void SyncClick(object sender, RoutedEventArgs e) => Guard(SyncPanel);
 
+    // What the notice about sync says, and the failure that was told last.
+    private string? syncNotice, toldSync;
+    // The state line says that the connection is lost for now, and every pause in the writing tries
+    // again. Only what waits for the person gets a notice, and only once.
+    private void SyncFailed(Exception problem)
+    {
+        if (problem is TemporaryException || problem.Message == toldSync) return;
+        // A way to take something back and text that is not saved stay. The next try tells it then.
+        if (Notice is { IsOpen: true } open && open.Message != syncNotice) return;
+        toldSync = problem.Message;
+        syncNotice = Tr("Sync: {0}", problem.Message);
+        Message(syncNotice, InfoBarSeverity.Warning, Tr("Sync and conflicts"), SyncPanel);
+    }
+    private void SyncWorked()
+    {
+        toldSync = null;
+        if (syncNotice is not { } words) return;
+        syncNotice = null;
+        CloseNotice(words);
+    }
+
     private async Task SyncPanel()
     {
         if (vault.IsOfflineFolder)
@@ -208,6 +229,7 @@ public sealed partial class Workspace
             awaitingReview = syncNeedsHelp = false;
             syncLabel = State.Text = Tr("Saved");
             lastSyncError = null;
+            SyncWorked();
             ToolTipService.SetToolTip(State, null);
             prefs.Persist();
         }
@@ -554,6 +576,7 @@ public sealed partial class Workspace
         {
             var result = await WithCredentials<SyncResult>("sync");
             lastSyncError = null;
+            SyncWorked();
             if (result.Review)
             {
                 awaitingReview = true;
@@ -574,6 +597,7 @@ public sealed partial class Workspace
             retryHelps = ex is TemporaryException;
             syncNeedsHelp = !retryHelps;
             syncLabel = retryHelps ? Tr("Waiting to send") : ex is UnauthorizedAccessException ? Tr("Sign in again") : Tr("Needs attention");
+            SyncFailed(ex);
         }
         finally
         {

@@ -524,7 +524,7 @@ public sealed partial class Workspace : UserControl
         }
         syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
         awaitingReview = false;
-        lastSyncError = null;
+        lastSyncError = syncNotice = toldSync = null;
         syncNeedsHelp = false;
         // Paths and even file contents can match across Vaults. Never reuse
         // the previous Vault's editor history or remove tabs from the new one.

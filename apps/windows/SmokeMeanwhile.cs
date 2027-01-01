@@ -746,4 +746,31 @@ public sealed partial class Workspace
         UpdateTitle();
         await Refresh();
     }
+
+    private void CheckSyncNotices(Action<bool, string> check)
+    {
+        Notice.IsOpen = false;
+        SyncFailed(new TemporaryException("回線がありません"));
+        check(!Notice.IsOpen, "A lost connection makes no notice");
+        OfferUndo("削除しました。", () => Task.CompletedTask);
+        SyncFailed(new IOException("容量がありません"));
+        check(Notice is { IsOpen: true, Message: "削除しました。" }, "A failure of the sync takes no way back from the person");
+        Notice.IsOpen = false;
+        SyncFailed(new IOException("容量がありません"));
+        check(Notice is { IsOpen: true, Message: "同期: 容量がありません", ActionButton: not null }, "It is told by the next try");
+        Notice.IsOpen = false;
+        SyncFailed(new IOException("容量がありません"));
+        SyncFailed(new TemporaryException("回線がありません"));
+        check(!Notice.IsOpen, "The same failure is told once");
+        SyncFailed(new UnauthorizedAccessException("鍵が違います"));
+        check(Notice is { IsOpen: true, Message: "同期: 鍵が違います" }, "Another one is told");
+        SyncWorked();
+        check(!Notice.IsOpen, "The notice goes once the sync works");
+        SyncFailed(new UnauthorizedAccessException("鍵が違います"));
+        check(Notice.IsOpen, "After that it is news again");
+        Message("移動しました。");
+        SyncWorked();
+        check(Notice is { IsOpen: true, Message: "移動しました。" }, "Another notice stays");
+        Notice.IsOpen = false;
+    }
 }

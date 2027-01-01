@@ -158,6 +158,7 @@ struct EmbeddedReading {
         display.math = parsed.math.compactMap { $0.moved(shifted) }
         display.names = parsed.names.map { $0.moved(shifted) }
         display.callouts = parsed.callouts.map { $0.moved(shifted) }
+        display.long = parsed.long.map { NSRange(location: shifted($0.location), length: $0.length) }
         // The looks of the other notes. A note inside one of them stays a link, and the outline is that of the open one.
         for (note, place) in notes {
             func moved(_ index: Int) -> Int { index + place }
@@ -167,6 +168,7 @@ struct EmbeddedReading {
             display.tables += note.looks.tables.compactMap { $0.moved(moved) }
             display.math += note.looks.math.compactMap { $0.moved(moved) }
             display.names += note.looks.names.map { $0.moved(moved) }
+            display.long += note.looks.long.map { NSRange(location: moved($0.location), length: $0.length) }
         }
         display.links.sort { $0.start < $1.start }
         display.names.sort { $0.start < $1.start }

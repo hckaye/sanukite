@@ -1688,6 +1688,65 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testLinksInThePropertiesLookLikeLinks() async throws {
+        let source = "---\nurl: https://example.org\nlinks:\n  - \"[[旅|夏の旅]]\"\n  - 海\n---\n\n本文"
+        let markdown = try await parsed(source), text = source as NSString, storage = NSTextStorage(string: source)
+        func paint(_ caret: Int?, reading: Bool = false) {
+            let live = caret.map { LiveReveal(NSRange(location: $0, length: 0), in: text, of: markdown) } ?? .nothing
+            _ = NoteTypography().apply(to: storage, in: NSRange(location: 0, length: text.length), markdown: markdown, reading: reading,
+                                       live: reading ? nil : live, width: 600)
+            XCTAssertEqual(storage.string, source)
+        }
+        func colour(_ part: String) -> UIColor? {
+            storage.attribute(.foregroundColor, at: text.range(of: part).location, effectiveRange: nil) as? UIColor
+        }
+        func glyph(_ part: String) -> String? {
+            storage.attribute(.glyph, at: text.range(of: part).location, effectiveRange: nil) as? String
+        }
+        for reading in [true, false] {
+            paint(nil, reading: reading)
+            for link in ["https", "夏の旅"] { XCTAssertEqual(colour(link), Look.jade, link) }
+            for sign in ["\"[[", "[[旅", "旅|", "]]\"", "\"\n"] { XCTAssertEqual(colour(sign)?.cgColor.alpha, 0, sign) }
+            XCTAssertEqual(glyph("- \""), "•")
+            XCTAssertEqual(glyph("- 海"), "•")
+            XCTAssertEqual(colour("海"), .label)
+            let line = storage.attribute(.underlineStyle, at: text.range(of: "https").location, effectiveRange: nil) as? Int
+            XCTAssertEqual(line, reading ? 1 : nil)
+        }
+        // With the caret in them they are as they are written.
+        paint(text.range(of: "海").location)
+        for sign in ["\"[[", "[[旅", "旅|", "]]\""] { XCTAssertNotEqual(colour(sign)?.cgColor.alpha, 0, sign) }
+        XCTAssertNil(glyph("- 海"))
+        XCTAssertEqual(markdown.webLink(at: text.range(of: "example").location)?.address, "https://example.org")
+        XCTAssertEqual(markdown.links.first?.target, "旅")
+    }
+
+    @MainActor
+    func testALongLineHasNoLooksAndAPictureInTheTextNoAddress() async throws {
+        let letters = String(repeating: "**あ** ![[b.png]] $x$ ", count: 3000)
+        let data = "data:image/png;base64," + String(repeating: "iVBOR/+", count: 9000)
+        let source = "# 朝\n\n\(letters)\n\n![](\(data))\n\n![海](\(data))\n\n![[a.png]]\n\n| a | b |\n|--|--|\n| \(letters) | c |\n"
+        let markdown = try await parsed(source), text = source as NSString
+        XCTAssertEqual(markdown.long.count, 4)
+        XCTAssertEqual(markdown.tables.count, 0)
+        XCTAssertEqual(markdown.math.count, 0)
+        XCTAssertEqual(markdown.pictures(in: text).map(\.target), ["a.png"])
+        XCTAssertEqual(markdown.names.map { text.substring(with: $0.name) }, ["image/png", "海", "a.png"])
+        XCTAssertEqual(markdown.blocks.map { String(text.substring(with: $0.range).prefix(8)) }, ["![](data", "![海](dat", "![[a.png"])
+        let storage = NSTextStorage(string: source), place = text.range(of: letters).location
+        _ = NoteTypography().apply(to: storage, in: NSRange(location: 0, length: text.length), markdown: markdown, reading: true, width: 600)
+        var same = NSRange()
+        _ = storage.attributes(at: place, longestEffectiveRange: &same, in: NSRange(location: 0, length: text.length))
+        XCTAssertGreaterThanOrEqual(same.length, letters.utf16.count)
+        let address = storage.attribute(.font, at: text.range(of: "iVBOR").location, effectiveRange: nil) as? UIFont
+        XCTAssertLessThan(try XCTUnwrap(address).pointSize, 1)
+        // The outline has room for some words only.
+        for (title, label) in [("朝", "朝"), ("![](\(data))", "![](data:image/png…"), (String(repeating: "長", count: 300), String(repeating: "長", count: 200) + "…")] {
+            XCTAssertEqual(Heading.label(title), label)
+        }
+    }
+
+    @MainActor
     func testAnotherNoteIsDrawnWithItsLooksInTheLivePreview() async throws {
         let source = "前\n\n![[旅]]\n", body = "# 朝\n- **船**と[[港|みなと]]\n\n![[山]]"
         let markdown = try await parsed(source), storage = NSTextStorage(string: source)

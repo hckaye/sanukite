@@ -209,6 +209,13 @@ struct Heading: Decodable {
     var plain = ""
     let start: Int
     var shown: String { plain.isEmpty ? title : plain }
+    /// The same for a list. A line without an end, or a picture that is written into it, would take long to measure.
+    static func label(_ words: String) -> String {
+        let start = words.prefix(200)
+        if let data = start.range(of: "](data:", options: .caseInsensitive),
+           let end = start[data.upperBound...].firstIndex(where: { $0 == ";" || $0 == "," }) { return String(start[..<end]) + "…" }
+        return start.endIndex == words.endIndex ? words : String(start) + "…"
+    }
 }
 struct NoteLink: Decodable {
     let target: String
@@ -261,6 +268,14 @@ struct Markdown: Decodable {
     var callouts: [FoldingCallout] = []
     /// What stands for each picture, file and note that cannot be shown, in the order of the note.
     var names: [EmbedName] = []
+    /// Lines that are too long for looks, like a picture that is written into the note. They would hold up the page.
+    var long: [NSRange] = []
+    private static let longest = 20_000
+    /// What hides so much is for the good of a long line.
+    static let shortens = 1000
+    func isLong(_ range: NSRange) -> Bool {
+        long.contains { $0.location <= range.location && NSMaxRange(range) <= NSMaxRange($0) }
+    }
     // Delimiters and comments that the reading view leaves out. They join the spans when offsets are converted.
     private var hidden: [Piece] = []
     private var comments: [Piece] = []
@@ -340,24 +355,30 @@ struct Markdown: Decodable {
             for place in [embed.start, embed.end, embed.name.start, embed.name.end] { mapping[place] = -1 }
         }
         let places = mapping.keys.sorted()
-        var bytes = 0, units = 0, next = 0
+        var bytes = 0, units = 0, next = 0, line = 0
+        func endLine() {
+            if units - line > Self.longest { long.append(NSRange(location: line, length: units - line)) }
+            line = units + 1
+        }
         for scalar in source.unicodeScalars {
             if units & 4095 == 0 && Task.isCancelled { return }
             while next < places.count, places[next] <= bytes {
                 if places[next] == bytes { mapping[bytes] = units }
                 next += 1
             }
+            if scalar == "\n" || scalar == "\r" { endLine() }
             bytes += scalar.utf8.count
             units += scalar.utf16.count
         }
         mapping[bytes] = units
+        endLine()
         spans = spans.compactMap {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
             return Span(kind: $0.kind, start: a, end: b)
         }
         headings = headings.compactMap {
             guard let a = mapping[$0.start], a >= 0 else { return nil }
-            return Heading(title: $0.title, plain: $0.plain, start: a)
+            return Heading(title: $0.title, plain: Heading.label($0.shown), start: a)
         }
         links = links.compactMap {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
@@ -369,11 +390,20 @@ struct Markdown: Decodable {
         }
         tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         math = math.compactMap { formula in formula.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
+        let lines = long, text = source as NSString
+        if !lines.isEmpty {
+            // A table with such a line, and a formula in one, stay as they are written.
+            tables.removeAll { table in lines.contains { $0.location < table.end && table.start < NSMaxRange($0) } }
+            math.removeAll { item in lines.contains { $0.location <= item.start && item.start < NSMaxRange($0) } }
+        }
         let targets = Dictionary(links.map { ($0.start, $0.target) }, uniquingKeysWith: { first, _ in first })
         names = embeds.compactMap { embed in
             guard let start = mapping[embed.start], let end = mapping[embed.end], let a = mapping[embed.name.start],
                   let b = mapping[embed.name.end], start >= 0, start <= a, a < b, b <= end else { return nil }
-            return EmbedName(start: start, end: end, name: NSRange(location: a, length: b - a), target: targets[start])
+            let found = NSRange(location: a, length: b - a), name = Self.kind(of: found, from: start, in: text) ?? found
+            // In a long line only an address gives way to its name, which makes the line short.
+            guard end - start > Self.shortens || !lines.contains(where: { NSLocationInRange(start, $0) }) else { return nil }
+            return EmbedName(start: start, end: end, name: name, target: targets[start])
         }
         embeds = []
         let bodies = folds.compactMap { fold -> (body: NSRange, closed: Bool)? in
@@ -384,6 +414,14 @@ struct Markdown: Decodable {
         buildPaintIndex(length: units)
         findCallouts(bodies, in: source as NSString)
         findBlocks(in: source as NSString)
+    }
+    /// The kind of a picture that is written into the note and has no other name, like `image/png`.
+    private static func kind(of name: NSRange, from start: Int, in text: NSString) -> NSRange? {
+        let sign = text.range(of: "](data:", options: .caseInsensitive, range: NSRange(location: start, length: name.location - start))
+        guard sign.location != NSNotFound else { return nil }
+        let rest = NSRange(location: NSMaxRange(sign), length: NSMaxRange(name) - NSMaxRange(sign))
+        let end = text.rangeOfCharacter(from: CharacterSet(charactersIn: ";,"), options: [], range: rest).location
+        return end == NSNotFound || end == rest.location ? nil : NSRange(location: rest.location, length: end - rest.location)
     }
     mutating func buildPaintIndex(length: Int) {
         paintIndex.removeAll()

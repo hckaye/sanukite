@@ -156,6 +156,9 @@ private struct GraphCanvas: View {
                     .updating($pinch) { gesture, value, _ in value = gesture.magnification }
                     .onEnded { setZoom(zoom * $0.magnification) })
                 .clipped()
+                #if os(macOS)
+                .background(Self.ground, in: RoundedRectangle(cornerRadius: 10))
+                #endif
             }
             HStack {
                 Button { setZoom(zoom / 1.4) } label: { Label(tr("Zoom Out"), systemImage: "minus.magnifyingglass") }
@@ -170,10 +173,10 @@ private struct GraphCanvas: View {
         }
     }
 
-    /// What is behind the graph. The panel of a Mac is not as light as a page.
+    /// What is behind the graph. On the grey panel of a Mac it stands on a page of its own.
     private static var ground: Color {
         #if os(macOS)
-        Color(nsColor: .windowBackgroundColor)
+        Color.page
         #else
         Color(uiColor: .systemBackground)
         #endif

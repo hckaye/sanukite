@@ -2029,8 +2029,8 @@ impl Ui {
             return Ok(());
         }
         let path = self.page.borrow().path.clone();
+        let source = self.snapshot();
         let found = if link.is_some() {
-            let source = self.snapshot();
             let mut request = json!({"query":value,"path":path,"limit":8,"table":table});
             // Headings of the edited note come from unsaved text. A very long note uses its saved
             // copy.
@@ -2039,7 +2039,10 @@ impl Ui {
             }
             self.call("linkCandidates", request).await?
         } else {
-            let request = json!({"line":words,"path":path,"limit":8});
+            let mut request = json!({"line":words,"path":path,"limit":8});
+            if source.len() <= 600_000 {
+                request["text"] = json!(source.as_str());
+            }
             let found = self.call("tagCandidates", request).await?;
             let tags = found["tags"].as_array().into_iter().flatten();
             let row = |found: &Value| {

@@ -16,7 +16,9 @@ public sealed partial class Workspace
         catch (Exception error) when (dirty && !composing)
         {
             SaveAgainSoon();
-            if (asked || waitingExternal == null && error.Message != toldReason) Tell(Tr("Could not save: {0}", error.Message), error.Message, InfoBarSeverity.Error);
+            // A note that is looked for now tells the end of the search.
+            bool known = waitingExternal != null || error.Message == toldReason || ReferenceEquals(vanishing.Note, current);
+            if (asked || !known) Tell(Tr("Could not save: {0}", error.Message), error.Message, InfoBarSeverity.Error);
         }
     }
     private void Tell(string words, string reason, InfoBarSeverity severity)
@@ -41,6 +43,7 @@ public sealed partial class Workspace
         // The draft that a failed save left is gone, and its button with it.
         if (blockedReason != null) Guard(CheckDrafts);
         blockedReason = waitingExternal = null;
+        refused = null;
         ForgetProblem();
     }
 

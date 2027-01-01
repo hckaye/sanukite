@@ -523,6 +523,9 @@
         <!-- Takes the letters that are typed while a list opens and its field has no keyboard yet. -->
         <TextBox x:Name="EarlyKeys" x:Load="False" Grid.ColumnSpan="2" Width="1" Height="1" MinWidth="0" MinHeight="0" Opacity="0" Visibility="Collapsed" IsHitTestVisible="False"
                  IsSpellCheckEnabled="False" HorizontalAlignment="Left" VerticalAlignment="Top" AutomationProperties.AccessibilityView="Raw"/>
+        <!-- Has the keyboard while no note shall get what someone types. -->
+        <ContentControl x:Name="KeyRest" x:Load="False" Grid.ColumnSpan="2" Width="1" Height="1" MinWidth="0" MinHeight="0" Visibility="Collapsed" IsHitTestVisible="False"
+                        IsTabStop="True" UseSystemFocusVisuals="False" HorizontalAlignment="Left" VerticalAlignment="Top" AutomationProperties.AccessibilityView="Raw"/>
         <Border x:Name="RailShade" Grid.ColumnSpan="2" Canvas.ZIndex="3" Visibility="Collapsed" Background="#40000000" PointerPressed="PressShade" AutomationProperties.AccessibilityView="Raw"/>
         <ContentControl x:Name="LeftDivider" Canvas.ZIndex="4" Style="{StaticResource SidebarDivider}" HorizontalAlignment="Right"
                         Margin="0,0,-5,0" AutomationProperties.Name="{x:Bind local:UiText.Get('Resize sidebar')}"/>

@@ -112,6 +112,58 @@ public sealed partial class Workspace
         await Save();
     }
 
+    // Another program takes the open note away for a moment, gives it another name or deletes it.
+    private async Task CheckVanished(Action<bool, string> check)
+    {
+        const string first = "流れる紙.md", second = "岸/着いた紙.md";
+        string At(string path) => Path.Combine(vault.Root, path);
+        check(NextPause(0, 100) == 5000 && NextPause(5000, 100) == 10_000 && NextPause(40_000, 100) == 60_000 && NextPause(60_000, 100_000) == 0,
+            "A folder that reports no changes is asked again later each time");
+        SelectMode("live");
+        await Open((await vault.Save(new("隣の紙.md", "隣", ""))).Path);
+        await Open((await vault.Save(new(first, "一枚の紙が流れる\n終わり", ""))).Path);
+        var doc = Editor.TextDocument;
+        int tab = session.Tabs.IndexOf(first);
+        doc.Selection.SetRange(3, 5);
+        if (Notice != null) Notice.IsOpen = false;
+        byte[] bytes = await File.ReadAllBytesAsync(At(first));
+        File.Delete(At(first));
+        var looking = CheckExternal();
+        await Task.Delay(300);
+        await File.WriteAllBytesAsync(At(first), bytes);
+        await looking;
+        check(current?.Path == first && session.Tabs.IndexOf(first) == tab && Notice is not { IsOpen: true }, "A note that was away for a moment stays open");
+
+        Directory.CreateDirectory(At("岸"));
+        File.Move(At(first), At(second));
+        await CheckExternal();
+        check(current?.Path == second && session.Active == second && session.Tabs.IndexOf(second) == tab && !session.Tabs.Contains(first) &&
+            doc.Selection.StartPosition == 3 && doc.Selection.EndPosition == 5 && Notice is { IsOpen: true, Message: "「流れる紙」は「着いた紙」になりました。" },
+            "A note that another program moved is followed, and the selection stays");
+        File.Move(At(second), At(first));
+        doc.Selection.SetRange(Source().Length, Source().Length);
+        Insert("、そして続く");
+        await Task.Yield();
+        await SaveOrTell(finished: false);
+        check(dirty && blockedReason != null, "What is written here waits for its note");
+        await CheckExternal();
+        string text = Source();
+        check(!dirty && current?.Path == first && text.EndsWith("続く") && (await vault.Read(first)).Text == text &&
+            !(await vault.Call<Revision[]>("drafts")).Any(draft => draft.Path is first or second), "It is saved where the note is now, and no draft stays");
+
+        doc.Selection.SetRange(4, 4);
+        FocusEditor();
+        File.Delete(At(first));
+        await CheckExternal();
+        check(current?.Path != first && !session.Tabs.Contains(first) && !HasFocus(Editor) && Notice is { IsOpen: true, Message: "「流れる紙」は削除されました。" },
+            "The note beside a deleted one opens without the keyboard");
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice!.ActionButton)).Invoke();
+        await Until(() => Task.FromResult(!navigating && current?.Path == first), "Undo brings a deleted note back");
+        check(Source() == text && doc.Selection.StartPosition == 4 && session.Tabs.IndexOf(first) == tab && (await vault.Read(first)).Text == text,
+            "It opens at its place again");
+        Notice.IsOpen = false;
+    }
+
     // Rows and columns of a table, lines that change places, and the keys for them.
     private async Task CheckRows(Action<bool, string> check)
     {

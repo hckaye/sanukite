@@ -48,6 +48,8 @@ public sealed partial class Workspace : UserControl
     private string syncLabel = "";
     private string? blockedReason;
     private string? waitingExternal;
+    // What the last save that failed was to write. The core keeps it as a draft.
+    private Note? refused;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -689,6 +691,7 @@ public sealed partial class Workspace : UserControl
         dirty = false;
         editSnapshot = null;
         waitingExternal = blockedReason = null;
+        refused = null;
         long tick = ++serial;
         injecting = true;
         bool locked = Editor.IsReadOnly;
@@ -879,6 +882,7 @@ public sealed partial class Workspace : UserControl
                 catch (Exception error)
                 {
                     if (!ReferenceEquals(current, open)) return;
+                    refused = note;
                     blockedReason = error.Message;
                     State.Text = Tr("Cannot save");
                     Recovery.Visibility = Visibility.Visible;
@@ -982,40 +986,30 @@ public sealed partial class Workspace : UserControl
             // The core never sent a deletion of it. The folder still tells that the file is gone.
             if (!await owner.Lacks(note.Path)) throw;
         }
-        // The note beside it takes the place of one that is gone.
-        var beside = latest == null ? await Neighbour(note.Path) : null;
         if (owner != vault || current != note || closing || closed || latest?.Version == current.Version) return;
-        string gone = Tr("“{0}” was deleted.", NoteTitle(note.Path));
+        if (latest == null)
+        {
+            // Once is enough to say that what is written here has no file any more.
+            if (!dirty || waitingExternal != "") await LookForNote(owner, current);
+            return;
+        }
         if (composing || navigating || dialogOpen) { ScheduleCheck(); return; }
         if (dirty)
         {
-            string found = latest?.Version ?? "";
+            string found = latest.Version;
             // Once is enough for each change. The state goes on saying it.
             if (waitingExternal == found) return;
             // Changes to other lines are joined without a question.
-            if (latest != null)
-            {
-                try { await Save(finished: false); }
-                catch (Exception) when (dirty) { }
-                if (current != note || !dirty || composing || navigating || dialogOpen) return;
-            }
+            try { await Save(finished: false); }
+            catch (Exception) when (dirty) { }
+            if (current != note || !dirty || composing || navigating || dialogOpen) return;
             waitingExternal = found;
             State.Text = Tr("Needs attention");
-            Tell(latest == null ? gone : Tr("Another program changed this note while you were writing. Both texts are kept."), "", InfoBarSeverity.Warning);
+            Tell(Tr("Another program changed this note while you were writing. Both texts are kept."), "", InfoBarSeverity.Warning);
             SaveAgainSoon();
             return;
         }
-        if (beside != null)
-        {
-            // Whoever was writing here goes on in the text.
-            bool writing = FocusManager.GetFocusedElement(Shell.XamlRoot) is null or RichEditBox or RichTextBlock;
-            session.Tabs.Remove(note.Path);
-            LoadNote(beside, reveal: false);
-            if (writing) FocusText();
-            Message(gone);
-            if (!IsSmoke) prefs.Persist();
-        }
-        else LoadNote(latest!, Here, reveal: false);
+        LoadNote(latest, Here, reveal: false);
     }
 
     private async Task Refresh()

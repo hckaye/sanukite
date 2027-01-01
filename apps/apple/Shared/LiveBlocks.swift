@@ -255,8 +255,9 @@ final class LineDrawing: NSObject {
     /// The words that can be seen. The signs of the source are smaller than any letter.
     private static func spoken(_ text: NSAttributedString) -> String {
         var words = ""
-        text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { value, place, _ in
-            if (value as? NoteFont)?.pointSize ?? 17 >= 1 { words += (text.string as NSString).substring(with: place) }
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { looks, place, _ in
+            if let formula = looks[.formula] as? PlacedFormula { words += formula.tex }
+            else if (looks[.font] as? NoteFont)?.pointSize ?? 17 >= 1 { words += (text.string as NSString).substring(with: place) }
         }
         return words
     }
@@ -341,6 +342,7 @@ extension ReadingLayout {
                 style.alignment = table.align[column] == "right" ? .right : table.align[column] == "center" ? .center : .left
                 words.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: words.length))
                 groundMarked(words)
+                fit(words, in: widths[column] - 2 * padding)
                 cells.append((words, words.length == 0 ? 0 : LineDrawing.height(of: words, width: widths[column] - 2 * padding)))
             }
             let height = (cells.map { $0.1 }.max() ?? 0) + 2 * edge
@@ -357,15 +359,18 @@ extension ReadingLayout {
         return edges.map { $0 * zoom }
     }
 
-    /// A part of the text with the characters that are drawn in place of others. It is as long as its source.
-    static func letters(of range: NSRange, in storage: NSTextStorage) -> NSMutableAttributedString {
-        let words = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
-        var changes: [(NSRange, String)] = []
-        words.enumerateAttribute(.glyph, in: NSRange(location: 0, length: words.length)) { value, place, _ in
-            if let value = value as? String, place.length == value.utf16.count { changes.append((place, value)) }
+    /// A formula that is wider than its column becomes smaller as a whole.
+    private static func fit(_ words: NSAttributedString, in room: CGFloat) {
+        words.enumerateAttribute(.attachment, in: NSRange(location: 0, length: words.length)) { value, _, _ in
+            guard let formula = value as? NSTextAttachment, formula.bounds.width > room else { return }
+            let old = formula.bounds, scale = room / old.width
+            formula.bounds = CGRect(x: 0, y: old.minY * scale, width: room, height: old.height * scale)
         }
-        for (place, value) in changes { words.replaceCharacters(in: place, with: value) }
-        return words
+    }
+
+    /// A part of the text with what is drawn in place of its characters. It is as long as its source.
+    static func letters(of range: NSRange, in storage: NSTextStorage) -> NSMutableAttributedString {
+        GlyphParagraphs.shown(storage, in: range) ?? NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
     }
     /// The text of a cell. Where the source has the sign for a line break, a new line begins. The length stays the
     /// same, so that a place in it still belongs to the source.

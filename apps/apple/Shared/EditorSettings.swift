@@ -268,16 +268,22 @@ struct NoteTypography: Equatable, Codable {
         }
         func space(at place: Int) -> CGFloat { max(80, (width > 0 ? width : 600) - style(at: place).headIndent - margin(at: place)) }
         // How wide the picture is on the page, or nil while it is not there.
-        func drawFormula(_ item: NoteFormula) -> CGFloat? {
+        func drawFormula(_ item: NoteFormula, inCell: Bool = false) -> CGFloat? {
             let scale: CGFloat = item.heading == 0 ? 1 : item.heading == 1 ? 1.65 : 1.24, room = space(at: item.start)
             guard let picture = formula(item, body.pointSize * 1.12 * scale, room) else {
-                if card || inside(quoted, NSRange(location: item.start, length: item.end - item.start)) {
+                if inCell || card || inside(quoted, NSRange(location: item.start, length: item.end - item.start)) {
                     ReadingLayout.plain(item, in: storage, face: codeFont, clear: hidden(foreground))
                 }
                 return nil
             }
             ReadingLayout.draw(item, picture, to: storage, room: room, clear: hidden(foreground))
             return min(room, picture.size.width)
+        }
+        // The formulas of a table come before its columns, which make room for them.
+        func drawCells(of table: NSRange) -> [Int] {
+            let found = (markdown?.math ?? []).filter { $0.start >= table.location && $0.end <= NSMaxRange(table) }
+            for item in found { _ = drawFormula(item, inCell: true) }
+            return found.map(\.start)
         }
         func drawPicture(_ link: NoteLink) -> CGFloat? {
             let place = NSRange(location: link.start, length: link.end - link.start)
@@ -292,9 +298,11 @@ struct NoteTypography: Equatable, Codable {
             return (storage.attribute(.picture, at: link.start, effectiveRange: nil) as? PlacedPicture)?.attachment.bounds.width
         }
         if reading {
+            var cells: Set<Int> = []
             for table in markdown?.tables ?? [] where NSIntersectionRange(window, NSRange(location: table.start, length: table.end - table.start)).length > 0 {
                 let place = NSRange(location: table.start, length: table.end - table.start)
                 if inside(closed, place) { continue }
+                if NSIntersectionRange(window, place).length == place.length { cells.formUnion(drawCells(of: place)) }
                 let shown = ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent,
                                                width: max(0, width - margin(at: table.start)), breaking: !card)
                 // A row that is drawn knows its links.
@@ -303,7 +311,7 @@ struct NoteTypography: Equatable, Codable {
                     storage.addAttribute(.folded, value: FoldedBlock(alone: true, line: line, columns: shown.columns, cells: shown.cells), range: place)
                 }
             }
-            for item in markdown?.math ?? [] where item.end <= storage.length && !inside(closed, NSRange(location: item.start, length: item.end - item.start)) {
+            for item in markdown?.math ?? [] where item.end <= storage.length && !cells.contains(item.start) && !inside(closed, NSRange(location: item.start, length: item.end - item.start)) {
                 let place = NSRange(location: item.start, length: item.end - item.start)
                 // A long note paints a part at a time. A formula is drawn only as a whole.
                 if NSIntersectionRange(window, place).length == place.length { _ = drawFormula(item) }
@@ -320,10 +328,11 @@ struct NoteTypography: Equatable, Codable {
                 var folded: FoldedBlock?
                 switch block.kind {
                 case .table(let index):
-                    let base = style(at: block.start)
+                    // The pictures of formulas come later, so a table with some is drawn again each time.
+                    let base = style(at: block.start), settled = drawCells(of: block.range).isEmpty
                     if let table = ReadingLayout.draw(markdown.tables[index], in: window, storage: storage, base: base, accent: accent,
                                                       width: width > 0 ? width - base.headIndent : 0, wrapping: true, breaking: true) {
-                        folded = FoldedBlock(alone: true, line: line, columns: table.columns, cells: table.cells, stamp: stamp(block))
+                        folded = FoldedBlock(alone: true, line: line, columns: table.columns, cells: table.cells, stamp: settled ? stamp(block) : nil)
                     }
                 case .formula(let index):
                     folded = drawFormula(markdown.math[index]).map { FoldedBlock(alone: block.alone, breadth: $0, line: line) }

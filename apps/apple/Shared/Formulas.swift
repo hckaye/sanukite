@@ -23,6 +23,29 @@ struct NoteFormula: Decodable {
     }
 }
 
+extension NoteTable.Cell {
+    var hasFormula: Bool { pieces?.contains { $0.look.contains("math") } ?? false }
+    /// The places of the formulas, which the core tells by their text. The same text can stand in some code before them.
+    func formulas(in source: NSString, codes: [NSRange]) -> [NoteFormula] {
+        var found: [NoteFormula] = [], from = start
+        for piece in pieces ?? [] where piece.look.contains("math") {
+            // In a table, a bar stands behind a backslash.
+            let tex = NSRegularExpression.escapedPattern(for: piece.text.replacingOccurrences(of: "|", with: "\\|"))
+            let pattern = #"(?<![\\\$])(\$\$?)\s*"# + tex + #"\s*\1(?!\$)"#
+            while from < end {
+                let place = source.range(of: pattern, options: .regularExpression, range: NSRange(location: from, length: end - from))
+                guard place.location != NSNotFound else { break }
+                from = NSMaxRange(place)
+                if codes.contains(where: { NSLocationInRange(place.location, $0) }) { continue }
+                let display = source.character(at: place.location + 1) == 36
+                found.append(NoteFormula(start: place.location, end: from, display: display, alone: false, heading: 0, tex: piece.text))
+                break
+            }
+        }
+        return found
+    }
+}
+
 /// How a formula is drawn. The same values give the same picture.
 struct FormulaLook: Hashable {
     let tex: String
@@ -140,7 +163,16 @@ extension NSAttributedString.Key {
 final class PlacedFormula: NSObject {
     let picture: FormulaPicture
     let room: CGFloat
-    init(_ picture: FormulaPicture, room: CGFloat) { self.picture = picture; self.room = room }
+    let tex: String
+    init(_ picture: FormulaPicture, room: CGFloat, tex: String) {
+        self.picture = picture
+        self.room = room
+        self.tex = tex
+    }
+    /// The same beside smaller words.
+    func scaled(_ scale: CGFloat) -> PlacedFormula {
+        PlacedFormula(picture, room: min(room, picture.size.width) * scale, tex: tex)
+    }
 }
 
 final class CalloutMarks: NSObject {
@@ -277,7 +309,7 @@ extension ReadingLayout {
         storage.addAttribute(.foregroundColor, value: color, range: range)
     }
 
-    /// Without its picture, a formula of another note looks like code, and its signs are not shown.
+    /// Without its picture, a formula in a table or of another note looks like code, and its signs are not shown.
     static func plain(_ formula: NoteFormula, in storage: NSTextStorage, face: NoteFont, clear: [NSAttributedString.Key: Any]) {
         let text = storage.mutableString, whole = NSRange(location: formula.start, length: formula.end - formula.start)
         var sign = 0
@@ -294,7 +326,7 @@ extension ReadingLayout {
         let text = storage.mutableString
         let whole = NSRange(location: formula.start, length: formula.end - formula.start)
         storage.addAttributes(clear, range: whole)
-        storage.addAttribute(.formula, value: PlacedFormula(picture, room: room), range: NSRange(location: whole.location, length: 1))
+        storage.addAttribute(.formula, value: PlacedFormula(picture, room: room, tex: formula.tex), range: NSRange(location: whole.location, length: 1))
         guard formula.alone else { return }
         let first = text.paragraphRange(for: NSRange(location: whole.location, length: 0))
         let current = storage.attribute(.paragraphStyle, at: whole.location, effectiveRange: nil) as? NSParagraphStyle

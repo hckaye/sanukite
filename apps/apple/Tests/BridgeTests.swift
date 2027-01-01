@@ -1296,18 +1296,50 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.problem, "")
     }
 
-    func testTheNewPathOfANoteTellsWhereItsFolderIs() {
-        func shift(_ old: String, _ next: String) -> [String]? { FolderShift(of: old, to: next).map { [$0.from, $0.to] } }
-        XCTAssertEqual(shift("旅/朝.md", "記録/朝.md"), ["旅", "記録"])
-        XCTAssertEqual(shift("旅/夏/朝.md", "記録/夏/朝.md"), ["旅", "記録"])
-        XCTAssertEqual(shift("夏/朝.md", "旅/夏/朝.md"), ["夏", "旅/夏"])
-        XCTAssertEqual(shift("旅/夏/朝.md", "夏/朝.md"), ["旅/夏", "夏"])
-        XCTAssertEqual(shift("旅/朝.md", "朝.md"), ["旅", ""])
-        for (old, next) in [("朝.md", "旅/朝.md"), ("旅/朝.md", "旅/昼.md"), ("旅/朝.md", "記録/昼.md")] { XCTAssertNil(shift(old, next), next) }
-        let moved = FolderShift(of: "旅/朝.md", to: "記録/朝.md")
-        XCTAssertEqual(moved?.place(of: "旅/夏/昼.md"), "記録/夏/昼.md")
-        XCTAssertNil(moved?.place(of: "旅行/昼.md"))
-        XCTAssertEqual(FolderShift(of: "旅/朝.md", to: "朝.md")?.place(of: "旅/昼.md"), "昼.md")
+    @MainActor
+    func testANoteThatChangedBeforeAnotherProgramMovedItIsFollowed() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite), files = FileManager.default
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? files.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        func settle(_ line: UInt = #line, _ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(20)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), line: line)
+        }
+        func place(_ name: String) -> URL { root.appendingPathComponent(name) }
+        func write(_ name: String, _ text: String) throws { try text.write(to: place(name), atomically: true, encoding: .utf8) }
+        for name in ["旅/昼.md", "旅/夜.md", "旅/朝.md"] {
+            try await desk.core.run("save", ["path": name, "text": name + "\n", "version": ""])
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        // A tab whose note changed since it was last on the screen goes along. Another note with the name of one
+        // that is gone does not take its place.
+        try write("旅/昼.md", "昼\n続き\n")
+        try await desk.core.run("index")
+        try files.moveItem(at: place("旅"), to: place("記録"))
+        try write("記録/夜.md", "別の文\n")
+        desk.folderChanged(nil)
+        try await settle { desk.tabs == ["記録/昼.md", "記録/朝.md"] }
+        XCTAssertEqual(desk.note.path, "記録/朝.md")
+        XCTAssertEqual(desk.closed.map(\.path), ["旅/夜.md"])
+
+        // The open note shows what was written in it before.
+        try write("記録/朝.md", "朝\n続き\n")
+        try await desk.core.run("index")
+        try files.moveItem(at: place("記録/朝.md"), to: place("朝.md"))
+        desk.folderChanged(["記録/朝.md", "朝.md"])
+        try await settle { desk.note.path == "朝.md" && desk.note.text == "朝\n続き\n" }
+        XCTAssertEqual(desk.tabs, ["記録/昼.md", "朝.md"])
+        XCTAssertFalse(desk.dirty)
+        XCTAssertEqual(desk.problem, "")
     }
 
     @MainActor
@@ -1789,6 +1821,57 @@ final class BridgeTests: XCTestCase {
             XCTAssertEqual(row.pieces.first?.text.string, "x\u{2028}\u{200B}\u{200B}\u{200B}y")
             XCTAssertEqual(row.pieces.last?.text.string, "`<br>`")
         }
+    }
+
+    @MainActor
+    func testFormulasInCellsCountForTheWidthsOfTheirColumns() async throws {
+        let source = "| $v$ | b |\n|--|--|\n| `$x$` $x$ と $a \\| b$ | $$ y $$ |\n"
+        let markdown = try await parsed(source), storage = NSTextStorage(string: source), text = source as NSString
+        let all = NSRange(location: 0, length: storage.length), typography = NoteTypography()
+        XCTAssertEqual(markdown.math.map(\.tex), ["v", "x", "a | b", "y"])
+        XCTAssertEqual(markdown.math.map { text.substring(with: NSRange(location: $0.start, length: $0.end - $0.start)) },
+                       ["$v$", "$x$", "$a \\| b$", "$$ y $$"])
+        XCTAssertEqual(markdown.math.map(\.display), [false, false, false, true])
+        // The caret opens the table as a whole.
+        XCTAssertEqual(markdown.blocks.map(\.range), [NSRange(location: markdown.tables[0].start, length: markdown.tables[0].end - markdown.tables[0].start)])
+        let second = NSMaxRange(text.range(of: "`$x$` ")), bar = text.range(of: "$a").location
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }
+        func paint(_ breadth: CGFloat?, reading: Bool = false, width: CGFloat = 600) {
+            let picture = breadth.map { FormulaPicture(image: image, size: CGSize(width: $0, height: 20), depth: 4, whole: $0, room: 600) }
+            _ = typography.apply(to: storage, in: all, markdown: markdown, reading: reading, live: reading ? nil : .nothing, width: width,
+                                 formula: { _, _, _ in picture })
+            XCTAssertEqual(storage.string, source)
+        }
+        func font(_ place: Int) -> UIFont? { storage.attribute(.font, at: place, effectiveRange: nil) as? UIFont }
+        for reading in [true, false] {
+            // Code without its signs until the picture is there.
+            paint(nil, reading: reading)
+            XCTAssertEqual(font(second + 1), typography.codeFont)
+            XCTAssertLessThan(try XCTUnwrap(font(second)).pointSize, 1)
+            paint(30, reading: reading)
+            let drawn = markdown.math.filter { storage.attribute(.formula, at: $0.start, effectiveRange: nil) is PlacedFormula }
+            XCTAssertEqual(drawn.count, 4)
+            XCTAssertNil(storage.attribute(.formula, at: text.range(of: "$x$").location, effectiveRange: nil))
+            XCTAssertLessThan(try XCTUnwrap(font(bar + 1)).pointSize, 1)
+        }
+        func edge() throws -> CGFloat {
+            try XCTUnwrap(storage.attribute(.folded, at: 0, effectiveRange: nil) as? FoldedBlock).columns[1]
+        }
+        paint(30)
+        let narrow = try edge()
+        paint(90)
+        XCTAssertEqual(try edge() - narrow, 120, accuracy: 2)
+        // A table that a page cannot hold shows it smaller, in the reading view with all of its words.
+        paint(200, reading: true, width: 500)
+        let small = try XCTUnwrap(storage.attribute(.formula, at: second, effectiveRange: nil) as? PlacedFormula)
+        XCTAssertLessThan(small.room, 200)
+        paint(300, width: 300)
+        let row = try XCTUnwrap(storage.attribute(.drawing, at: text.range(of: "| `").location, effectiveRange: nil) as? LineDrawing)
+        let cell = try XCTUnwrap(row.pieces.first)
+        let place = second - text.range(of: "`$x$`").location
+        let attachment = try XCTUnwrap(cell.text.attribute(.attachment, at: place, effectiveRange: nil) as? NSTextAttachment)
+        XCTAssertLessThanOrEqual(attachment.bounds.width, cell.area.width)
+        XCTAssertEqual(row.attachment.accessibilityLabel, "$x$ x と a | b y")
     }
 
     @MainActor

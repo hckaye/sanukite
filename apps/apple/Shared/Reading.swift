@@ -196,6 +196,10 @@ enum CodeColors {
                 guard let font = value as? NoteFont, font.pointSize > 1 else { return }
                 storage.addAttribute(.font, value: font.withSize(font.pointSize * scale), range: place)
             }
+            storage.enumerateAttribute(.formula, in: whole) { value, place, _ in
+                guard let formula = value as? PlacedFormula else { return }
+                storage.addAttribute(.formula, value: formula.scaled(scale), range: place)
+            }
             sizes = rows.map { row in row.map { letters(of: $0, in: storage).size().width } }
             measure()
             total = widths.reduce(0, +)

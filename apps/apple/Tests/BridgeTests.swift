@@ -2357,6 +2357,18 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(shown.attribute(.font, at: words.range(of: "x^2").location, effectiveRange: nil) as? UIFont, typography.codeFont)
         let deep = shown.attribute(.backgroundColor, at: words.range(of: "船").location, effectiveRange: nil) as? UIColor
         XCTAssertEqual(deep?.cgColor.alpha ?? 0, ReadingLayout.deepGround, accuracy: 0.01)
+
+        // With its picture a formula stands in the text, in both views.
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }
+        let picture = FormulaPicture(image: image, size: CGSize(width: 30, height: 20), depth: 4, whole: 30, room: 600)
+        _ = typography.apply(to: shown, in: NSRange(location: 0, length: shown.length), markdown: page.markdown, reading: true,
+                             embeds: page.blocks, width: 600, formula: { _, _, _ in picture })
+        XCTAssertNotNil(shown.attribute(.formula, at: words.range(of: "$x^2$").location, effectiveRange: nil) as? PlacedFormula)
+        _ = typography.apply(to: storage, in: NSRange(location: 0, length: storage.length), markdown: markdown, reading: false,
+                             live: .nothing, width: 600, formula: { _, _, _ in picture }, note: { _ in note })
+        let card = try XCTUnwrap(storage.attribute(.drawing, at: 0, effectiveRange: nil) as? LineDrawing)
+        let last = try XCTUnwrap(card.pieces.last).text, place = (last.string as NSString).range(of: "x^2$").location - 1
+        XCTAssertNotNil(last.attribute(.attachment, at: place, effectiveRange: nil) as? NSTextAttachment)
     }
 
     func testAnEditPaintsOnlyWhatLooksDifferent() async throws {
@@ -2913,6 +2925,19 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual((storage.attribute(.callout, at: title, effectiveRange: nil) as? CalloutMarks)?.kinds, ["callout-orange"])
         XCTAssertEqual(storage.attribute(.foregroundColor, at: title, effectiveRange: nil) as? UIColor, CodeColors.all["code-number"])
         XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "本文").location, effectiveRange: nil) as? UIColor, .label)
+
+        // A note and another one in it have different room for the same long formula, and each keeps its picture.
+        let long = NoteFormula(start: 0, end: 1, display: false, alone: false, heading: 0,
+                               tex: (0..<40).map { "x_{\($0)}" }.joined(separator: " + "))
+        func picture(_ room: CGFloat) -> FormulaPicture? { book.picture(long, size: 17, room: room, core: core) }
+        let both = expectation(description: "both rooms")
+        book.changed = { both.fulfill() }
+        XCTAssertNil(picture(300))
+        XCTAssertNil(picture(260))
+        await fulfillment(of: [both], timeout: 20)
+        XCTAssertEqual(picture(300)?.breaks, true)
+        XCTAssertEqual(picture(260)?.breaks, true)
+        XCTAssertNotNil(picture(300))
     }
 
     @MainActor

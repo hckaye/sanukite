@@ -48,6 +48,28 @@ class LibraryTest {
         assertEquals("A/朝.MD", notePath(childPath("A", "朝.MD")))
     }
 
+    @Test fun anEarlierPathNeverLeadsToAnotherNote() {
+        val paths = EarlierPaths()
+        fun of(vararg names: String) = names.map(paths::of)
+        paths.add("草稿.md", "A/朝.md")
+        paths.add("A/朝.md", "B/朝.md")
+        assertEquals("Both names of the one note", listOf("B/朝.md", "B/朝.md", "夜.md"), of("草稿.md", "A/朝.md", "夜.md"))
+        paths.changed { movedPath(it, "B", "C", true) }
+        assertEquals(listOf("C/朝.md"), of("A/朝.md"))
+        // Another note has the old name by now, and it is the one that is deleted.
+        paths.taken("A/朝.md")
+        paths.forget("A/朝.md")
+        assertEquals(listOf("C/朝.md", "A/朝.md"), of("草稿.md", "A/朝.md"))
+        // What has the new path later is not the note that went there.
+        paths.forget("C/朝.md")
+        assertEquals(false to listOf("草稿.md"), paths.knows("草稿.md") to of("草稿.md"))
+        paths.add("一.md", "二.md")
+        paths.add("二.md", "一.md")
+        assertEquals("There and back", listOf("一.md", "一.md"), of("一.md", "二.md"))
+        paths.clear()
+        assertEquals(listOf("二.md"), of("二.md"))
+    }
+
     @Test fun aCopyLiesBesideTheNoteUnderAFreeName() {
         assertEquals("A/朝 copy.md", copyPath("A/朝.md", setOf("朝.md")))
         assertEquals("Plan copy 2.md", copyPath("Plan.md", setOf("plan copy.md", "plan copy 1.md", "plan copy 3.md")))

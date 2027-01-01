@@ -1316,6 +1316,33 @@ class DeskTest {
         }
     }
 
+    @Test fun theOldNameOfAMovedNoteBelongsToTheNextNoteThere() {
+        withNote("一\n") { desk, _, file ->
+            val path = onMain { desk.note.path }
+            val other = File(file.parentFile, "別名-" + file.name)
+            fun delete(gone: String) {
+                onMain { desk.trash(gone) }
+                until("the answer") { onMain { !desk.busy } }
+            }
+            try {
+                assertTrue(file.renameTo(other))
+                onMain { desk.asking = Entry(path) to FileAction.RENAME; desk.sync() }
+                until("the new name") { onMain { desk.note.path == other.name } }
+                assertEquals("The question goes along", other.name, onMain { desk.asking?.first?.path })
+                onMain { desk.asking = null }
+                file.writeText("二\n")
+                delete(path)
+                assertEquals(false to "一\n", file.exists() to other.readText())
+                delete(path)
+                assertEquals("Nothing else has this name", "一\n", other.readText())
+                assertEquals(other.name, onMain { desk.note.path })
+            } finally {
+                onMain { desk.problem = "" }
+                delete(other.name)
+            }
+        }
+    }
+
     @Test fun whatWasTypedToMergeStaysAfterARestart() {
         val file = File(instrumentation.targetContext.noBackupFilesDir, "merges/試験-${UUID.randomUUID()}.json")
         val open = listOf("a" to "海.md", "b" to "山.md")

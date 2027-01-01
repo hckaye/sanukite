@@ -28,6 +28,29 @@ internal fun movedPath(path: String, from: String, to: String, folder: Boolean) 
     else -> path
 }
 
+/** Where notes are by now that got a name or that another program moved, by the path that a menu or a dialog can still hold.
+ *  A path that a file has again means that file and no other one. */
+internal class EarlierPaths {
+    private val now = HashMap<String, String>()
+    fun knows(path: String) = path in now
+    fun of(path: String) = now[path] ?: path
+    fun add(from: String, to: String) {
+        changed { if (it == from) to else it }
+        now[from] = to
+        now.remove(to)
+    }
+    /** The notes themselves went on to other paths. */
+    fun changed(path: (String) -> String) { for (entry in now) entry.setValue(path(entry.value)) }
+    /** There is a file at this path. */
+    fun taken(path: String) { now.remove(path) }
+    /** The note is gone or closed, so nothing leads to what may have its path later. */
+    fun forget(path: String) {
+        now.remove(path)
+        now.values.removeAll { it == path }
+    }
+    fun clear() = now.clear()
+}
+
 /** What a person calls a note: its path without the ending that every note has. */
 internal fun noteName(path: String) = if (path.endsWith(".md", ignoreCase = true)) path.dropLast(3) else path
 /** The same for the target of a link, which can also name a heading. */

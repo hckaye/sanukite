@@ -471,10 +471,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The provisional path of the last note that got its name, or the one before another program moved it, and the new one. */
-    private var named = "" to ""
-    /** A menu or a dialog may still hold the earlier path. */
-    private fun settled(path: String) = if (path == named.first) named.second else path
+    private val earlier = EarlierPaths()
+    /** A menu or a dialog may still hold the earlier path of a note. A file that is at this path now is the one that is meant. */
+    private suspend fun settled(path: String): String {
+        if (!earlier.knows(path)) return path
+        if (io { it.vault.resolve(path).exists() }) earlier.taken(path)
+        return earlier.of(path)
+    }
     private fun untitled(parent: String = ""): Note {
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HHmmss-SSS"))
         return Note(childPath(parent, "$stamp.md"), "", "")
@@ -575,7 +578,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** The open note has another name now. Its text, the steps to undo, the caret and the keyboard stay as they are. */
     private fun follow(from: String, to: String) {
         movePlaces(from, to)
-        named = from to to
+        earlier.add(from, to)
         note = note.copy(path = to)
         forgetUnsaved(from)
         persist()
@@ -787,7 +790,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
             forgetUnsaved(base.path)
             if (base.version.isEmpty()) {
-                named = base.path to saved.path
+                earlier.add(base.path, saved.path)
                 texts.move(base.path, saved.path)
             }
             // The lines that changed elsewhere come into the text like any change from outside.
@@ -927,6 +930,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         saveTabs()
     }
     private fun forgetTab(path: String) {
+        earlier.forget(path)
         tabs.remove(path)
         texts.forget(path)
         tabPositions.remove(path)
@@ -1163,6 +1167,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     }
                     if (generation == inventoryRevision) {
                         entries = names
+                        names.forEach { earlier.taken(it.path) }
                         if (restoringTabs) {
                             restoringTabs = false
                             val missing = tabs.toMutableSet()
@@ -1646,7 +1651,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             else it.run("checkName", "path" to path, "from" to from)) as? String
     }
     /** How many notes link to this one. */
-    internal suspend fun linkingNotes(path: String): Int = try { io { it.list("backlinks", "path" to settled(path)).length() } }
+    internal suspend fun linkingNotes(path: String): Int = try { settled(path).let { now -> io { it.list("backlinks", "path" to now).length() } } }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { 0 }
     fun createFolder(path: String, done: () -> Unit = {}) = transition {
@@ -1833,6 +1838,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             it.copy(path = moved(it.path), search = search)
         }
         pinned = pinned.map(::moved).toSet()
+        earlier.changed(::moved)
+        // A question names the note as it is called now.
+        asking = asking?.let { (entry, action) -> entry.copy(path = moved(entry.path)) to action }
         for ((i, old) in tabs.toList().withIndex()) {
             val new = moved(old)
             if (new != old) {
@@ -2361,6 +2369,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         pinned = emptySet()
         tabs.clear()
         texts.clear()
+        earlier.clear()
         tabPositions.clear()
         folderPaths = emptyList()
         bookmarks = emptyList()
@@ -2564,9 +2573,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     /** Hands the text of a note to another app. The open note goes with what is on the screen. */
     fun shareText(path: String = note.path) = task {
-        val text = if (settled(path) == note.path) source else read(path).text
+        val now = settled(path)
+        val text = if (now == note.path) source else read(now).text
         check(text.length <= LONGEST_SHARE) { tr("This text is too long for other apps. Share the file instead.") }
-        share(Entry(path).title, Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text))
+        share(Entry(now).title, Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text))
     }
     /** Hands the Markdown file to another app, which may read this single file and nothing else of the vault. */
     fun shareFile(target: String = note.path) = transition {
@@ -2589,8 +2599,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     var pdf by mutableStateOf<PdfFile?>(null)
     /** A note as PDF. The open note is taken with its unsaved text. */
-    fun exportPdf(path: String = note.path) = task {
+    fun exportPdf(target: String = note.path) = task {
         problem = ""
+        val path = settled(target)
         val text = source.takeIf { path == note.path }
         val font = preferences.font
         val code = preferences.codeFont

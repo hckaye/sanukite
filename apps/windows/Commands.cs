@@ -75,8 +75,6 @@ public sealed partial class Workspace
         new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
         new("Attach file…", () => Attach()),
         new("Toggle task    Ctrl+L", () => TickLine(), VirtualKey.L) { Known = "Toggle task   Ctrl+Enter", Early = true, Writes = true },
-        Writing("Move line up    Alt+↑", "lineUp", VirtualKey.Up, VirtualKeyModifiers.Menu),
-        Writing("Move line down    Alt+↓", "lineDown", VirtualKey.Down, VirtualKeyModifiers.Menu),
         new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : () => SaveOrTell(finished: true)), VirtualKey.S),
         new("Rename…    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None) { Known = "Rename" },
         new("Move to…", () => WithNote(ChooseDestination)),
@@ -125,6 +123,9 @@ public sealed partial class Workspace
         new("Approval history", () => Guard(UndoApproval)),
         new("Open tasks in selection", () => Guard(() => Transform("taskList"))),
         new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))),
+        // Behind those for the note, so that the word finds "Move to…" first.
+        Writing("Move line up    Alt+↑", "lineUp", VirtualKey.Up, VirtualKeyModifiers.Menu),
+        Writing("Move line down    Alt+↓", "lineDown", VirtualKey.Down, VirtualKeyModifiers.Menu),
         new("Plugins", () => Guard(Plugins)),
         new("AI panel    Ctrl+`", () => Guard(ToggleAgent), (VirtualKey)192),
         new("AI settings", () => Guard(ConfigureEndpoint)),

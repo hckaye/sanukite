@@ -24,4 +24,11 @@ class AgentTest {
         for (safe in listOf("https://example.com/v1", "http://localhost:1234/v1", "http://127.0.0.1:1234", "http://[::1]:1234", ""))
             assertEquals(safe, false, readableOnTheWay(safe))
     }
+
+    @Test fun withoutAnAddressOrAModelThePanelSaysWhatToDoFirst() {
+        assertEquals("Enter the endpoint URL.", Connection().needs)
+        assertEquals("Enter the endpoint URL.", Connection(model = "m").needs)
+        assertEquals("Enter a model ID.", Connection("https://example.com/v1").needs)
+        assertEquals(null, Connection("https://example.com/v1", model = "m").needs)
+    }
 }

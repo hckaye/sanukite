@@ -711,7 +711,7 @@ public sealed partial class Workspace
         AutomationProperties.SetAccessibilityView(view, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         var box = new Grid { Width = across, Height = tall };
         AddGround(box, spans);
-        if (marks.Count > 0) box.Children.Add(MarkArea(view, marks));
+        if (marks.Count > 0) box.Children.Add(MarkArea(view, marks).Area);
         box.Children.Add(new Border { Child = view, IsHitTestVisible = false });
         if (pieces.FirstOrDefault(p => p.Task) is { } task)
         {
@@ -1109,7 +1109,9 @@ public sealed partial class Workspace
                 if (marks.Count > 0)
                 {
                     var pair = new Grid();
-                    pair.Children.Add(MarkArea(label, marks));
+                    var (area, draw) = MarkArea(label, marks);
+                    if (live is null && HasFormula(cell)) markedCells.Add(draw);
+                    pair.Children.Add(area);
                     pair.Children.Add(label);
                     words = pair;
                 }
@@ -1183,6 +1185,7 @@ public sealed partial class Workspace
         previewLinks.Clear();
         previewRules.Clear();
         previewTables.Clear();
+        markedCells.Clear();
         previewCells.Clear();
         previewFormulas.Clear();
         previewAreas.Clear();

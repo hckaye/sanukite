@@ -414,6 +414,8 @@ public sealed partial class Workspace
         string[] usual = ["ノートを削除…", "太字"], rows = ["行を削除", "列を削除"];
         check(CommandsFor(usual, rows, "削除", false).SequenceEqual(["ノートを削除…", "行を削除", "列を削除"]) && CommandsFor(usual, rows, "", false).SequenceEqual(usual) &&
             CommandsFor(usual, rows, "", true).Length == 4, "The commands for a table stand behind the others");
+        string[] moves = CommandsFor([.. Commands().Where(command => !command.Table).Select(command => command.Title)], [], "移動", false);
+        check(moves[0] == "移動…" && moves[^2..].SequenceEqual(["行を上へ移動", "行を下へ移動"]), "The word for moving finds the command for the note before those for lines");
         var also = Commands().Where(command => command.Also != null).ToDictionary(command => command.Title, command => command.Also!);
         check(new[] { ("表を挿入", "表"), ("引用を挿入", "引用"), ("コードを挿入", "コードブロック"), ("線を挿入", "区切り線") }.All(pair =>
             CommandsFor([.. also.Keys], [], pair.Item1, false, also).SequenceEqual([pair.Item2])) && CommandsFor([.. also.Keys], [], "挿入 表", false, also).SequenceEqual(["表"]),

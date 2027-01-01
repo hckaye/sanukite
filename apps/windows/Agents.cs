@@ -94,15 +94,13 @@ public sealed partial class Workspace
     private async Task SendPrompt()
     {
         var prompt = Prompt.Text.Trim();
-        if (prompt == "" || sending || activeTask != null || composing || !SendButton.IsEnabled) return;
-        if (UsesApi && (prefs.ApiEndpoint.Length == 0 || SelectedModel.Length == 0))
+        if (sending || activeTask != null || composing || !SendButton.IsEnabled) return;
+        if (providerMissing) { ShowSetup(); return; }
+        if (prompt == "") return;
+        if (UsesApi && SelectedModel.Length == 0)
         {
-            if (prefs.ApiEndpoint.Length == 0) await ConfigureEndpoint();
-            if (SelectedModel == "" && prefs.ApiEndpoint != "")
-            {
-                Activity.Text = Tr("Enter a model ID.");
-                AgentModel.Focus(FocusState.Programmatic);
-            }
+            Activity.Text = Tr("Enter a model ID.");
+            AgentModel.Focus(FocusState.Programmatic);
             return;
         }
         string name = AgentProvider.SelectedItem.ToString()!;

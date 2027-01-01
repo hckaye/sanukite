@@ -225,6 +225,17 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(CommandFilter("insert").commands(commands).map(\.id),
                        ["Insert Template…", "Insert Task", "Insert Link", "Quote", "Code Block", "Table", "Horizontal Line",
                         "Insert Row Above", "Insert Row Below", "Insert Column Before", "Insert Column After"])
+        // The note comes before its lines, in either language.
+        XCTAssertEqual(CommandFilter("move").commands(commands).map(\.id),
+                       ["Move to…", "Move Tab Left", "Move Tab Right", "Move Line Up", "Move Line Down"])
+        let named = commands.map { item in
+            CommandItem(id: item.id, title: AppLanguage.japanese[item.id] ?? item.id, part: item.part, enabled: item.enabled,
+                        ofTable: item.ofTable, ofLine: item.ofLine) {}
+        }
+        for words in ["移動", "動", "move"] {
+            XCTAssertEqual(CommandFilter(words).commands(named).map(\.id),
+                           ["Move to…", "Move Tab Left", "Move Tab Right", "Move Line Up", "Move Line Down"], words)
+        }
         // Who wants to put something in finds it by that word too, and its name stays.
         for (words, name) in [("insert table", "Table"), ("insert quote", "Quote"), ("code insert", "Code Block"), ("insert line", "Horizontal Line")] {
             XCTAssertEqual(CommandFilter(words).commands(commands).first?.id, name, words)
@@ -1996,6 +2007,13 @@ final class BridgeTests: XCTestCase {
         XCTAssertTrue(desk.assistant.isOpen)
         desk.assistant.draft = "讃岐について"
         XCTAssertFalse(desk.assistant.canSend)
+        // Who wants to send already reads what to do first, and the message stays as it is.
+        XCTAssertFalse(desk.assistant.explains)
+        desk.assistant.explain()
+        XCTAssertTrue(desk.assistant.explains && desk.assistant.needsSettings)
+        XCTAssertEqual(desk.assistant.needs, AssistantPanel.purpose)
+        XCTAssertEqual(desk.assistant.draft, "讃岐について")
+        XCTAssertTrue(desk.assistant.turns.isEmpty)
         // A key that nobody wants to keep is only in the panel.
         XCTAssertTrue(AssistantPreferences().savesKey)
         let endpoint = APIEndpoint(address: "https://example.invalid/v1", format: .chat)
@@ -2003,6 +2021,12 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.assistant.apiKey, "鍵")
         XCTAssertFalse(desk.assistant.preferences.savesKey)
         XCTAssertNil(try Secret.get(endpoint.account))
+        // The model is still missing, which the settings do not have.
+        XCTAssertFalse(desk.assistant.needsSettings)
+        XCTAssertEqual(desk.assistant.needs, tr("Enter a model ID."))
+        desk.assistant.preferences.model = "m"
+        XCTAssertNil(desk.assistant.needs)
+        XCTAssertTrue(desk.assistant.canSend)
         desk.toggleAssistant()
         XCTAssertFalse(desk.assistant.isOpen)
         XCTAssertEqual(desk.assistant.draft, "讃岐について")
@@ -2357,6 +2381,18 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(shown.attribute(.font, at: words.range(of: "x^2").location, effectiveRange: nil) as? UIFont, typography.codeFont)
         let deep = shown.attribute(.backgroundColor, at: words.range(of: "船").location, effectiveRange: nil) as? UIColor
         XCTAssertEqual(deep?.cgColor.alpha ?? 0, ReadingLayout.deepGround, accuracy: 0.01)
+
+        // With its picture a formula stands in the text, in both views.
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }
+        let picture = FormulaPicture(image: image, size: CGSize(width: 30, height: 20), depth: 4, whole: 30, room: 600)
+        _ = typography.apply(to: shown, in: NSRange(location: 0, length: shown.length), markdown: page.markdown, reading: true,
+                             embeds: page.blocks, width: 600, formula: { _, _, _ in picture })
+        XCTAssertNotNil(shown.attribute(.formula, at: words.range(of: "$x^2$").location, effectiveRange: nil) as? PlacedFormula)
+        _ = typography.apply(to: storage, in: NSRange(location: 0, length: storage.length), markdown: markdown, reading: false,
+                             live: .nothing, width: 600, formula: { _, _, _ in picture }, note: { _ in note })
+        let card = try XCTUnwrap(storage.attribute(.drawing, at: 0, effectiveRange: nil) as? LineDrawing)
+        let last = try XCTUnwrap(card.pieces.last).text, place = (last.string as NSString).range(of: "x^2$").location - 1
+        XCTAssertNotNil(last.attribute(.attachment, at: place, effectiveRange: nil) as? NSTextAttachment)
     }
 
     func testAnEditPaintsOnlyWhatLooksDifferent() async throws {
@@ -2913,6 +2949,19 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual((storage.attribute(.callout, at: title, effectiveRange: nil) as? CalloutMarks)?.kinds, ["callout-orange"])
         XCTAssertEqual(storage.attribute(.foregroundColor, at: title, effectiveRange: nil) as? UIColor, CodeColors.all["code-number"])
         XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "本文").location, effectiveRange: nil) as? UIColor, .label)
+
+        // A note and another one in it have different room for the same long formula, and each keeps its picture.
+        let long = NoteFormula(start: 0, end: 1, display: false, alone: false, heading: 0,
+                               tex: (0..<40).map { "x_{\($0)}" }.joined(separator: " + "))
+        func picture(_ room: CGFloat) -> FormulaPicture? { book.picture(long, size: 17, room: room, core: core) }
+        let both = expectation(description: "both rooms")
+        book.changed = { both.fulfill() }
+        XCTAssertNil(picture(300))
+        XCTAssertNil(picture(260))
+        await fulfillment(of: [both], timeout: 20)
+        XCTAssertEqual(picture(300)?.breaks, true)
+        XCTAssertEqual(picture(260)?.breaks, true)
+        XCTAssertNotNil(picture(300))
     }
 
     @MainActor

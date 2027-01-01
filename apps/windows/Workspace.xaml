@@ -494,7 +494,7 @@
                 </ScrollViewer>
                 <!-- Nothing answers yet: what the panel needs, and the way there. -->
                 <StackPanel Grid.Row="1" x:Name="AgentSetup" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12" MaxWidth="560">
-                    <TextBlock Text="{x:Bind local:UiText.Get('The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.')}" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource MutedBrush}"/>
+                    <TextBlock x:Name="SetupWords" Text="{x:Bind local:UiText.Get('The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.')}" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource MutedBrush}"/>
                     <Button x:Name="SetupButton" HorizontalAlignment="Center" Click="EditEndpoint" Content="{x:Bind local:UiText.Get('AI settings')}"/>
                 </StackPanel>
                 <Grid Grid.Row="2" x:Name="AgentInput" ColumnSpacing="8">

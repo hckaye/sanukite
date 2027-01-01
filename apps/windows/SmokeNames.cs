@@ -1199,7 +1199,8 @@ public sealed partial class Workspace
         check(every.Items.Count == session.Tabs.Count && every.Items.OfType<RadioMenuFlyoutItem>().Single(item => item.IsChecked) is { } here &&
             session.Tabs[every.Items.IndexOf(here)] == ActiveTab, "The list has every open tab and marks the one in front");
         every.Hide();
-        TabStrip.Width = 4000;
+        // There are as many tabs as the checks before have opened.
+        TabStrip.Width = Tabs.ActualWidth + 10;
         await Until(() => Task.FromResult(TabList.Visibility == Visibility.Collapsed), "Tabs that fit need no list");
         TabStrip.Width = double.NaN;
         await CloseOthers(original[^1]);

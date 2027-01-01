@@ -785,8 +785,6 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
             d.closePanel()
             editor.changeTable(edit)
         }
-        keyed(Shortcut.LINE_UP)
-        keyed(Shortcut.LINE_DOWN)
         command(tr("Attach file…")) { d.closePanel(); pickers.file() }
         command(tr("Add photo…")) { d.closePanel(); pickers.picture() }
         pickers.photo?.let { command(tr("Take a photo…")) { d.closePanel(); it() } }
@@ -859,6 +857,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (start in 0 until end && end <= d.source.length) for (item in BundledCommand.entries) {
         val canRun = !editor.composing && !d.dirty && (writes || item == BundledCommand.TASK_LIST)
         command(item.title, canRun) { d.command(item, start, end) }
+    }
+    // After "Move to…" of the note, which more people look for with the same word.
+    if (writes) {
+        keyed(Shortcut.LINE_UP)
+        keyed(Shortcut.LINE_DOWN)
     }
 
     keyed(Shortcut.AGENT)

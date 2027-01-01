@@ -435,6 +435,15 @@ public sealed partial class Workspace
             await CheckAgents();
             Check((AgentSetup.Visibility == Visibility.Visible) == (availability is { Codex: false, Claude: false, Gemini: false }) &&
                 AgentInput.Visibility != AgentSetup.Visibility, "Without any AI the panel says what it needs");
+            if (providerMissing)
+            {
+                Prompt.Text = "問い";
+                await SendPrompt();
+                Check(AgentSetup.Visibility == Visibility.Visible && ThreadScroll.Visibility == Visibility.Collapsed && Prompt.Text == "問い" && !dialogOpen,
+                    "Sending to an AI that is not there says what it needs and keeps the message");
+                Prompt.Text = "";
+                await CheckAgents();
+            }
             var delayedApproval = new TaskCompletionSource<Token>(TaskCreationOptions.RunContinuationsAsynchronously);
             CancellationToken request = default;
             var login = await WaitForLogin("QR ログイン", Label("確認中"), (dialog, cancel) =>
@@ -454,6 +463,8 @@ public sealed partial class Workspace
             await CheckEditorCommands(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
                 await RenderFixture(folder);
+            // The look at the folder that a new name asks for would come in the middle of what follows.
+            monitor.Stop();
             await vault.Save(current! with { Text = "外部" });
             await CheckExternal();
             Check(Source() == "外部", "External update");

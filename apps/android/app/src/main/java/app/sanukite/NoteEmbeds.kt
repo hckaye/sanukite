@@ -21,9 +21,21 @@ internal fun readingEmbeds(d: Desk): Drawn<NoteEmbed> =
 
 /** A text as another note shows it: without marks and properties, and with what the reading view paints at the places
  *  that are left. */
-internal class Excerpt(val text: String, val marks: List<Span>, val tables: List<NoteTable>) {
-    /** The formulas in the cells of its tables. */
-    val formulas by lazy { tables.flatMap { it.formulas }.distinct().take(MOST_CELL_FORMULAS) }
+internal class Excerpt(val text: String, val marks: List<Span>, val tables: List<NoteTable>, val math: List<Formula> = emptyList()) {
+    private val places = MarkIndex(marks)
+    /** What lists and quotes leave of the [room] at a place, in pixels. */
+    fun roomAt(at: Int, room: Int, density: Float) = (room - places.margin(at) * density).toInt().coerceAtLeast(1)
+    /** The formulas in the cells of its tables, as many as those of the text leave room for. */
+    val formulas by lazy { tables.flatMap { it.formulas }.distinct().take(MOST_CELL_FORMULAS - math.size) }
+}
+
+/** More lines of a note than this are not shown in another one. */
+private const val CARD_LINES = 16
+/** Where the last of these lines ends. */
+private fun String.cardEnd(): Int {
+    var at = -1
+    repeat(CARD_LINES) { at = indexOf('\n', at + 1).takeIf { it >= 0 } ?: return length }
+    return at
 }
 
 internal fun excerpt(text: String, parsed: Structure): Excerpt {
@@ -32,11 +44,12 @@ internal fun excerpt(text: String, parsed: Structure): Excerpt {
     val letters = HashMap<Int, String>()
     // The end of a line whose only words go. Its break goes with it.
     fun after(end: Int) = if (end < text.length) end + 1 else end
-    // A formula looks like code here, without its signs.
+    // Until its picture is there, a formula looks like code without its signs.
     val formulas = parsed.math.mapNotNull { formula ->
-        insideFormula(text, formula)?.also {
+        insideFormula(text, formula)?.let {
             cuts.add(formula.start to it.first)
             cuts.add(it.second to formula.end)
+            Formula(it.first, it.second, formula.display, formula.alone, formula.heading, formula.tex)
         }
     }
     for (mark in parsed.reading) when (mark.kind) {
@@ -74,8 +87,12 @@ internal fun excerpt(text: String, parsed: Structure): Excerpt {
         return (minOf(old - gone[part], next) - first).coerceIn(0, words.length)
     }
     val looks = parsed.reading.filter { it.kind !in setOf("hidden", "tail", "gone", "properties") && lettersOf(it.kind) == null } +
-        formulas.map { Span("code", it.first, it.second) }
-    return Excerpt(words, looks.map { Span(it.kind, place(it.start), place(it.end)) }.filter { it.start < it.end }, parsed.tables.map { NoteTable(place(it.start), place(it.end), it.align, it.rows) }.filter { it.start < it.end })
+        formulas.map { Span("code", it.start, it.end) }
+    val shown = words.cardEnd()
+    return Excerpt(words, looks.map { Span(it.kind, place(it.start), place(it.end)) }.filter { it.start < it.end },
+        parsed.tables.map { NoteTable(place(it.start), place(it.end), it.align, it.rows) }.filter { it.start < it.end },
+        formulas.map { Formula(place(it.start), place(it.end), it.display, it.alone, it.heading, it.tex) }
+            .filter { it.start < it.end && it.start < shown }.take(MOST_CELL_FORMULAS))
 }
 
 /** What stands between the dollar signs of a formula, without the lines that have nothing else. Null where there are none. */
@@ -92,11 +109,19 @@ private fun insideFormula(text: String, formula: Formula): Pair<Int, Int>? {
     return if (start < end) start to end else null
 }
 
-/** Only affects measurement and drawing. The EditText buffer keeps its source and offsets. [formulas] are the pictures for
- *  the cells of its tables. */
-internal class NoteEmbedSpan(val note: NoteEmbed, private val width: Int, base: TextPaint, accent: Int, muted: Int,
-                             code: Typeface, lineSpacing: Float, formulas: Map<String, FormulaPicture>) : ReplacementSpan() {
-    private val inset = (12 * base.density).toInt().coerceAtLeast(1)
+private fun cardInset(density: Float) = (12 * density).toInt().coerceAtLeast(1)
+/** The room for the words in a card of this [width]. */
+internal fun cardRoom(width: Int, density: Float) = (width - cardInset(density) * 2).coerceAtLeast(1)
+
+/** The [width] of a card, and the pictures of formulas that are there for it: those in the [cells] of its tables by their
+ *  source, and one or none for each formula of its text. */
+internal data class CardLook(val width: Int, val cells: Map<String, FormulaPicture>, val math: List<FormulaPicture?>)
+
+/** Only affects measurement and drawing. The EditText buffer keeps its source and offsets. */
+internal class NoteEmbedSpan(val note: NoteEmbed, val look: CardLook, base: TextPaint, accent: Int, muted: Int,
+                             code: Typeface, lineSpacing: Float) : ReplacementSpan() {
+    private val width = look.width
+    private val inset = cardInset(base.density)
     private val stripe = Paint().apply { color = accent }
     private val layout: StaticLayout
     init {
@@ -104,7 +129,7 @@ internal class NoteEmbedSpan(val note: NoteEmbed, private val width: Int, base: 
         fun mark(span: Any, start: Int, end: Int) = body.setSpan(span, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         mark(ForegroundColorSpan(accent), 0, body.length)
         mark(StyleSpan(Typeface.BOLD), 0, body.length)
-        val room = (width - inset * 2).coerceAtLeast(1)
+        val room = cardRoom(width, base.density)
         var drawn: Layout? = null
         val shown = note.excerpt
         val words = shown?.text ?: note.text.trimEnd()
@@ -115,17 +140,22 @@ internal class NoteEmbedSpan(val note: NoteEmbed, private val width: Int, base: 
             if (shown != null) {
                 val pen = Pen(accent, muted, code, lightInk(base.color), base.density, live = false, { drawn }) { room }
                 for (part in shown.marks) pen.spans(part.kind)?.forEach { mark(it, start + part.start, start + part.end) }
-                val marks = MarkIndex(shown.marks)
+                // The last line has no room below it.
+                val last = if (note.truncated) words.length else words.lastIndexOf('\n') + 1
+                for ((formula, picture) in shown.math.zip(look.math)) if (picture != null)
+                    for ((line, range) in tableLines(words, formula).withIndex())
+                        mark(if (line > 0) SpentLineSpan() else FormulaSpan(picture, formula.tex, shown.roomAt(formula.start, room, base.density),
+                            formula.alone, if (range.first >= last) 1f else lineSpacing), start + range.first, start + range.last + 1)
                 for (table in shown.tables) {
-                    val free = (room - marks.margin(table.start) * base.density).toInt().coerceAtLeast(1)
-                    val cells = TableLayout(TableLook(table.align, table.rows, free, shrinks = true, formulas), base, code)
+                    val free = shown.roomAt(table.start, room, base.density)
+                    val cells = TableLayout(TableLook(table.align, table.rows, free, shrinks = true, look.cells), base, code)
                     for ((line, range) in tableLines(words, table).withIndex()) {
                         val row = if (line == 0) 0 else line - 1
                         mark(TableRowSpan(cells, row.takeIf { line != 1 && it < table.rows.size }, { accent }, lineSpacing),
                             start + range.first, start + range.last + 1)
                     }
                 }
-                // The last line has no room below it, and a row of a table would be cut there.
+                // A row of a table would be cut there.
                 if (shown.tables.any { it.end == words.length }) body.append('\n')
             }
         }
@@ -133,7 +163,7 @@ internal class NoteEmbedSpan(val note: NoteEmbed, private val width: Int, base: 
         if (Build.VERSION.SDK_INT >= 30) contentDescription = body.toString()
         layout = StaticLayout.Builder.obtain(body, 0, body.length, TextPaint(base), room)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(0f, lineSpacing)
-            .setIncludePad(false).setMaxLines(16).setEllipsize(TextUtils.TruncateAt.END).build()
+            .setIncludePad(false).setMaxLines(CARD_LINES).setEllipsize(TextUtils.TruncateAt.END).build()
         drawn = layout
     }
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {

@@ -122,11 +122,19 @@ pub(crate) fn side_scale() -> f64 {
     text_scale().clamp(1., 1.5)
 }
 
+/// Large text on a small screen takes another line rather than push the controls out of it.
+fn may_break(label: &gtk::Label) {
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_width_chars(8);
+}
+
 pub(crate) fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
     let row = gtk::Box::new(Horizontal, 16);
     let label = gtk::Label::new(Some(title));
     label.set_xalign(0.0);
     label.set_hexpand(true);
+    may_break(&label);
     label.set_mnemonic_widget(Some(control));
     speak_as(control, title);
     control.set_valign(gtk::Align::Center);

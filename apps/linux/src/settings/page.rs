@@ -770,7 +770,7 @@ impl Ui {
         let sidebar = gtk::StackSidebar::builder()
             .stack(&pages)
             .hexpand(false)
-            .width_request(210)
+            .width_request((230. * text_scale()).min(f64::from(self.win.width()) * 0.4) as i32)
             .build();
         open::pass_with_tab(&sidebar);
         let sheet = gtk::Box::new(Horizontal, 16);
@@ -787,7 +787,9 @@ impl Ui {
         problem.set_visible(false);
         content.append(&problem);
         let dialog = self.dialog(t("Settings"), &content);
-        dialog.set_default_size(740, 600);
+        // Large text gets more room where the window of the App has it.
+        let wide = (740. * side_scale()).min(f64::from(self.win.width()));
+        dialog.set_default_size((wide as i32).max(740), 600);
         commands::dismiss_filter(&dialog, &filter);
         let form = Rc::new(Form {
             ui: self.clone(),
@@ -811,6 +813,21 @@ impl Ui {
             Err(error) => form.tell(Some(&error.to_string())),
         }
         form.others();
+        let mut row = sidebar.first_child();
+        while let Some(widget) = row {
+            row = widget.first_child().or_else(|| widget.next_sibling());
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                may_break(label);
+                label.set_xalign(0.0);
+            }
+            // Out of the row again, to the next one.
+            let mut above = widget;
+            while row.is_none() && above != sidebar {
+                let Some(parent) = above.parent() else { break };
+                row = (parent != sidebar).then(|| parent.next_sibling()).flatten();
+                above = parent;
+            }
+        }
         let narrowed = Rc::downgrade(&form);
         filter.connect_search_changed(move |field| {
             if let Some(form) = narrowed.upgrade() {

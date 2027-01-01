@@ -367,10 +367,28 @@ internal fun besideLinks(at: Int, links: List<MarkRange>): Int {
     return if (at - link.start < link.end - at) link.start else link.end
 }
 
-/** The lines from [first] to [last], widened to the blocks of code that they touch. The fences of a block show together. */
-internal fun MarkIndex<Span>.codeAround(first: Int, last: Int): IntRange {
+/** Only spaces stand between [at] and the end of its line. */
+internal fun endsLine(text: CharSequence, at: Int): Boolean {
+    var next = at
+    while (next < text.length && (text[next] == ' ' || text[next] == '\t')) next++
+    return next >= text.length || text[next] == '\n'
+}
+
+/** The lines from [first] to [last], widened to the blocks of code that they touch. The fences of a block show together.
+ *  A block that nobody closed yet goes on over the empty lines of the [text] behind it. */
+internal fun MarkIndex<Span>.codeAround(text: CharSequence, first: Int, last: Int): IntRange {
     var (from, to) = first to last
     forEach(first, last + 1) { if (it.kind == "block") { from = minOf(from, it.start); to = maxOf(to, it.end) } }
+    if (from == first && (first until minOf(last, text.length)).all { text[it].isWhitespace() }) {
+        var words = minOf(first, text.length)
+        while (words > 0 && text[words - 1].isWhitespace()) words--
+        val open = if (words in 1 until first) at(words - 1) { it.kind == "block" } else null
+        if (open != null) {
+            var closed = false
+            forEach(open.start, open.end) { if (it.kind == "fence-end") closed = true }
+            if (!closed) from = open.start
+        }
+    }
     return from..to
 }
 

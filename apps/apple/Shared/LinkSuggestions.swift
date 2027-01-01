@@ -38,12 +38,14 @@ struct LinkSuggestions: View {
     var body: some View {
         GeometryReader { area in
             if let line = desk.suggestionLine, desk.canComplete, line.maxY > 0, line.minY < area.size.height {
-                let size = CGSize(width: 320, height: min(row * CGFloat(desk.matching.count), row * 6.5) + 8)
+                let size = CGSize(width: 320, height: row * CGFloat(min(desk.matching.count, 8)) + 8)
                 let place = suggestionPlace(line: line, list: size, in: area.size)
                 list.frame(width: place.width, height: place.height)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.muted.opacity(0.7)) }
-                    .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+                    .background { MenuGround() }
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                    .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.12)) }
+                    .compositingGroup()
+                    .shadow(color: .black.opacity(0.2), radius: 9, y: 4)
                     .offset(x: place.minX, y: place.minY)
             }
         }
@@ -76,6 +78,7 @@ struct LinkSuggestions: View {
                     }
                 }.padding(4)
             }
+            .scrollIndicators(.never)
             .onChange(of: desk.matchingIndex) { _, index in
                 if desk.matching.indices.contains(index) { proxy.scrollTo(desk.matching[index]) }
             }
@@ -83,4 +86,27 @@ struct LinkSuggestions: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(desk.matching.first?.kind == "tag" ? tr("Tags") : tr("Link suggestions"))
     }
+}
+
+/// The ground that the menus of the system have.
+private struct MenuGround: View {
+    var body: some View {
+        #if os(macOS)
+        Glass()
+        #else
+        Rectangle().fill(.regularMaterial)
+        #endif
+    }
+    #if os(macOS)
+    private struct Glass: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSVisualEffectView {
+            let view = NSVisualEffectView()
+            view.material = .menu
+            view.blendingMode = .withinWindow
+            view.state = .active
+            return view
+        }
+        func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+    }
+    #endif
 }

@@ -208,6 +208,18 @@ func center(_ element: AXUIElement) -> CGPoint? {
 switch arguments[2] {
 case "has" where arguments.count >= 5:
     _ = find(arguments[3], arguments[4])
+case "inside" where arguments.count >= 5:
+    // The whole of it is in the window.
+    func area(_ element: AXUIElement) -> CGRect? {
+        guard let middle = center(element), let size = attribute(element, "AXSize") else { return nil }
+        var extent = CGSize.zero
+        guard AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(x: middle.x - extent.width / 2, y: middle.y - extent.height / 2, width: extent.width, height: extent.height)
+    }
+    guard let window = windows.first, let whole = area(window), let part = area(find(arguments[3], arguments[4])) else {
+        fail("The element has no place on the screen")
+    }
+    if !whole.insetBy(dx: -1, dy: -1).contains(part) { fail("The element is at \(part), and the window at \(whole)") }
 case "press" where arguments.count >= 5:
     let element = find(arguments[3], arguments[4])
     if let enabled = attribute(element, "AXEnabled") as? Bool, !enabled { fail("The element is not enabled") }
@@ -429,7 +441,9 @@ invited() { grep -q '^sanukite://pair' "$1"; }
 await invited "$work/invite"
 kept() { security find-generic-password -s app.sanukite.server > /dev/null 2>&1; }
 if kept; then echo 'The keychain already has credentials of the app'; exit 1; fi
-await ui has AXButton 'この端末のみ'
+# A vault of this device shows no state of a sync in its header.
+unsynced() { ! ui has AXButton '同期済み' > /dev/null 2>&1; }
+unsynced
 # The invitation goes through the clipboard, as from a message, and leaves it afterwards.
 grep '^sanukite://pair' "$work/invite" | tr -d '\n' | pbcopy
 keys menu '同期'
@@ -480,7 +494,7 @@ released() { ! kept; }
 await released
 ui press AXButton '閉じる' last
 await closed
-await ui has AXButton 'この端末のみ'
+await unsynced
 settled
 
 # Each stage that follows runs by itself. One that fails shows the window, and the next one
@@ -649,6 +663,25 @@ await closed
 await ui has AXTextArea '[[from the command line]]' within
 STAGE
 
+attempt 'Opening the first result of a search with Return, and closing the list with Escape' <<'STAGE'
+fresh
+keys menu 'ノートを開く'
+await opened
+await ui has AXTextField 'ノートを検索'
+keys all
+keys type 'written by the command'
+await ui has AXButton 'from the command line, written by the command line'
+keys enter
+await closed
+await ui has AXTextArea 'written by the command line' within
+keys menu 'ノートを開く'
+await opened
+keys all
+keys type 'written'
+keys escape
+await closed
+STAGE
+
 attempt 'Opening an HTML app of the Vault, changing its source, and seeing the change' <<'STAGE'
 mkdir "$vault/Board"
 printf '<!doctype html>\n<title>Board</title>\n<h1>11 drawn by the page</h1>\n' > "$vault/Board/index.html"
@@ -748,6 +781,30 @@ await ui has AXStaticText 'フォルダーを書き出しました。'
 # by the Vault that it opens.
 await ui press AXButton 'ノート'
 await closed
+STAGE
+attempt 'Making the window as small as it goes, where the sidebar lies over the text and nothing is cut' <<'STAGE'
+shape() {
+    osascript - "$pid" "$1" "$2" <<'OSA' > /dev/null
+on run argv
+    tell application "System Events" to tell (first process whose unix id is ((item 1 of argv) as integer))
+        set size of window 1 to {(item 2 of argv) as integer, (item 3 of argv) as integer}
+    end tell
+end run
+OSA
+}
+fresh
+shape 400 300
+sleep 2
+await ui inside AXButton 'サイドバー'
+await ui inside AXButton 'コマンドを開く'
+await ui inside AXButton '戻る'
+await ui inside AXButton '設定'
+shape 980 640
+sleep 2
+await ui inside AXMenuButton 'ファイル操作'
+await ui inside AXButton '分割表示'
+await ui inside AXButton 'コマンドを開く'
+await ui inside AXButton '設定'
 STAGE
 attempt 'Switching tabs and restoring the split preview after focus mode' <<'STAGE'
 fresh

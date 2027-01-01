@@ -48,6 +48,7 @@ struct SearchHitLabel: View {
                     .font(.caption).foregroundStyle(.muted).lineLimit(3)
             }
         }
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
 }
@@ -115,6 +116,36 @@ struct UnlinkedMentions: View {
     }
 }
 
+/// A field that looks through the list below it.
+struct SearchLook: ViewModifier {
+    /// What a tap beside the words does, in the room around them.
+    var begin: () -> Void = {}
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.textFieldStyle(.roundedBorder)
+        #else
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.muted).accessibilityHidden(true)
+            content.textFieldStyle(.plain)
+        }
+        .padding(.horizontal, 12).frame(minHeight: 44)
+        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+        .contentShape(Rectangle())
+        .onTapGesture { begin() }
+        #endif
+    }
+}
+extension View {
+    /// The search of the system, above the list also where an iPhone would put it at the bottom.
+    func searchOnTop(_ text: Binding<String>, _ prompt: String) -> some View {
+        #if os(iOS)
+        searchable(text: text, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(prompt))
+        #else
+        searchable(text: text, prompt: Text(prompt))
+        #endif
+    }
+}
+
 // Keep the text field focused while navigating a filtered list with the keyboard.
 struct ResultSearch: View {
     let title: String
@@ -130,6 +161,9 @@ struct ResultSearch: View {
     @FocusState private var focused: Bool
     /// Return was pressed before the rows came.
     @State private var hurried = false
+    /// Counts up with every Return. A text field of a Mac keeps the action for it from the moment when its words
+    /// changed, which knows only the rows from before. So the action counts, and the present view does the rest.
+    @State private var returns = 0
     /// The words changed since the rows came, and this row was the chosen one then.
     @State private var outdated = false
     @State private var former: String?
@@ -153,7 +187,7 @@ struct ResultSearch: View {
     private var field: some View {
         TextField(title, text: $query)
             .focused($focused)
-            .textFieldStyle(.roundedBorder)
+            .modifier(SearchLook { focused = true })
             .autocorrectionDisabled()
             .submitLabel(.search)
             .onAppear { if autofocus { focused = true } }
@@ -177,11 +211,13 @@ struct ResultSearch: View {
             }
             .onKeyPress(.upArrow) { move(-1) }
             .onKeyPress(.downArrow) { move(1) }
-            .onSubmit {
-                if searching, paths.isEmpty || (outdated && selected == former) { hurried = true }
-                else if let selected, paths.contains(selected) { open(selected) }
-                else if let first = paths.first { open(first) }
-            }
+            .onSubmit { returns += 1 }
+            .onChange(of: returns) { _, _ in submit() }
+    }
+    private func submit() {
+        if searching, paths.isEmpty || (outdated && selected == former) { hurried = true }
+        else if let selected, paths.contains(selected) { open(selected) }
+        else if let first = paths.first { open(first) }
     }
     /// The rows for new words begin at the first one, unless somebody has chosen another since.
     private func arrive() {

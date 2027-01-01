@@ -2912,7 +2912,7 @@ impl Ui {
         let notes: Vec<_> = embeds
             .clone()
             .filter(|l| l.note_embed)
-            .take(8)
+            .take(60)
             .cloned()
             .collect();
         let images: Vec<_> = embeds
@@ -2981,7 +2981,15 @@ impl Ui {
                     ui.size_note_previews();
                 }
             }
-            if !notes.is_empty() {
+            // The core answers for eight at a time, so those at the top are there first.
+            for (index, notes) in notes.chunks(8).enumerate() {
+                if index > 0 {
+                    // The page is painted before the ones further down are put into it.
+                    glib::timeout_future(Duration::from_millis(20)).await;
+                    if stale() {
+                        return Ok(());
+                    }
+                }
                 let targets = notes.iter().map(|n| &n.target).collect::<Vec<_>>();
                 let result = ui
                     .call("noteEmbeds", json!({"path": path, "targets": targets}))
@@ -3027,7 +3035,7 @@ impl Ui {
                             let owner = ui.clone();
                             note.show(
                                 &ui.reader,
-                                &link,
+                                link,
                                 ui.card_ink(),
                                 ui.card_room(),
                                 drawn,

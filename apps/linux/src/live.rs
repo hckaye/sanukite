@@ -761,16 +761,17 @@ impl Ui {
                 }
             }
         }
-        if !wanted.notes.is_empty() {
+        // The core answers for eight at a time.
+        for part in wanted.notes.chunks(8) {
             let path = self.page.borrow().path.clone();
-            let targets: Vec<_> = wanted.notes.iter().map(|(target, _)| target).collect();
+            let targets: Vec<_> = part.iter().map(|(target, _)| target).collect();
             let request = json!({"path": path, "targets": targets});
             let answer = self.call("noteEmbeds", request).await.unwrap_or_default();
             let mut notes = self.live.notes.borrow_mut();
             if notes.len() > 200 {
                 notes.clear();
             }
-            for (target, key) in &wanted.notes {
+            for (target, key) in part {
                 let found = answer.as_array().into_iter().flatten();
                 let found = found.into_iter().find(|n| n["target"] == **target);
                 let found = found.map(|note| {

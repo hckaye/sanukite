@@ -1005,20 +1005,22 @@ public sealed partial class Workspace
     }
 
     private readonly List<FrameworkElement> previewRules = [];
-    private readonly List<(ScrollViewer Area, Grid Grid, double[] Wanted, double Left)> previewTables = [];
+    // Least: the room for the formulas of each column, in a table that has any.
+    private readonly List<(ScrollViewer Area, Grid Grid, double[] Wanted, double[]? Least, double Left)> previewTables = [];
     private bool previewSized;
     private double PreviewWidth => Preview.ActualWidth > 0 ? Math.Max(80, Preview.ActualWidth - 8) : 480;
     private void FitPreview()
     {
         double width = PreviewWidth;
         foreach (var rule in previewRules) rule.Width = Math.Max(20, width - (double)rule.Tag);
-        foreach (var (area, grid, wanted, left) in previewTables)
+        foreach (var (area, grid, wanted, least, left) in previewTables)
         {
-            // The widest columns of a table that does not fit wrap first.
+            // The widest columns of a table that does not fit wrap first, but no formula is cut.
             double limit = wanted.Max(), room = Math.Max(80, width - left);
-            while (limit > 84 && wanted.Sum(w => Math.Min(w, limit)) > room) limit -= 4;
+            double Width(double own, int column) => Math.Max(Math.Min(own, limit), least?[column] ?? 0);
+            while (limit > 84 && wanted.Select(Width).Sum() > room) limit -= 4;
             for (int i = 0; i < wanted.Length; ++i)
-                grid.ColumnDefinitions[i].Width = new(Math.Min(wanted[i], limit));
+                grid.ColumnDefinitions[i].Width = new(Width(wanted[i], i));
             area.MaxWidth = room;
         }
     }
@@ -1032,13 +1034,61 @@ public sealed partial class Workspace
             Content = grid, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
-        previewTables.Add((area, grid, wanted, left));
+        var least = table.Rows.Any(row => row.Any(HasFormula)) ? new double[wanted.Length] : null;
+        if (least != null) MeasureCells(grid, wanted, least);
+        previewTables.Add((area, grid, wanted, least, left));
         return area;
+    }
+    private static void MeasureCells(Grid grid, double[] wanted, double[] least)
+    {
+        Array.Clear(wanted);
+        Array.Clear(least);
+        foreach (var box in grid.Children.OfType<Border>())
+        {
+            int column = Grid.GetColumn(box);
+            MeasureCell(box, ref wanted[column]);
+            var words = box.Child is Grid pair ? pair.Children[^1] : box.Child;
+            if (words is not RichTextBlock { Blocks: [Paragraph line] }) continue;
+            foreach (var item in line.Inlines)
+                if (item is InlineUIContainer { Child: Image picture })
+                    least[column] = Math.Max(least[column], Math.Ceiling(picture.Width + box.Padding.Left + box.Padding.Right) + 2);
+        }
+        grid.InvalidateMeasure();
+    }
+    private static void MeasureCell(Border box, ref double wanted)
+    {
+        box.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+        wanted = Math.Max(wanted, Math.Ceiling(box.DesiredSize.Width) + 1);
+    }
+
+    // The view for the words of a cell. Only a RichTextBlock can hold pictures between them.
+    private (FrameworkElement View, InlineCollection Words) CellText(bool pictures, bool heading, bool reading = false, string? align = null, double line = 0)
+    {
+        var (weight, wrapping) = (heading ? FontWeights.SemiBold : FontWeights.Normal, reading ? TextWrapping.Wrap : TextWrapping.NoWrap);
+        var side = align switch { "center" => TextAlignment.Center, "right" => TextAlignment.Right, _ => TextAlignment.Left };
+        var stacking = line > 0 ? LineStackingStrategy.BlockLineHeight : LineStackingStrategy.MaxHeight;
+        if (!pictures)
+        {
+            var label = new TextBlock
+            {
+                FontFamily = Editor.FontFamily, FontSize = Editor.FontSize, FontWeight = weight, TextAlignment = side,
+                TextWrapping = wrapping, IsTextSelectionEnabled = reading, LineStackingStrategy = stacking, LineHeight = line
+            };
+            return (label, label.Inlines);
+        }
+        var words = new Paragraph();
+        var rich = new RichTextBlock
+        {
+            FontFamily = Editor.FontFamily, FontSize = Editor.FontSize, FontWeight = weight, TextAlignment = side,
+            TextWrapping = wrapping, IsTextSelectionEnabled = reading, LineStackingStrategy = stacking, LineHeight = line
+        };
+        rich.Blocks.Add(words);
+        return (rich, words.Inlines);
     }
 
     // The cells of a table. In the reading view they take the room they need, which goes into
     // `wanted`. In live preview the rows and the columns have their sizes already.
-    private Grid TableGrid(Table table, double[] wanted, LiveRows? live = null)
+    private Grid TableGrid(Table table, double[] wanted, LiveRows? live = null, CellPictures? pictures = null)
     {
         var grid = new Grid { BorderBrush = Themed("RuleBrush"), BorderThickness = new(1, 1, 0, 0) };
         foreach (double width in wanted) grid.ColumnDefinitions.Add(live is null ? new() : new() { Width = new(width) });
@@ -1048,19 +1098,14 @@ public sealed partial class Workspace
             grid.RowDefinitions.Add(new() { Height = live is { } rows ? new(rows.Height) : GridLength.Auto });
             for (int x = 0; x < Math.Min(wanted.Length, table.Rows[y].Length); ++x)
             {
-                var label = new TextBlock
-                {
-                    TextWrapping = live is null ? TextWrapping.Wrap : TextWrapping.NoWrap, IsTextSelectionEnabled = live is null,
-                    FontFamily = Editor.FontFamily, FontSize = Editor.FontSize,
-                    FontWeight = y == 0 ? FontWeights.SemiBold : FontWeights.Normal,
-                    TextAlignment = table.Align[x] switch
-                    {
-                        "center" => TextAlignment.Center, "right" => TextAlignment.Right, _ => TextAlignment.Left
-                    }
-                };
+                var cell = table.Rows[y][x];
+                var (label, line) = CellText(HasFormula(cell), y == 0, live is null, table.Align[x], live?.Line ?? 0);
                 var marks = new List<(Inline First, Inline Last)>();
-                FillCell(label.Inlines, table.Rows[y][x], live is not null, marks);
-                FrameworkElement words = label;
+                FillCell(line, cell, live is not null, marks, pictures);
+                if (live is null && label is RichTextBlock { Blocks: [Paragraph rich] })
+                    for (int i = 0; i < cell.Pieces!.Length; ++i)
+                        if (IsFormula(cell.Pieces[i])) PlaceFormula(new(CellFormula(cell.Pieces[i].Text), rich, line[i], marks));
+                var words = label;
                 if (marks.Count > 0)
                 {
                     var pair = new Grid();
@@ -1077,14 +1122,9 @@ public sealed partial class Workspace
                 {
                     box.Padding = new(drawn.Pad, 0, drawn.Pad, 0);
                     label.VerticalAlignment = VerticalAlignment.Center;
-                    if (drawn.Line > 0) (label.LineStackingStrategy, label.LineHeight) = (LineStackingStrategy.BlockLineHeight, drawn.Line);
                     AutomationProperties.SetAccessibilityView(label, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
                 }
-                else
-                {
-                    box.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
-                    wanted[x] = Math.Max(wanted[x], Math.Ceiling(box.DesiredSize.Width) + 1);
-                }
+                else MeasureCell(box, ref wanted[x]);
                 Grid.SetRow(box, y - first);
                 Grid.SetColumn(box, x);
                 grid.Children.Add(box);
@@ -1093,8 +1133,8 @@ public sealed partial class Workspace
         return grid;
     }
 
-    // The words of a cell. Only what is linked is a link, and bold words stay bold.
-    private void FillCell(InlineCollection line, Cell cell, bool live, List<(Inline First, Inline Last)>? marks = null)
+    // The words of a cell, one item for each piece. Only what is linked is a link, and bold words stay bold.
+    private void FillCell(InlineCollection line, Cell cell, bool live, List<(Inline First, Inline Last)>? marks = null, CellPictures? pictures = null)
     {
         if (cell.Pieces is not { Length: > 0 } pieces) { line.Add(new Run { Text = cell.Text.Trim() }); return; }
         bool marked = false;
@@ -1102,7 +1142,8 @@ public sealed partial class Workspace
         {
             bool Has(string look) => piece.Look.Contains(look);
             var look = new Look() with { Bold = Has("strong"), Italic = Has("italic"), Strike = Has("strike"), Code = Has("code"), Mark = Has("mark"), Underline = Has("underline") };
-            if (piece.Target == null && piece.Web == null) line.Add(Styled(piece.Text, look with { Accent = look.Code }));
+            if (IsFormula(piece) && pictures?.TryGetValue(piece.Text, out var known) == true) line.Add(LivePicture(known.Picture, known.Scale));
+            else if (piece.Target == null && piece.Web == null) line.Add(Styled(piece.Text, look with { Accent = look.Code }));
             // The text control below live preview takes the clicks.
             else if (live) line.Add(LinkRun(piece.Text, look with { Accent = true }, piece.Target));
             else if (piece.Target is { } target) line.Add(LinkTo(piece.Text, () => Follow(target), look, target: target));

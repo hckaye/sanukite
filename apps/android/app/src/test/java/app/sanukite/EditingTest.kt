@@ -851,6 +851,10 @@ class SharedNoteTest {
         assertEquals("題名と本文", sharedNote("題名", "題名と本文"))
         assertEquals("題名", sharedNote("題名", null))
         assertEquals("", sharedNote(null, "  "))
+        assertEquals(listOf("題名\n\n# 朝", "# 昼"), sharedTexts("題名", listOf("# 朝", "", "# 昼")))
+        assertEquals(listOf("# 朝", "# 昼"), sharedTexts("", listOf("# 朝", "# 昼")))
+        assertEquals(listOf("題名"), sharedTexts("題名", emptyList()))
+        assertEquals(emptyList<String>(), sharedTexts("", listOf(" ")))
     }
 
     @Test fun theNextSuggestionFollowsTheOnesThatWereDecided() {

@@ -155,11 +155,13 @@ internal fun afterProperties(text: String): Int {
     return 0
 }
 
-/** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. */
-internal fun editLines(action: String, lines: EditLines, tab: Int = 4): EditLines? {
+/** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. [links] are what
+ *  "insert" puts there, one to a line, and need the whole note. */
+internal fun editLines(action: String, lines: EditLines, tab: Int = 4, links: String? = null): EditLines? {
     val parts = JSONObject().put("before", lines.before).put("selected", lines.selected).put("after", lines.after)
-    val answer = JSONObject(call(JSONObject().put("op", "edit").put("action", action)
-        .put("lines", parts).put("tab", tab).toString()))
+    val request = JSONObject().put("op", "edit").put("action", action).put("lines", parts).put("tab", tab)
+    if (links != null) request.put("text", links)
+    val answer = JSONObject(call(request.toString()))
     val next = answer.optJSONObject("data") ?: return null
     return EditLines(next.getString("before"), next.getString("selected"), next.getString("after"))
 }

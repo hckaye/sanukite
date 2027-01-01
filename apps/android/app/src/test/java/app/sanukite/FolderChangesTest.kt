@@ -6,6 +6,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -135,6 +137,23 @@ class FolderChangesTest {
             }
             assertTrue(vault.listFiles()!!.isEmpty())
         } finally { vault.delete() }
+    }
+
+    @Test fun aFolderThatWasMissingIsComparedUntilAllOfItWasRead() = runBlocking {
+        var kept = false
+        fun away() = FolderAway({ kept }) { kept = it }
+        away().note()
+        assertThrows(CancellationException::class.java) {
+            runBlocking { away().compared({ throw CancellationException("Stopped") }) { null } }
+        }
+        assertTrue("A comparison that was stopped is made again, also after a restart", away().noted)
+        val lost = IllegalStateException("The folder left meanwhile")
+        assertEquals(listOf("朝.md") to lost, away().compared({ listOf("朝.md") }) { lost })
+        assertTrue(away().noted)
+        val order = mutableListOf<String>()
+        assertEquals("fine" to null, away().compared({ order += "compared $kept"; "fine" }) { order += "there $kept"; null })
+        assertEquals(listOf("compared true", "there true"), order)
+        assertFalse(away().noted)
     }
 
     @Test fun aFolderShowsItsPlaceWhereAndroidTellsIt() {

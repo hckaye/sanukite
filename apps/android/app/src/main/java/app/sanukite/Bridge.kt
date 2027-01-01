@@ -138,6 +138,8 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
     }
     /** Whether a place is in a table, or behind its last letter. */
     fun inTable(place: Int) = tables.any { place in it.start..it.end }
+    /** Whether a place is in a block or a piece of code. The properties look like one, and links are links there. */
+    fun inCode(text: CharSequence, place: Int) = styles.at(place) { it.kind == "code" && (it.start > 0 || text[0] != '-') } != null
     fun blockAt(start: Int) = if (start < 0) null else blocks.at(start) { it.start == start }
     /** The blocks of the live preview that a selection reaches, whose source it opens. */
     fun touched(text: CharSequence, first: Int, last: Int): List<LiveBlock> {

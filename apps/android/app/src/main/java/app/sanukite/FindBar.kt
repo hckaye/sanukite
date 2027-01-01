@@ -128,33 +128,41 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
         true
     }
     val count = known?.count ?: 0
-    Column(Modifier.padding(start = 10.dp, end = 6.dp, bottom = 6.dp)) {
+    // Beside large letters, the field needs the room of these two. They go to the line below.
+    val large = largeText()
+    @Composable fun steps() {
+        IconButton({ selected?.let { step(it, back = true) } }, enabled = count > 0) {
+            Icon(Icons.Default.KeyboardArrowUp, tr("Previous match"))
+        }
+        IconButton({ selected?.let { step(it, back = false) } }, enabled = count > 0) {
+            Icon(Icons.Default.KeyboardArrowDown, tr("Next match"))
+        }
+    }
+    Column(Modifier.padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it; keepPlace() },
-                Modifier.weight(1f).focusRequester(focus).then(backwards), singleLine = true,
-                label = { Text(tr("Find in note")) },
+                Modifier.weight(1f).field().focusRequester(focus).then(backwards), singleLine = true,
+                placeholder = { FieldName(tr("Find in note")) }, leadingIcon = { Icon(Icons.Default.Search, tr("Find in note")) },
+                shape = MaterialTheme.shapes.medium,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { selected?.let { step(it, back = false) } }))
             if (query.isNotEmpty()) Text((known?.number ?: 0).toString() + "/" + count,
                 Modifier.padding(start = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelSmall)
-            IconButton({ selected?.let { step(it, back = true) } }, enabled = count > 0) {
-                Icon(Icons.Default.KeyboardArrowUp, tr("Previous match"))
-            }
-            IconButton({ selected?.let { step(it, back = false) } }, enabled = count > 0) {
-                Icon(Icons.Default.KeyboardArrowDown, tr("Next match"))
-            }
+            if (!large) steps()
             Action(tr("Close"), Icons.Default.Close) { d.findOpen = false }
         }
         if (replacing) {
-            OutlinedTextField(replacement, { replacement = it }, Modifier.fillMaxWidth().padding(end = 6.dp).then(backwards),
-                label = { Text(tr("Replace with")) }, singleLine = true,
+            OutlinedTextField(replacement, { replacement = it }, Modifier.fillMaxWidth().padding(top = 8.dp, end = 12.dp).field().then(backwards),
+                placeholder = { FieldName(tr("Replace with")) }, leadingIcon = { Icon(Icons.Default.Edit, tr("Replace with")) },
+                shape = MaterialTheme.shapes.medium, singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { replace() }))
         }
         if (failure.isNotEmpty()) Text(failure, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val row = rememberScrollState()
+        Row(Modifier.fades(row, MaterialTheme.colorScheme.surface, across = true).horizontalScroll(row),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip(matchCase, { matchCase = !matchCase; keepPlace() }, "Aa",
                 Modifier.semantics { contentDescription = tr("Match case") })
             Chip(words, { words = !words; keepPlace() }, tr("Whole words"))
@@ -167,6 +175,7 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
                 TextButton(::replace, enabled = count > 0) { Text(tr("Replace")) }
                 TextButton({ confirmAll = true }, enabled = count > 0) { Text(tr("Replace all")) }
             }
+            if (large) steps()
         }
     }
     if (confirmAll && selected != null) {

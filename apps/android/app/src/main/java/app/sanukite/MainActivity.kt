@@ -34,7 +34,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -42,6 +44,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -322,14 +325,16 @@ private fun perform(desk: Desk, editor: NativeEditor, shortcut: Shortcut): Boole
 @Composable internal fun Action(label: String, image: ImageVector, run: () -> Unit) =
     IconButton(onClick = run) { Icon(image, label) }
 
-/** The commands that write Markdown. [action] is their name in the core. By the [words] a search finds them as well. */
-private enum class EditorTool(val label: String, val glyph: String, private val action: String? = null, val words: String = "") {
-    UNDO("Undo", "↶"),
-    REDO("Redo", "↷"),
+/** The commands that write Markdown. [action] is their name in the core. By the [words] a search finds them as well. What the
+ *  fonts of Android draw in different heights and sizes has an [icon]. */
+private enum class EditorTool(val label: String, val glyph: String, private val action: String? = null, val words: String = "",
+                              val icon: Int? = null) {
+    UNDO("Undo", "", icon = R.drawable.undo),
+    REDO("Redo", "", icon = R.drawable.redo),
     LINK("Insert link", "[[ ]]"),
-    TASK("Insert task", "☐", "tasks"),
-    INDENT("Indent", "→", "indent"),
-    OUTDENT("Outdent", "←", "outdent"),
+    TASK("Insert task", "", "tasks", icon = R.drawable.task),
+    INDENT("Indent", "", "indent", icon = R.drawable.indent),
+    OUTDENT("Outdent", "", "outdent", icon = R.drawable.outdent),
     HEADING1("Heading 1", "H1", "heading1"),
     HEADING2("Heading 2", "H2", "heading2"),
     HEADING3("Heading 3", "H3", "heading3"),
@@ -338,7 +343,7 @@ private enum class EditorTool(val label: String, val glyph: String, private val 
     ITALIC("Italic", "I", "italic"),
     STRIKE("Strikethrough", "S", "strike"),
     CODE("Inline code", "</>", "code"),
-    BULLET("Bulleted list", "• ≡", "bullets"),
+    BULLET("Bulleted list", "", "bullets", icon = R.drawable.bullets),
     NUMBER("Numbered list", "1.", "numbers"),
     QUOTE("Quote", "❝", "quote", "Insert quote"),
     BLOCK("Code block", "{ }", "codeblock", "Insert code"),
@@ -373,13 +378,14 @@ private fun EditorToolbar(editor: NativeEditor, pickers: Pickers) {
                 colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current),
                 contentPadding = PaddingValues(horizontal = 6.dp),
                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = tr(tool.label) }) {
-                Text(tool.glyph, maxLines = 1, softWrap = false,
+                if (tool.icon != null) Icon(painterResource(tool.icon), null)
+                else Text(tool.glyph, maxLines = 1, softWrap = false,
                     fontWeight = if (tool == EditorTool.BOLD || tool.glyph[0] == 'H') FontWeight.Bold else FontWeight.Medium,
                     fontStyle = if (tool == EditorTool.ITALIC) FontStyle.Italic else FontStyle.Normal,
                     textDecoration = if (tool == EditorTool.STRIKE) TextDecoration.LineThrough else null,
                     fontSize = when (tool) {
-                        EditorTool.UNDO, EditorTool.REDO, EditorTool.TASK, EditorTool.QUOTE, EditorTool.TABLE -> 24.sp
-                        EditorTool.LINK, EditorTool.CODE, EditorTool.BULLET, EditorTool.BLOCK, EditorTool.WEB_LINK -> 15.sp
+                        EditorTool.QUOTE, EditorTool.TABLE -> 24.sp
+                        EditorTool.LINK, EditorTool.CODE, EditorTool.BLOCK, EditorTool.WEB_LINK -> 15.sp
                         else -> 18.sp
                     })
             }
@@ -436,7 +442,13 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val wide = isWide(width, LocalConfiguration.current.screenHeightDp)
     SideEffect { d.wide = wide }
     val focused = wide && d.focused
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+    val bar = !focused || WindowInsets.isImeVisible
+    val below = WindowInsets.navigationBars.getBottom(LocalDensity.current)
+    val ground = color.surfaceContainer
+    Column(Modifier.fillMaxSize().drawBehind {
+        // The bar goes on under the line or the buttons of the system.
+        if (bar) drawRect(ground, Offset(0f, size.height - below))
+    }.safeDrawingPadding().imePadding()) {
         Box(Modifier.weight(1f)) {
             val bothPanes = width >= 1000
             val outline = wide && prefs.outline && !focused
@@ -536,7 +548,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 }
                 if (outline) {
                     Column(Modifier.width(252.dp).fillMaxHeight().background(color.surfaceContainer).padding(12.dp)) {
-                        Outline(d, ::checked) { prefs.showOutline(false) }
+                        Outline(d, ::checked, ground) { prefs.showOutline(false) }
                     }
                 }
             }
@@ -545,7 +557,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             !WindowInsets.isImeVisible) EmptyVault(d, Modifier.padding(horizontal = 20.dp))
         // A sheet covers this place and shows them itself.
         if (d.panel == Panel.CLOSED) Problems(d)
-        if (!focused || WindowInsets.isImeVisible) Surface(color = color.surfaceContainer) {
+        if (bar) Surface(color = ground) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 if (WindowInsets.isImeVisible && editor.inText && !d.findOpen && !d.agent.typing && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
@@ -585,7 +597,9 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     else if (d.panel != Panel.CLOSED) {
         ModalBottomSheet(onDismissRequest = d::closePanel,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = color.surface) {
+            // The one of Material shows its name over the sheet as soon as a keyboard is there.
+            containerColor = color.surface, dragHandle = null) {
+            SheetHandle(d::closePanel)
             // Back goes one step up from a page, and only from the first one to the text.
             val steps = d.trail.isNotEmpty()
             BackHandler(steps) { d.leavePanel() }
@@ -595,7 +609,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             }
             CompositionLocalProvider(LocalStepBack provides (if (steps) d::leavePanel else null)) { Box(Modifier.fillMaxWidth()
                 .fillMaxHeight(.87f).imePadding().padding(horizontal = 20.dp)) {
-                Column(Modifier.fillMaxSize()) {
+                ContentFirst(d.panel, Modifier.fillMaxSize()) {
                     Problems(d)
                     if (d.panel == Panel.NOTES) Notes(d, list, true, editor) { path, from -> d.go(path, from) }
                     else if (d.panel == Panel.OPEN) OpenNote(d)
@@ -614,7 +628,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     else if (d.panel == Panel.CONFLICT) Conflicts(d)
                     else if (d.panel == Panel.SHORTCUTS) Shortcuts(d)
                     else if (d.panel == Panel.LICENCES) Licences(d)
-                    else if (d.panel == Panel.OUTLINE) Outline(d, ::checked, d::closePanel)
+                    else if (d.panel == Panel.OUTLINE) Outline(d, ::checked, color.surface, d::closePanel)
                     // Each panel starts at its top. One that led to another is found again as it was left.
                     else pages.SaveableStateProvider(d.panel.name) { Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 40.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -649,7 +663,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
 
 /** The headings scroll in a place of their own, so that the links below them can always be seen. */
 @Composable
-private fun ColumnScope.Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
+private fun ColumnScope.Outline(d: Desk, checked: (() -> Unit) -> Unit, ground: Color, close: () -> Unit) {
     PanelTitle(tr("Outline"), close)
     WordCount(d)
     val outline = d.structure.outline
@@ -662,14 +676,16 @@ private fun ColumnScope.Outline(d: Desk, checked: (() -> Unit) -> Unit, close: (
             withFrameNanos { }
             if (here in outline.indices) list.show(here)
         }
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .4f).dp), state = list) {
+        val steps = remember(outline) { outline.steps() }
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .4f).dp).fades(list, ground),
+            state = list) {
             itemsIndexed(outline) { at, heading ->
                 val shown = at == here
                 val color = MaterialTheme.colorScheme
-                Text(heading.plain, Modifier.fillMaxWidth()
+                Text(heading.plain, Modifier.reach(8.dp).fillMaxWidth()
                     .background(if (shown) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
                     .clickable { checked { d.visit(at) } }.semantics { selected = shown }
-                    .padding(horizontal = 8.dp, vertical = 13.dp), fontSize = 16.sp,
+                    .padding(start = (8 + 14 * (steps.getOrNull(at) ?: 0)).dp, top = 13.dp, end = 8.dp, bottom = 13.dp), fontSize = 16.sp,
                     fontWeight = if (shown) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (shown) color.primary else LocalContentColor.current)
             }
@@ -709,9 +725,10 @@ private fun WordCount(d: Desk) {
         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 }
 
+/** Names a part of a sheet. It is smaller than the title of the sheet and no larger than its rows. */
 @Composable internal fun Header(title: String) {
-    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(vertical = 8.dp).semantics { heading() })
+    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 18.dp, bottom = 4.dp).semantics { heading() })
 }
 /** Says what belongs in a list that is empty. */
 @Composable internal fun Hint(text: String) {
@@ -735,6 +752,7 @@ private fun WordCount(d: Desk) {
 private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val keys: String, val table: Boolean,
                             val words: String, val run: () -> Unit)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun ColumnScope.Commands(d: Desk, editor: NativeEditor, pickers: Pickers) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
@@ -897,14 +915,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { query = "" }
     }
     if (query.isBlank()) {
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            d.modes.forEachIndexed { i, mode ->
-                SegmentedButton(selected = d.mode == mode, shape = SegmentedButtonDefaults.itemShape(i, d.modes.size),
-                    onClick = { d.mode = mode; d.closePanel() }, modifier = Modifier.heightIn(min = 52.dp)) {
-                    // The longest name takes two lines on a phone.
-                    Text(mode.title, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)
-                }
-            }
+        // What does not fit into one line goes on in the next one.
+        FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (mode in d.modes) Chip(d.mode == mode, { d.mode = mode; d.closePanel() }, mode.title)
         }
     }
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -918,14 +931,20 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
                 highlight -> MaterialTheme.colorScheme.onPrimaryContainer
                 else -> LocalContentColor.current
             }
-            Row(Modifier.fillMaxWidth()
+            val quiet = if (item.enabled && !highlight) MaterialTheme.colorScheme.onSurfaceVariant else colour
+            // Large letters leave no room for both beside each other.
+            val large = largeText()
+            Row(Modifier.reach(8.dp).fillMaxWidth()
                 .background(if (highlight) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                     MaterialTheme.shapes.small)
                 .clickable(enabled = item.enabled, onClick = item.run).padding(horizontal = 8.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(item.label, Modifier.weight(1f), color = colour)
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.label, color = colour)
+                    if (large && item.keys.isNotEmpty()) Text(item.keys, color = quiet, style = MaterialTheme.typography.bodyMedium)
+                }
                 if (item.detail.isNotEmpty()) Text(item.detail, color = colour, fontWeight = FontWeight.SemiBold)
-                if (item.keys.isNotEmpty()) Text(item.keys, color = colour, style = MaterialTheme.typography.bodyMedium)
+                if (!large && item.keys.isNotEmpty()) Text(item.keys, color = quiet, style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
@@ -1064,14 +1083,14 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
                 pin = ""
             }.addOnFailureListener { d.problem = tr("Couldn’t scan the code. Paste the invitation.") }
         }) { Text(tr("Scan QR code")) }
-        OutlinedTextField(invite, { invite = it }, label = { Text(tr("Invitation code")) }, singleLine = true,
+        OutlinedTextField(invite, { invite = it }, Modifier.widthIn(max = 480.dp).fillMaxWidth(), label = { Text(tr("Invitation code")) }, singleLine = true,
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
         origin?.let {
             if (it.isEmpty()) Text(tr("Check the invitation code."), color = MaterialTheme.colorScheme.error)
             else Text(tr("Server: {0}", it))
         }
         val valid = !origin.isNullOrEmpty()
-        OutlinedTextField(pin, { if (it.length <= 12) pin = it }, enabled = valid, label = { Text(tr("PIN (if required)")) },
+        OutlinedTextField(pin, { if (it.length <= 12) pin = it }, Modifier.widthIn(max = 480.dp).fillMaxWidth(), enabled = valid, label = { Text(tr("PIN (if required)")) },
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
             singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
         Button({

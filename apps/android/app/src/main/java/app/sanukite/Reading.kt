@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -13,11 +14,11 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.style.BackgroundColorSpan
 import android.text.style.CharacterStyle
 import android.text.style.ForegroundColorSpan
 import android.text.style.LeadingMarginSpan
 import android.text.style.LineBackgroundSpan
+import android.text.style.LineHeightSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.ReplacementSpan
 import android.text.style.StrikethroughSpan
@@ -25,6 +26,7 @@ import android.text.style.StyleSpan
 import android.text.style.SuperscriptSpan
 import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
+import android.text.style.UpdateLayout
 import java.util.Locale
 import kotlin.math.ceil
 
@@ -77,13 +79,28 @@ private fun calloutMarks(text: String, spans: List<Span>): List<Span> {
         }
     }.filter { it.start < it.end }
 }
-/** The properties of a note are no code. Their first line of dashes goes, or stays an empty line in a [live] preview,
- *  and the last one becomes a line on the page. */
-private fun propertyMarks(spans: List<Span>, hidden: List<Span>, live: Boolean): Pair<List<Span>, List<Span>> {
+/** The properties of a note are no code. Their first line of dashes goes, and the last one becomes a line on the page. */
+private fun propertyMarks(spans: List<Span>, hidden: List<Span>): Pair<List<Span>, List<Span>> {
     val whole = spans.firstOrNull { it.kind == "properties" } ?: return spans to hidden
     return spans.filter { it.kind != "block" && it.kind != "code" || it.start != whole.start || it.end != whole.end } to hidden.map {
-        if (!live && it.start == whole.start) it.copy(kind = "spent") else if (it.end == whole.end) it.copy(kind = "rule") else it
+        if (it.start == whole.start) it.copy(kind = "spent") else if (it.end == whole.end) it.copy(kind = "rule") else it
     }
+}
+/** A block of code has one ground for all of its lines, so its code gets the letters alone. The fences become the edges of
+ *  that ground. One behind the bullet of a list shares its line, which stays as high as it is. */
+private fun codeMarks(text: String, spans: List<Span>, hidden: List<Span>): Pair<List<Span>, List<Span>> {
+    val blocks = MarkIndex(spans.filter { it.kind == "block" })
+    if (blocks.empty) return spans to hidden
+    fun fence(mark: Span): String? {
+        if (mark.kind != "hidden" || mark.start >= mark.end || text[mark.end - 1] == '\n') return null
+        val block = blocks.at(mark.end - 1) ?: return null
+        val line = text.lineStart(mark.end - 1)
+        if (mark.end != text.lineEnd(mark.end - 1) || !(line until mark.start).all { text[it] in " \t>" }) return null
+        val first = (maxOf(line, mark.start) until mark.end).firstOrNull { text[it] !in " \t>" } ?: return null
+        return if (text[first] != '`' && text[first] != '~') null else if (line <= block.start) "fence" else "fence-end"
+    }
+    return spans.map { if (it.kind == "code" && blocks.at(it.start) != null) it.copy(kind = "mono") else it } to
+        hidden.map { mark -> fence(mark)?.let { mark.copy(kind = it) } ?: mark }
 }
 /** The words of a callout are no quotation. */
 private fun quotes(span: Span, callouts: List<Span>) = callouts.none { it.start <= span.start && span.start < it.end }
@@ -110,7 +127,7 @@ internal fun lettersOf(kind: String) = if (kind.startsWith(LETTERS)) kind.substr
  *  [comments], and shows the name of [embeds] until something else takes their place. */
 fun readingMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteLink>, tables: List<NoteTable>,
                  embeds: List<Embed> = emptyList(), comments: List<Span> = emptyList()): List<Span> {
-    val (spans, hidden) = propertyMarks(all, left, live = false)
+    val (spans, hidden) = propertyMarks(all, left).let { codeMarks(text, it.first, it.second) }
     val covered = MarkIndex(tables)
     val result = ArrayList<Span>(spans.size + hidden.size)
     fun add(kind: String, start: Int, end: Int) { if (start < end) result.add(Span(kind, start, end)) }
@@ -133,8 +150,9 @@ fun readingMarks(text: String, all: List<Span>, left: List<Span>, links: List<No
             }
             "continued" -> line("continued", span.start)
             "quote" -> {
-                line("inset", span.start, (span.end - 1).coerceAtLeast(span.start))
-                if (quotes(span, callouts)) result.add(span)
+                val last = (span.end - 1).coerceAtLeast(span.start)
+                line("inset", span.start, last)
+                if (quotes(span, callouts)) line("quote", span.start, last)
             }
             else -> result.add(span)
         }
@@ -152,7 +170,7 @@ fun readingMarks(text: String, all: List<Span>, left: List<Span>, links: List<No
  *  bullets, boxes and lines. The view leaves them out where the caret is. */
 fun liveMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteLink>,
               embeds: List<Embed> = emptyList()): List<Span> {
-    val (spans, hidden) = propertyMarks(all, left, live = true)
+    val (spans, hidden) = propertyMarks(all, left).let { codeMarks(text, it.first, it.second) }
     val result = ArrayList<Span>(spans.size + hidden.size)
     fun add(kind: String, start: Int, end: Int) { if (start < end) result.add(Span(kind, start, end)) }
     val headings = MarkIndex(spans.filter { it.kind.startsWith("heading") })
@@ -169,8 +187,9 @@ fun liveMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteL
             add(if (text.getOrNull(span.end - 2) != ' ') "checked" else "unchecked", box, span.end)
         }
         "quote" -> {
-            if (quotes(span, callouts)) result.add(span)
-            add("inset", text.lineStart(span.start), text.lineEnd((span.end - 1).coerceAtLeast(span.start)))
+            val (first, last) = text.lineStart(span.start) to text.lineEnd((span.end - 1).coerceAtLeast(span.start))
+            add("inset", first, last)
+            if (quotes(span, callouts)) add("quote", first, last)
         }
         else -> if (inlineStyle(span.kind) || span.kind.startsWith("code-")) result.add(span)
     }
@@ -234,11 +253,47 @@ internal class WordsSpan(private val words: String, private val color: Int) : Re
         canvas.drawText(words, x, y.toFloat(), Paint(paint).also { it.color = color })
 }
 
+/** The box of a task. It is drawn, since the signs of the fonts for it differ in width and colour. */
+internal class BoxSpan(private val done: Boolean, keeps: Boolean, private val fill: Int, private val edge: Int,
+                       private val page: Int) : GlyphSpan("☐", keeps) {
+    override fun widthOf(paint: Paint) = paint.textSize * SIDE + paint.textSize / 8
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) {
+        val side = paint.textSize * SIDE
+        val left = x + side / 16
+        val upper = y + (paint.ascent() + paint.descent() - side) / 2
+        val pen = Paint(Paint.ANTI_ALIAS_FLAG)
+        val line = side / 11
+        if (done) {
+            pen.color = fill
+            canvas.drawRoundRect(left, upper, left + side, upper + side, side * .24f, side * .24f, pen)
+            val tick = Path()
+            tick.moveTo(left + side * .25f, upper + side * .53f)
+            tick.lineTo(left + side * .43f, upper + side * .71f)
+            tick.lineTo(left + side * .76f, upper + side * .32f)
+            pen.color = page
+            pen.style = Paint.Style.STROKE
+            pen.strokeWidth = side * .13f
+            pen.strokeCap = Paint.Cap.ROUND
+            pen.strokeJoin = Paint.Join.ROUND
+            canvas.drawPath(tick, pen)
+        } else {
+            pen.color = edge
+            pen.style = Paint.Style.STROKE
+            pen.strokeWidth = line
+            val half = line / 2
+            canvas.drawRoundRect(left + half, upper + half, left + side - half, upper + side - half, side * .24f, side * .24f, pen)
+        }
+    }
+    private companion object { const val SIDE = .92f }
+}
+
 /** Draws something else in the place of a marker. With [keeps], it is no narrower than the source, so that the line
  *  does not jump when the marker shows. */
 internal open class GlyphSpan(private val glyph: String, private val keeps: Boolean = false) : ReplacementSpan() {
+    protected open fun widthOf(paint: Paint) = paint.measureText(glyph)
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
-        val own = paint.measureText(glyph)
+        val own = widthOf(paint)
         return ceil(if (keeps) maxOf(own, paint.measureText(text, start, end)) else own).toInt()
     }
     override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
@@ -289,6 +344,15 @@ internal fun lightInk(color: Int) = Color.luminance(color) > .5f
 /** The ground of words that are marked as with a pen. Every client uses the same one. */
 internal fun markGround(dark: Boolean) = if (dark) 0x4DF5C542 else 0x6BF5C542
 
+/** The ground of code: a part of the colour of the text, as on every client. Words in a line need a little more of it. */
+internal fun codeGround(dark: Boolean, block: Boolean) =
+    (if (dark) 0xE6EBE9 else 0x1F2322) or (255 * (if (block) 6 else 8) / 100 shl 24)
+
+/** How far the ground of a block of code goes beyond its words, in dp, and the height that its first fence keeps. */
+internal const val CODE_ROOM = 10
+/** Below the last line of code there is room for the next one already. */
+private const val CODE_END = 4
+
 internal fun headingScale(level: Int) = 1.50f - minOf(5, level - 1) * 0.09f
 
 /** How far lists and quotes move a line in, in dp. */
@@ -299,9 +363,11 @@ internal fun MarkIndex<Span>.margin(at: Int): Int {
 }
 
 /** Draws the kinds of marks on a page with these colours. In a [live] preview the source of a mark can come back. [page]
- *  is the layout that shows the text, and [room] its width. */
+ *  is the layout that shows the text, with lines [spacing] times as high as their letters, and [room] its width. A [card]
+ *  draws the ground of its code itself. */
 internal class Pen(private val accent: Int, private val muted: Int, private val code: Typeface, private val dark: Boolean,
-                   private val density: Float, private val live: Boolean, private val page: () -> Layout?, private val room: () -> Int) {
+                   private val density: Float, private val live: Boolean, private val page: () -> Layout?, private val spacing: Float,
+                   private val card: Boolean = false, private val room: () -> Int) {
     private fun dp(value: Int) = (value * density).toInt()
     /** Null for a kind that has no look of its own. */
     fun spans(kind: String): List<Any>? = when (kind) {
@@ -310,9 +376,11 @@ internal class Pen(private val accent: Int, private val muted: Int, private val 
         "strong" -> listOf(StyleSpan(Typeface.BOLD))
         "italic" -> listOf(StyleSpan(Typeface.ITALIC))
         "strike" -> listOf(StrikethroughSpan())
-        "code" -> listOf(TypefaceSpan(code), BackgroundColorSpan(0x2283A595))
+        "code" -> listOf(TypefaceSpan(code), codeMark(dark, density, page))
+        "mono" -> listOf(TypefaceSpan(code))
         "mark" -> listOf(MarkSpan(markGround(dark), density, page))
-        "link", "tag", "quote", "task" -> listOf(ForegroundColorSpan(accent))
+        "quote" -> listOf(QuoteSpan(accent and 0xFFFFFF or (0x73 shl 24), density))
+        "link", "tag", "task" -> listOf(ForegroundColorSpan(accent))
         "missing", "property", "comment" -> listOf(ForegroundColorSpan(muted))
         "underline" -> listOf(UnderlineSpan())
         "hidden", "lead", "tail" -> listOf(HiddenSpan())
@@ -324,15 +392,17 @@ internal class Pen(private val accent: Int, private val muted: Int, private val 
         "fold-open", "fold-closed" -> listOf(ArrowSpan(muted, density, kind == "fold-closed"))
         "spent" -> listOf(SpentLineSpan())
         "bullet" -> listOf(GlyphSpan("•", live))
-        "unchecked" -> listOf(GlyphSpan("☐", live), ForegroundColorSpan(accent))
-        "checked" -> listOf(GlyphSpan("☑\uFE0E", live), ForegroundColorSpan(accent))
+        "unchecked", "checked" -> listOf(BoxSpan(kind == "checked", live, accent, muted, if (dark) 0xFF1A1E21.toInt() else 0xFFFFFEFC.toInt()))
         "footnote" -> listOf(RelativeSizeSpan(.75f), SuperscriptSpan(), ForegroundColorSpan(accent))
         "rule" -> listOf(RuleSpan(room, density))
-        "block" -> listOf(BlockSpan(0x2283A595, dp(10)))
+        "block" -> listOf(BlockSpan(codeGround(dark, block = true), density, if (card) page else null))
+        "fence" -> listOf(SlimLineSpan(dp(CODE_ROOM), spacing))
+        "fence-end" -> listOf(SlimLineSpan(dp(CODE_END), spacing))
+        // The margin of its item comes after it and breaks the line anew.
         "hang" -> listOf(LeadingMarginSpan.Standard(0, dp(14)))
-        "continued" -> listOf(LeadingMarginSpan.Standard(dp(14)))
-        "inset" -> listOf(LeadingMarginSpan.Standard(dp(16)))
-        "item1", "item2", "item3", "item4", "item5", "item6" -> listOf(LeadingMarginSpan.Standard(dp(20)))
+        "continued" -> listOf(MarginSpan(dp(14)))
+        "inset" -> listOf(MarginSpan(dp(16)))
+        "item1", "item2", "item3", "item4", "item5", "item6" -> listOf(MarginSpan(dp(20)))
         else -> if (kind.startsWith("title-")) {
             calloutColor(kind.removePrefix("title-"), dark)?.let { listOf(ForegroundColorSpan(it), StyleSpan(Typeface.BOLD)) }
         } else if (kind.startsWith("callout")) {
@@ -342,8 +412,14 @@ internal class Pen(private val accent: Int, private val muted: Int, private val 
     }
 }
 
-/** The ground of marked words. It has round corners, and only the height of the letters. [page] is the layout around it. */
-internal class MarkSpan(private val color: Int, private val density: Float, var page: () -> Layout?) : LineBackgroundSpan {
+/** The ground of code in a line. */
+internal fun codeMark(dark: Boolean, density: Float, page: () -> Layout?) =
+    MarkSpan(codeGround(dark, block = false), density, page, 2 * density, 1 * density, 4 * density)
+
+/** The ground of marked words. It has round corners, and only the height of the letters, with some room [beside] and [around]
+ *  them. [page] is the layout around it. */
+internal class MarkSpan(private val color: Int, density: Float, var page: () -> Layout?, private val beside: Float = density,
+                        private val around: Float = 0f, private val corner: Float = 3 * density) : LineBackgroundSpan {
     override fun drawBackground(canvas: Canvas, paint: Paint, left: Int, right: Int, top: Int, baseline: Int,
                                 bottom: Int, text: CharSequence, start: Int, end: Int, line: Int) {
         val lines = page() ?: return
@@ -355,33 +431,105 @@ internal class MarkSpan(private val color: Int, private val density: Float, var 
         val one = lines.getPrimaryHorizontal(from)
         // The place behind the last letter of a line belongs to the next one.
         val other = if (to >= lines.getLineEnd(line)) lines.getLineRight(line) else lines.getPrimaryHorizontal(to)
+        // A drawing stands in the place of these words.
+        if (one == other) return
         val size = text.getSpans(from, from + 1, RelativeSizeSpan::class.java).fold(1f) { all, it -> all * it.sizeChange }
         val foot = lines.getLineBaseline(line)
         val before = paint.color
         paint.color = color
-        canvas.drawRoundRect(minOf(one, other) - density, foot + paint.ascent() * size, maxOf(one, other) + density,
-            foot + paint.descent() * size, 3 * density, 3 * density, paint)
+        // What goes beyond the lines would be cut there.
+        canvas.drawRoundRect((minOf(one, other) - beside).coerceAtLeast(0f), foot + paint.ascent() * size - around,
+            (maxOf(one, other) + beside).coerceAtMost(lines.width.toFloat()),
+            foot + paint.descent() * size + around, corner, corner, paint)
         paint.color = before
     }
 }
 
-/** One background behind all lines of a code block. */
-internal class BlockSpan(private val color: Int, private val margin: Int) : LineBackgroundSpan, LeadingMarginSpan {
+/** Moves the lines of a list or a quote in. Android breaks a text anew only for spans that say so.
+ *  Without that, the words would go on beyond the edge of the page by as much. */
+internal class MarginSpan(private val margin: Int) : LeadingMarginSpan, UpdateLayout {
     override fun getLeadingMargin(first: Boolean) = margin
     override fun drawLeadingMargin(canvas: Canvas, paint: Paint, x: Int, dir: Int, top: Int, baseline: Int, bottom: Int,
                                    text: CharSequence, start: Int, end: Int, first: Boolean, layout: Layout) = Unit
+}
+
+/** How far the lists and quotes around a span move it in. Those that cover no more than the span itself are its own. */
+private fun Spanned.marginAround(span: Any): Int {
+    val from = getSpanStart(span)
+    val to = getSpanEnd(span)
+    return getSpans(from, to, LeadingMarginSpan::class.java).sumOf {
+        val (start, end) = getSpanStart(it) to getSpanEnd(it)
+        if (start <= from && end >= to && end - start > to - from) it.getLeadingMargin(false) else 0
+    }
+}
+
+/** The bar beside all lines of a quotation, from the first letters to the last ones. */
+internal class QuoteSpan(private val color: Int, private val density: Float) : LineBackgroundSpan {
     override fun drawBackground(canvas: Canvas, paint: Paint, left: Int, right: Int, top: Int, baseline: Int,
                                 bottom: Int, text: CharSequence, start: Int, end: Int, line: Int) {
+        if (text !is Spanned) return
+        // Below the letters of a line there is the room to the next one.
+        val upper = if (start <= text.getSpanStart(this)) maxOf(top.toFloat(), baseline + paint.ascent()) else top.toFloat()
+        val lower = if (end >= text.getSpanEnd(this)) minOf(bottom.toFloat(), baseline + paint.descent() + 2 * density)
+            else bottom.toFloat()
+        val x = left + text.marginAround(this)
         val before = paint.color
         paint.color = color
-        canvas.drawRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), paint)
+        canvas.drawRect(x.toFloat(), upper, x + 3 * density, lower, paint)
         paint.color = before
     }
 }
 
-/** The editor multiplies the height of every line. A picture or a row of a table asks for less, to come out whole. */
-private fun Paint.FontMetricsInt.hold(height: Int, spacing: Float) {
-    ascent = -ceil(height / spacing.coerceAtLeast(1f)).toInt()
+/** One ground behind all lines of a code block. Its words stand where those of the page do, and the ground goes beyond them
+ *  on every side, so that a long line breaks inside of it. Android cuts what a text draws at the edge of its lines. The view
+ *  draws the ground itself therefore, and only a [card] leaves it to the span. */
+internal class BlockSpan(private val color: Int, private val density: Float, private val card: (() -> Layout?)?) : LineBackgroundSpan {
+    fun draw(canvas: Canvas, lines: Layout, text: Spanned) {
+        val from = text.getSpanStart(this)
+        val to = text.getSpanEnd(this)
+        if (from < 0 || to > lines.text.length) return
+        val room = (if (card == null) CODE_ROOM else CODE_ROOM - 2) * density
+        val last = lines.getLineForOffset(to)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = color
+        canvas.drawRoundRect(text.marginAround(this) - room, lines.getLineTop(lines.getLineForOffset(from)).toFloat(),
+            lines.width + room, lines.getLineTop(last + 1).toFloat(), 8 * density, 8 * density, paint)
+    }
+    override fun drawBackground(canvas: Canvas, paint: Paint, left: Int, right: Int, top: Int, baseline: Int,
+                                bottom: Int, text: CharSequence, start: Int, end: Int, line: Int) {
+        // All of it is drawn with its first line, before any of its words.
+        val lines = card?.invoke() ?: return
+        if (text is Spanned && start <= text.getSpanStart(this)) draw(canvas, lines, text)
+    }
+}
+
+/** Gives a line of the source the height of what stands in its place, whatever letters are on it. Even its break would ask for
+ *  more otherwise. */
+internal interface WholeLine : LineHeightSpan {
+    val height: Int
+    val spacing: Float
+    override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, lineHeight: Int, fm: Paint.FontMetricsInt) {
+        // The last line of a text keeps the height that it asks for.
+        val last = end >= text.length && (end == 0 || text[end - 1] != '\n')
+        fm.hold(height, if (last) 1f else spacing)
+    }
+}
+
+/** A line of the source that only leaves some room. */
+internal class SlimLineSpan(override val height: Int, override val spacing: Float) : ReplacementSpan(), WholeLine {
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+        fm?.hold(height, spacing)
+        return 0
+    }
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) = Unit
+}
+
+/** What a line asks for to become as high as [height], since the editor makes every line [spacing] times as high. */
+internal fun askedFor(height: Int, spacing: Float) = ceil(height / spacing.coerceAtLeast(1f)).toInt()
+/** A picture or a row of a table asks for less than it has, to come out whole. */
+internal fun Paint.FontMetricsInt.hold(height: Int, spacing: Float) {
+    ascent = -askedFor(height, spacing)
     top = ascent
     descent = 0
     bottom = 0
@@ -491,9 +639,12 @@ internal class TableLayout(private val look: TableLook, base: TextPaint, private
                 "strong" -> mark(StyleSpan(Typeface.BOLD))
                 "italic" -> mark(StyleSpan(Typeface.ITALIC))
                 "strike" -> mark(StrikethroughSpan())
-                "code" -> if (picture == null) mark(TypefaceSpan(code))
+                "code" -> if (picture == null) {
+                    mark(TypefaceSpan(code))
+                    mark(codeMark(lightInk(body.color), body.density) { null })
+                }
                 "underline" -> mark(UnderlineSpan())
-                "mark" -> mark(MarkSpan(markGround(lightInk(body.color)), body.density) { null })
+                "mark" -> mark(MarkSpan(markGround(lightInk(body.color)), body.density, { null }))
             }
             if (piece.leads) mark(Link(piece))
         }
@@ -559,12 +710,13 @@ internal fun List<CellPiece>.pieceAt(at: Int): CellPiece? {
 
 /** A row takes the place of its line of the source. Without a row, it is the line under the heading. */
 internal class TableRowSpan(private val layout: TableLayout, val row: Int?, private val ink: (CellPiece) -> Int,
-                            private val spacing: Float) : ReplacementSpan() {
+                            override val spacing: Float) : ReplacementSpan(), WholeLine {
+    override val height = row?.let(layout::height) ?: 0
     init { if (Build.VERSION.SDK_INT >= 30 && row != null) contentDescription = layout.words(row) }
     fun columnAt(x: Int) = layout.columnAt(x)
     fun linkAt(x: Int, y: Int) = row?.let { layout.linkAt(it, x, y) }
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
-        fm?.hold(row?.let(layout::height) ?: 1, spacing)
+        fm?.hold(height, spacing)
         return if (row == null) 0 else layout.width
     }
     override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,

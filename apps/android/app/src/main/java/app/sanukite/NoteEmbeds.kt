@@ -50,6 +50,7 @@ internal fun excerpt(text: String, parsed: Structure): Excerpt {
     for (mark in parsed.reading) when (mark.kind) {
         "properties" -> cuts.add(mark.start to after(text.lineEnd(mark.end)))
         "gone" -> cuts.add(mark.start to mark.end)
+        "fence", "fence-end" -> cuts.add(mark.start to after(mark.end))
         // A picture or a note inside this one stays a link with its name.
         "tail" -> cuts.add(mark.start to mark.end)
         "hidden" -> cuts.add(mark.start to
@@ -133,7 +134,7 @@ internal class NoteEmbedSpan(val note: NoteEmbed, val look: CardLook, base: Text
             val start = body.length
             body.append(words)
             if (shown != null) {
-                val pen = Pen(accent, muted, code, lightInk(base.color), base.density, live = false, { drawn }) { room }
+                val pen = Pen(accent, muted, code, lightInk(base.color), base.density, live = false, { drawn }, lineSpacing, card = true) { room }
                 for (part in shown.marks) pen.spans(part.kind)?.forEach { mark(it, start + part.start, start + part.end) }
                 // The last line has no room below it.
                 val last = if (note.truncated) words.length else words.lastIndexOf('\n') + 1

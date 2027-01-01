@@ -367,6 +367,13 @@ internal fun besideLinks(at: Int, links: List<MarkRange>): Int {
     return if (at - link.start < link.end - at) link.start else link.end
 }
 
+/** The lines from [first] to [last], widened to the blocks of code that they touch. The fences of a block show together. */
+internal fun MarkIndex<Span>.codeAround(first: Int, last: Int): IntRange {
+    var (from, to) = first to last
+    forEach(first, last + 1) { if (it.kind == "block") { from = minOf(from, it.start); to = maxOf(to, it.end) } }
+    return from..to
+}
+
 /** Interval tree over parser ranges. A long outer quote or code block can start
  * far above the viewport, so a binary search on start offsets alone is insufficient. */
 class MarkIndex<T : MarkRange>(ranges: List<T>) {

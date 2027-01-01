@@ -1757,22 +1757,69 @@ public sealed partial class Workspace
         int caret = Editor.TextDocument.Selection.StartPosition;
         return linkStart >= 0 && caret >= linkStart && caret - linkStart < 180 && Words(linkStart, caret).IndexOfAny(['\n', ']', '[', '|']) < 0;
     }
-    // The letters came faster than their names. The key takes the first of those that belong to
-    // them, or does what it does without a list.
+    // The letters came faster than their names. The key takes the first of those that belong to them,
+    // or does what it does without a list. What is written before the answer stays behind it.
     private async Task CompleteNewest(VirtualKey key)
     {
-        var (owner, text, tick, caret) = (vault, Snapshot(), serial, Editor.TextDocument.Selection.StartPosition);
+        int caret = Editor.TextDocument.Selection.StartPosition;
+        // A second key in the same place belongs behind the name that the first one brings.
+        if (finishing is { } first && first.Serial == serial && first.Caret == caret) { first.Keys.Add(key); return; }
+        var mine = finishing = new(serial, caret, [key]);
+        var (owner, note, text) = (vault, current!, Snapshot());
         int start = LinkQueryStart(text, caret);
-        var found = start < 0 ? [] : await NamesFor(owner, text, start, caret);
-        if (owner != vault || tick != serial || !CanEdit || Editor.TextDocument.Selection.StartPosition != caret) return;
-        if (found.Length > 0)
+        Candidate[] found;
+        try { found = start < 0 ? [] : await NamesFor(owner, text, start, caret); }
+        finally { if (finishing == mine) finishing = null; }
+        // An input method ends its word first.
+        while (!closed && owner == vault && (composing || navigating || dialogOpen)) await Task.Delay(30);
+        if (owner != vault || current?.Path != Settled(note.Path) || !CanEdit) return;
+        string now = Snapshot();
+        int place = Editor.TextDocument.Selection.StartPosition;
+        if (found.Length > 0 && Finish(text, now, start, caret, place, found[0].Insert) is var (from, to, words, behind, next))
         {
-            linkStart = start;
-            Complete(found[0].Insert);
-            return;
+            CloseCompletions();
+            var doc = Editor.TextDocument;
+            long tick = serial;
+            doc.GetRange(from, to).SetText(TextSetOptions.None, words);
+            doc.Selection.SetRange(next, next);
+            if (tick == serial) Edited();
+            FocusEditor();
+            Keep(false, new(0, Aim.Caret));
+            suggests = false;
+            (place, caret, mine.Keys[0]) = (next, behind, VirtualKey.None);
         }
-        CloseCompletions();
-        if (!EditKey(key)) Insert(key == VirtualKey.Tab ? "\t" : "\n");
+        else
+        {
+            if (place == caret && now == text) CloseCompletions();
+            caret = TextChange.Moved(TextChange.Parts(text, now), caret, first: true);
+        }
+        foreach (var later in mine.Keys.Where(one => one != VirtualKey.None))
+        {
+            var selection = Editor.TextDocument.Selection;
+            selection.SetRange(caret, caret);
+            if (!EditKey(later)) Insert(later == VirtualKey.Tab ? "\t" : "\n");
+            (int old, caret) = (caret, selection.EndPosition);
+            place = place >= old ? place + caret - old : place;
+            selection.SetRange(place, place);
+        }
+    }
+    private sealed record Finishing(long Serial, int Caret, List<VirtualKey> Keys);
+    private Finishing? finishing;
+    // Brings a chosen name into a text that went on since the key was pressed: the range that it takes,
+    // the words for it, where the name ends, and the place of the caret. Null where the letters of the
+    // name are others now.
+    private static (int From, int To, string Words, int Behind, int Caret)? Finish(string text, string now, int start, int caret, int place, string chosen)
+    {
+        var parts = TextChange.Parts(text, now);
+        int end = TextChange.Moved(parts, caret, first: true), from = end - (caret - start), behind = TextChange.Moved(parts, caret);
+        if (from < 2 || now[(from - 2)..end] != text[(start - 2)..caret]) return null;
+        var (stop, words) = Completion(text, caret, chosen);
+        // What stood behind the caret goes with the name, if it is still there.
+        int to = Math.Min(behind + stop - caret, now.Length);
+        if (now[behind..to] != text[caret..stop]) return null;
+        int name = from + words.Length;
+        words += now[end..behind];
+        return (from, to, words, name, place <= from ? place : place >= to ? place + from + words.Length - to : name + Math.Clamp(place - end, 0, behind - end));
     }
     // Names are offered to someone who writes one. A caret that only passes a link, or Undo, asks for none.
     private bool suggests, undoing;

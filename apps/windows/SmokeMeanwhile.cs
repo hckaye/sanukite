@@ -117,6 +117,7 @@ public sealed partial class Workspace
         check(Snapshot() == "---\n季節: \"冬\"\n---\n名前の来る紙", "The property reaches the note under its new name");
         await Task.Yield();
         await Save();
+        await Open("待つ.md");
 
         // The names belong to the letters that stand before the caret when the key comes.
         doc.Selection.SetRange(0, 0);
@@ -127,6 +128,21 @@ public sealed partial class Workspace
         check(!NamesFit && InName(), "Names for fewer letters are out of date");
         await CompleteNewest(VirtualKey.Enter);
         check(Source().StartsWith("[[合わせる]]"), "Enter takes the name for the letters that stand there");
+        while (doc.CanUndo()) doc.Undo();
+        await Task.Yield();
+        doc.Selection.SetRange(0, 0);
+        Insert("[[合");
+        await Task.Yield();
+        string rest = Source()[3..];
+        var naming = CompleteNewest(VirtualKey.Enter);
+        var again = CompleteNewest(VirtualKey.Enter);
+        Insert("と書く");
+        await Task.Yield();
+        await naming;
+        await again;
+        check(Source() == "[[合わせる]]\nと書く" + rest && doc.Selection.StartPosition == 12, "What is written before the names come stays behind the name, and no key is lost");
+        check(Finish("[[合", "[[合う", 2, 3, 4, "合わせる") == (2, 4, "合わせる]]う", 8, 9) && Finish("[[合|別]] 後", "[[合う|別]] 後", 2, 3, 4, "合わせる") == (2, 8, "合わせる|別]]う", 10, 11) &&
+            Finish("[[合", "[[", 2, 3, 2, "合わせる") == null, "A late name takes its own letters and no others");
         while (doc.CanUndo()) doc.Undo();
         await Task.Yield();
         await Save();

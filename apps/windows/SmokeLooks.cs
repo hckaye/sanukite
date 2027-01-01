@@ -109,6 +109,13 @@ public sealed partial class Workspace
         check(Outline.ContainerFromIndex(39) is ListViewItem { IsSelected: true }, "The marked heading stays in sight in the outline");
         Scroller(Editor)!.ChangeView(null, 0, null, true);
         await Until(() => Task.FromResult(Outline.SelectedIndex == 0), "The mark follows the page");
+        string longer = current!.Path;
+        await Open((await vault.Save(new("短い見出し.md", "# 一\n## 二\n### 三\n## 四", ""))).Path);
+        showNarrowDetails = true;
+        Layout();
+        await Until(async () => { await Render(); return parsedAt == serial && outlineRows.Count == 4 && Outline.SelectedIndex == 0; }, "A short note marks its first heading");
+        await Open(longer);
+        await Until(async () => { await Render(); return parsedAt == serial && outlineRows.Count == 60; }, "The long note again");
 
         var (left, focus) = (prefs.Left, focused);
         prefs.Left = prefs.Right = showNarrowDetails = showNarrowRail = false;

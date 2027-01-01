@@ -108,6 +108,9 @@ public sealed partial class Workspace
             if (Math.Abs(view.VerticalOffset - chosen.Offset) < 2) return chosen.Index;
             chosenHeading = null;
         }
+        // At the top of the note it is the first one that can be seen, also where a short note shows them all.
+        if (view.VerticalOffset < 1 && outlined.Length > 0 && LineOn(reading, view, outlined[0].Start) is { } first)
+            return first.Below < view.ViewportHeight ? 0 : -1;
         // A jump puts a heading a little below the top.
         double y = view.VerticalOffset + view.ViewportHeight * 0.16;
         if (!reading) return HeadingAt(outlined, Editor.TextDocument.GetRangeFromPoint(new(0, y), PointOptions.ClientCoordinates).StartPosition);

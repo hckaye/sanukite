@@ -505,7 +505,7 @@
                     <Button x:Name="SendButton" Grid.Column="2" VerticalAlignment="Bottom" Click="SendOrStop" Content="{x:Bind local:UiText.Get('Send')}"/>
                 </Grid>
             </Grid>
-            <Border Grid.Row="4" x:Name="StatusBar" x:Load="False" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource RuleBrush}" Padding="12,3,12,3">
+            <Border Grid.Row="4" x:Name="StatusBar" x:Load="False" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource RuleBrush}" Padding="12,4,12,6">
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('AI panel  Ctrl+`')}"><TextBlock Text="AI" FontWeight="SemiBold"/></Button>

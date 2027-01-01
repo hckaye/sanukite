@@ -343,6 +343,10 @@ public sealed partial class Workspace
             var limitWidth = Named<ToggleSwitch>("Limit line width");
             check(limitWidth.IsOn == !english && (english ? double.IsPositiveInfinity(Editor.MaxWidth) : Editor.MaxWidth == 880),
                 "Editor starts at full width and honors the optional line length limit");
+            var names = Named<ListView>("Settings sections");
+            bool Whole(object item) => item is ListViewItem { Content: StackPanel { Children: [_, TextBlock { ActualWidth: > 0 } name] } } &&
+                name.TransformToVisual(names).TransformPoint(new(name.ActualWidth, 0)).X <= names.ActualWidth - 4;
+            check(names.Items.All(Whole), "The names of the sections of the settings are not cut");
             check(Named<ListView>("Settings sections").Items.Cast<ListViewItem>().Select(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName)
                 .SequenceEqual(new[] { "Appearance", "Editor", "Files and links", "Daily notes and templates", "Sync", "AI", "Keyboard shortcuts", "Help" }
                     .Select(key => Tr(key))), "The settings have the groups of the other clients");

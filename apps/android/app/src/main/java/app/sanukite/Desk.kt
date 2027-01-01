@@ -163,7 +163,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private var inventoryRevision = 0
     private var syncing: Job? = null
-    private var exporting = false
+    /** How many files of a vault are exported, and how many there are. Writing goes on meanwhile. */
+    var exported by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
+    private val exporting get() = exported != null
+    @Volatile private var stopsExport = false
+    fun stopExport() { stopsExport = true }
+    /** A PDF is being made. */
+    var makingPdf by mutableStateOf(false)
+        private set
+    /** Something goes on beside the page that a line tells of. */
+    val underway get() = attaching || makingPdf || exporting
     private var scanning: Job? = null
     private var looking: Job? = null
     private var syncAgain = false
@@ -2066,27 +2076,30 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    /** How many files of a folder are compared before it moves, and how many there are. Nothing was changed until then. */
-    var settling by mutableStateOf<Pair<Int, Int>?>(null)
+    /** Work on many files that the page waits for. It can be stopped, as nothing was changed until then. */
+    internal var working by mutableStateOf<FolderWork?>(null)
         private set
-    @Volatile private var stopsSettling = false
-    fun stopSettling() { stopsSettling = true }
+    @Volatile private var stopsWork = false
+    fun stopWork() { stopsWork = true }
+    /** [work] tells how many files are done, and of how many. [stopped] is said when the person ends it. */
+    private suspend fun <T> holding(title: String, then: String, stopped: String, work: suspend ((Int, Int) -> Unit) -> T): T {
+        stopsWork = false
+        working = FolderWork(title, then, 0, 0)
+        try {
+            return work { done, all ->
+                if (stopsWork) throw CancellationException()
+                working = FolderWork(title, then, done, all)
+            }
+        } catch (cancel: CancellationException) {
+            if (stopsWork) inform(stopped)
+            throw cancel
+        } finally { working = null }
+    }
     /** A file has to be the same on this device and in the opened folder before it gets another name or goes. */
     private suspend fun settleOutside(path: String, folder: Boolean, leaving: Boolean = false) {
         if (!external) return
-        if (folder) {
-            stopsSettling = false
-            try {
-                inFolder { db ->
-                    folders.settleAll(db, path) { done, all ->
-                        if (stopsSettling) throw CancellationException()
-                        settling = done to all
-                    }
-                }
-            } catch (cancel: CancellationException) {
-                if (stopsSettling) inform(tr("Comparison stopped"))
-                throw cancel
-            } finally { settling = null }
+        if (folder) holding(tr("Comparing files"), tr("The folder gets its new name or place afterwards."), tr("Comparison stopped")) { step ->
+            inFolder { folders.settleAll(it, path, step) }
         } else inFolder { folders.settle(it, path, leaving) }
         // The open note can be another one now.
         reloadCurrent(resolving = true)
@@ -2603,9 +2616,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (open == vaultName) { closePanel(); lookAtFolder() } else switch(Bridge(app, open))
             return@transition
         }
-        pauseScan()
-        val next = folderLock.withLock {
-            io { folders.copyIn(checkNotNull(uri), live) }
+        val next = holding(tr("Copying files"), tr("The vault opens afterwards."), tr("Stopped. No vault was added.")) { step ->
+            pauseScan()
+            folderLock.withLock { io { folders.copyIn(checkNotNull(uri), live, step) } }
         }
         titles = folders.titles()
         hasTree = true
@@ -2847,13 +2860,19 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     var pdf by mutableStateOf<PdfFile?>(null)
     /** A note as PDF. The open note is taken with its unsaved text. */
-    fun exportPdf(target: String = note.path) = task {
-        problem = ""
-        val path = settled(target)
-        val text = source.takeIf { path == note.path }
-        val font = preferences.font
-        val code = preferences.codeFont
-        pdf = io { db -> db.exportPdf(path, text, font, code, app.cacheDir) { preview(db.attachment(it), 2400) } }
+    fun exportPdf(target: String = note.path) {
+        if (makingPdf) return
+        makingPdf = true
+        task {
+            try {
+                problem = ""
+                val path = settled(target)
+                val text = source.takeIf { path == note.path }
+                val font = preferences.font
+                val code = preferences.codeFont
+                pdf = io { db -> db.exportPdf(path, text, font, code, app.cacheDir) { preview(db.attachment(it), 2400) } }
+            } finally { makingPdf = false }
+        }
     }
     fun savePdf(made: PdfFile, uri: Uri) = task {
         withContext(Dispatchers.IO) {
@@ -2863,17 +2882,30 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         pdf = null
         inform(tr("Exported to {0}", made.name))
     }
+    /** The note is saved first. Then the files are copied beside the page, and people write and look around as before. */
     fun export(uri: Uri) = transition {
-        exporting = true
-        try {
-            syncing?.join()
-            pauseScan()
-            val name = folderLock.withLock { io { folders.export(uri, it) } }
-            problem = ""
-            inform(tr("Exported to {0}", name))
-        } finally {
-            exporting = false
-            if (syncAgain) { syncAgain = false; sync() }
+        if (exporting) return@transition
+        problem = ""
+        stopsExport = false
+        exported = 0 to 0
+        val from = vault
+        task {
+            try {
+                syncing?.join()
+                val name = withContext(Dispatchers.IO) {
+                    folders.export(uri, from) { done, all ->
+                        if (stopsExport) throw CancellationException()
+                        exported = done to all
+                    }
+                }
+                inform(tr("Exported to {0}", name))
+            } catch (cancel: CancellationException) {
+                if (stopsExport) inform(tr("Export stopped."))
+                throw cancel
+            } finally {
+                exported = null
+                if (syncAgain) { syncAgain = false; sync() }
+            }
         }
     }
     suspend fun inviteOrigin(invite: String) = io {

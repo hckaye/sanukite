@@ -1554,7 +1554,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** The line with the caret in the pixels of the view, where someone writes, for a notice that must not cover it. */
     internal var caretLine by mutableStateOf<IntRange?>(null)
         private set
-    private val watched get() = writer == null && (desk.news != null || desk.attaching)
+    private val watched get() = writer == null && (desk.news != null || desk.underway)
     internal fun locateCaret() {
         val lines = layout
         caretLine = if (lines == null || !isFocused || showing == Mode.READ || selectionEnd < 0) null else {

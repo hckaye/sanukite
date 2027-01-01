@@ -225,6 +225,17 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(CommandFilter("insert").commands(commands).map(\.id),
                        ["Insert Template…", "Insert Task", "Insert Link", "Quote", "Code Block", "Table", "Horizontal Line",
                         "Insert Row Above", "Insert Row Below", "Insert Column Before", "Insert Column After"])
+        // The note comes before its lines, in either language.
+        XCTAssertEqual(CommandFilter("move").commands(commands).map(\.id),
+                       ["Move to…", "Move Tab Left", "Move Tab Right", "Move Line Up", "Move Line Down"])
+        let named = commands.map { item in
+            CommandItem(id: item.id, title: AppLanguage.japanese[item.id] ?? item.id, part: item.part, enabled: item.enabled,
+                        ofTable: item.ofTable, ofLine: item.ofLine) {}
+        }
+        for words in ["移動", "動", "move"] {
+            XCTAssertEqual(CommandFilter(words).commands(named).map(\.id),
+                           ["Move to…", "Move Tab Left", "Move Tab Right", "Move Line Up", "Move Line Down"], words)
+        }
         // Who wants to put something in finds it by that word too, and its name stays.
         for (words, name) in [("insert table", "Table"), ("insert quote", "Quote"), ("code insert", "Code Block"), ("insert line", "Horizontal Line")] {
             XCTAssertEqual(CommandFilter(words).commands(commands).first?.id, name, words)

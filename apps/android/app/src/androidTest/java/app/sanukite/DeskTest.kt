@@ -1222,6 +1222,48 @@ class DeskTest {
         }
     }
 
+    @Test fun aNoteIsFollowedToItsNewNameAndComesBackWhenItIsDeletedElsewhere() {
+        withNote("一\n二番\n") { desk, editor, file ->
+            val path = onMain { desk.note.path }
+            val other = File(file.parentFile, "別名-" + file.name)
+            fun text() = onMain { editor.text.toString() }
+            onMain { editor.requestFocus(); editor.setSelection(3); editor.text.insert(3, "つ"); editor.snapshot() }
+            until("the saved note") { onMain { !desk.dirty } && file.readText() == "一\n二つ番\n" }
+            // Gone for a moment only.
+            val kept = file.readBytes()
+            assertTrue(file.delete())
+            onMain { desk.sync() }
+            Thread.sleep(500)
+            file.writeBytes(kept)
+            Thread.sleep(3000)
+            assertEquals(path to null, onMain { desk.note.path to desk.news })
+            assertTrue(file.renameTo(other))
+            onMain { desk.sync() }
+            until("the new name") { onMain { desk.note.path == other.name } }
+            assertEquals(tr("“{0}” is now “{1}”.", Entry(path).title, Entry(other.name).title), onMain { desk.news?.text })
+            assertEquals("一\n二つ番\n" to 4, text() to onMain { editor.selectionStart })
+            assertTrue(onMain { editor.isFocused && other.name in desk.tabs && path !in desk.tabs })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)) }
+            assertEquals("The steps to undo are still there", "一\n二番\n", text())
+            onMain { editor.snapshot() }
+            until("the next save") { onMain { !desk.dirty } && other.readText() == "一\n二番\n" }
+            // What is typed before anyone looked goes along as well.
+            assertTrue(other.renameTo(file))
+            onMain { editor.append("三"); editor.snapshot() }
+            until("the text at the new place") { onMain { !desk.dirty && desk.note.path == path } && file.readText() == "一\n二番\n三" }
+            assertEquals("", onMain { desk.problem })
+            onMain { editor.setSelection(3) }
+            assertTrue(file.delete())
+            onMain { desk.sync() }
+            until("the note beside it") { onMain { desk.note.path != path && !desk.busy } }
+            assertTrue("Nobody writes into another note", onMain { !editor.isFocused && path !in desk.tabs })
+            onMain { desk.news!!.also { desk.news = null }.run() }
+            until("the note again") { onMain { !desk.busy && desk.note.path == path && editor.isEnabled } }
+            assertEquals("一\n二番\n三" to 3, text() to onMain { editor.selectionStart })
+            assertEquals("一\n二番\n三", file.readText())
+        }
+    }
+
     @Test fun whatWasTypedToMergeStaysAfterARestart() {
         val file = File(instrumentation.targetContext.noBackupFilesDir, "merges/試験-${UUID.randomUUID()}.json")
         val open = listOf("a" to "海.md", "b" to "山.md")

@@ -276,6 +276,21 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             opened.getJSONArray("missing").length() + opened.getJSONArray("blocked").length(),
             opened.getBoolean("scripts"))
     }
+    /** The note as it is now, or null when its file is gone. */
+    internal fun current(path: String): Note? {
+        val found = try { run("readCurrent", "path" to path) }
+            catch (error: Exception) { if (vault.resolve(path).exists()) throw error else JSONObject.NULL }
+        return if (found === JSONObject.NULL) null else (found as JSONObject).note()
+    }
+    /** Where the file of a note is that is no longer at its place, or null when no other one has its text. */
+    internal fun moved(note: Note): String? =
+        run("moved", "path" to note.path, "version" to note.version, "text" to note.text) as? String
+    /** Writes a note again whose file is gone. The core has its last version, apart from a file that only other programs wrote. */
+    internal fun bringBack(note: Note) {
+        val kept = try { obj("missingNote", "path" to note.path).getString("version") } catch (_: Exception) { "" }
+        if (kept == note.version) run("restoreMissing", "path" to note.path, "version" to note.version)
+        else run("save", "path" to note.path, "version" to "", "text" to note.text)
+    }
     /** The version of an attachment, which the core asks for before it takes the file away. */
     internal fun attachmentVersion(path: String): String = obj("attachmentFile", "path" to "./$path", "version" to true).let {
         check(!it.isNull("version")) { tr("Files over 50 MiB cannot be renamed, moved or deleted here.") }

@@ -181,6 +181,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
         snapshot()
     }
+    /** Nobody is writing any more. */
+    fun rest() {
+        if (!isFocused) return
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+        clearFocus()
+    }
     /** The menus that Android shows at the caret and at a selection offer the commands for tables inside of one. */
     private val tableMenu = object : ActionMode.Callback {
         override fun onCreateActionMode(mode: ActionMode, menu: Menu) = true

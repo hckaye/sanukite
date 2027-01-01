@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
         editor = NativeEditor(this, desk)
         desk.settle = { editor.settle(); editor.snapshot() }
         desk.hand = editor::take
+        desk.rest = editor::rest
         QuickNoteWidget.refresh(applicationContext)
         // A rotation or a start from the recent apps brings the old intent once more.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) accept(intent)
@@ -170,6 +171,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         desk.settle = {}
         desk.hand = {}
+        desk.rest = {}
         store.close()
         super.onDestroy()
     }

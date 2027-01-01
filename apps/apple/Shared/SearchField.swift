@@ -155,6 +155,8 @@ struct ResultSearch: View {
     var autofocus = false
     /// The rows for the present words are still on their way. Those that are there belong to other words.
     var searching = false
+    /// Something is looked up, and a sign at the end of the field tells it.
+    var busy = false
     /// How a screen reader names a row.
     var spoken: (String) -> String = { $0 }
     let open: (String) -> Void
@@ -170,13 +172,14 @@ struct ResultSearch: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            field
+            field.overlay(alignment: .trailing) { if busy && query.isEmpty { spinner.padding(.trailing, 8) } }
             if !query.isEmpty {
                 Button {
                     query = ""
                     focused = true
                 } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.muted)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.muted).opacity(busy ? 0 : 1)
+                        .overlay { if busy { spinner } }
                         .frame(minWidth: Look.target, minHeight: Look.target).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -184,6 +187,7 @@ struct ResultSearch: View {
             }
         }
     }
+    private var spinner: some View { ProgressView().controlSize(.small).allowsHitTesting(false) }
     private var field: some View {
         TextField(title, text: $query)
             .focused($focused)

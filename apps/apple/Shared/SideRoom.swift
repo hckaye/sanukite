@@ -6,9 +6,15 @@ enum SidePart { case sidebar, outline }
 /// The room of a window. Where a panel would leave the text too narrow, it lies over the text.
 struct SideRoom: Equatable {
     static let text: CGFloat = 420, narrowestSidebar: CGFloat = 210
+    /// As wide as in the other apps of the system: a finger needs larger rows, and those have larger words.
+    #if os(iOS)
+    static let usualSidebar: CGFloat = 320
+    #else
+    static let usualSidebar: CGFloat = 265
+    #endif
     var window = CGSize.zero
     /// How wide the panels are, or were last.
-    var sidebar: CGFloat = 265, outline: CGFloat = 250
+    var sidebar = SideRoom.usualSidebar, outline: CGFloat = 250
 
     /// A window that is higher than wide. The system of an iPad puts the sidebar over the text there.
     var isUpright: Bool { window.height > window.width }
@@ -67,7 +73,7 @@ struct SidebarHold: NSViewRepresentable {
             guard let (split, side) = sidebar else { return }
             let width = side.frame.width, sized = window?.inLiveResize == true
             if wanted == nil {
-                if width < SideRoom.narrowestSidebar { wanted = 265 } else { wanted = width }
+                if width < SideRoom.narrowestSidebar { wanted = SideRoom.usualSidebar } else { wanted = width }
                 // Of the two, the text gives and takes the room of the window.
                 DispatchQueue.main.async { [weak split] in
                     guard let items = (split?.delegate as? NSSplitViewController)?.splitViewItems, items.count > 1,
@@ -79,7 +85,7 @@ struct SidebarHold: NSViewRepresentable {
             if NSEvent.pressedMouseButtons & 1 != 0, !sized { wanted = max(width, SideRoom.narrowestSidebar) }
             else if abs(width - held) > 1 { put(after: sized ? 0 : 0.35) }
         }
-        private var held: CGFloat { SideRoom.held(wanted ?? 265, widest: widest) }
+        private var held: CGFloat { SideRoom.held(wanted ?? SideRoom.usualSidebar, widest: widest) }
         private var sidebar: (NSSplitView, NSView)? {
             var view = superview
             while let next = view {

@@ -402,7 +402,7 @@ struct Workspace: View {
             sidebarContent
                 .modifier(EscapeToText(desk: desk))
                 .modifier(Measured { if $0.width > 100, room.sidebar != $0.width { room.sidebar = $0.width } })
-                .navigationSplitViewColumnWidth(min: SideRoom.narrowestSidebar, ideal: 265, max: room.widestSidebar)
+                .navigationSplitViewColumnWidth(min: SideRoom.narrowestSidebar, ideal: SideRoom.usualSidebar, max: room.widestSidebar)
                 #if os(macOS)
                 .background { SidebarHold(widest: room.widestSidebar) }
                 // The header has the button for it, also while the sidebar is away.

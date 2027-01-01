@@ -15,12 +15,10 @@ struct Library: View {
             HStack {
                 ResultSearch(title: tr("Search Notes"), query: $desk.query, paths: choices,
                              selected: $result, autofocus: desk.panel == .library, searching: desk.searching,
-                             spoken: { $0 == Self.creation ? offer : VaultEntry(path: $0, kind: .note).title }) { choice in
+                             busy: desk.indexing || desk.searching, spoken: { $0 == Self.creation ? offer : VaultEntry(path: $0, kind: .note).title }) { choice in
                     if choice == Self.creation { create() }
                     else { desk.visit(choice, fromSearch: !desk.searchPosition.term.isEmpty) }
                 }
-                // It has its room also while it is not there, so that the field keeps its width.
-                ZStack { if desk.indexing || desk.searching { ProgressView().controlSize(.small) } }.frame(width: 20)
                 Menu {
                     rootActions
                 } label: {

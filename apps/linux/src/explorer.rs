@@ -581,14 +581,7 @@ impl Ui {
             if item.folder || !ui.can_edit() {
                 return false;
             }
-            let (x, y) =
-                ui.edit
-                    .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-            let cursor = ui
-                .edit
-                .iter_at_location(x, y)
-                .unwrap_or_else(|| ui.text().end_iter());
-            ui.text().place_cursor(&cursor);
+            ui.text().place_cursor(&ui.drop_place(x, y));
             ui.insert(&link_to(&item.path));
             true
         });

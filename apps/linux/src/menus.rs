@@ -51,9 +51,7 @@ impl Ui {
         {
             // What is pasted comes where the pointer is.
             let (x, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
-            if let Some((at, _)) = view.iter_at_position(x, y) {
-                buffer.place_cursor(&at);
-            }
+            buffer.place_cursor(&attach::nearest(&view, x, y));
         }
         let chosen = buffer.has_selection();
         let menu = gio::Menu::new();

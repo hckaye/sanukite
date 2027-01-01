@@ -10,6 +10,25 @@ enum Source {
     Picture(gdk::Texture),
 }
 
+/// The place in the text that is nearest to a point, also beside a line and below the last one.
+pub(crate) fn nearest(view: &impl IsA<gtk::TextView>, x: i32, y: i32) -> gtk::TextIter {
+    use glib::translate::{ToGlibPtr, ToGlibPtrMut};
+    let mut place = view.as_ref().buffer().start_iter();
+    let mut after = 0;
+    // The safe function keeps the place for itself where there is no letter under the point.
+    unsafe {
+        gtk::ffi::gtk_text_view_get_iter_at_position(
+            view.as_ref().to_glib_none().0,
+            place.to_glib_none_mut().0,
+            &mut after,
+            x,
+            y,
+        );
+    }
+    place.forward_chars(after);
+    place
+}
+
 impl Ui {
     pub fn wire_attachments(&self) {
         let ui = self.clone();
@@ -53,12 +72,7 @@ impl Ui {
             if !ui.can_edit() {
                 return false;
             }
-            let (x, y) =
-                ui.edit
-                    .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-            let end = ui.text().end_iter();
-            let place = ui.edit.iter_at_location(x, y).unwrap_or(end);
-            ui.text().place_cursor(&place);
+            ui.text().place_cursor(&ui.drop_place(x, y));
             let files = list.files();
             let paths = files.iter().filter_map(gio::File::path);
             let sources = paths.map(Source::File).collect();
@@ -66,6 +80,25 @@ impl Ui {
             true
         });
         self.edit.add_controller(drop);
+    }
+
+    /// Where something goes that is dropped on the text: to the place of the mark that the text
+    /// shows meanwhile, and beside a link, never into it.
+    pub fn drop_place(&self, x: f64, y: f64) -> gtk::TextIter {
+        let (x, y) =
+            self.edit
+                .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let place = nearest(&self.edit, x, y);
+        // The text view never learns that the drop is over, and would leave its mark there.
+        if let Some(mark) = self.text().mark("gtk_drag_target") {
+            mark.set_visible(false);
+        }
+        let at = place.offset();
+        match self.link_around(at) {
+            Some((start, end)) if at - start < end - at => self.text().iter_at_offset(start),
+            Some((_, end)) => self.text().iter_at_offset(end),
+            None => place,
+        }
     }
 
     pub async fn attach_chosen(&self) -> Result<()> {
@@ -79,17 +112,29 @@ impl Ui {
     /// the vault already is only linked.
     async fn attach(&self, sources: Vec<Source>) -> Result<()> {
         let mut links = vec![];
-        let mut problem = None;
+        let mut refused = vec![];
         for source in sources {
+            let name = match &source {
+                Source::File(file) => {
+                    (file.file_name()).map(|name| name.to_string_lossy().into_owned())
+                }
+                Source::Picture(_) => None,
+            };
             match self.attach_one(source).await {
                 Ok(link) => links.push(link),
-                Err(error) => problem = Some(error),
+                Err(error) => refused.push(match name {
+                    Some(name) => format!("{name}: {error}"),
+                    None => error.to_string(),
+                }),
             }
         }
         if !links.is_empty() {
             self.replace_selection(&links.join("\n"));
         }
-        problem.map_or(Ok(()), Err)
+        if !refused.is_empty() {
+            self.inform(&refused.join("\n"));
+        }
+        Ok(())
     }
 
     async fn attach_one(&self, source: Source) -> Result<String> {
@@ -139,5 +184,41 @@ impl Ui {
         let saved = self.call("attach", request).await?;
         let path = saved["path"].as_str().unwrap_or(&place);
         Ok(format!("![[{path}]]"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gtk::test]
+    #[ignore = "Requires a GTK display"]
+    fn a_drop_goes_to_the_line_beside_the_pointer() {
+        let view = gtk::TextView::new();
+        view.buffer().set_text("first\n\nthird\n");
+        let window = gtk::Window::builder()
+            .child(&view)
+            .default_width(400)
+            .default_height(300)
+            .build();
+        window.present();
+        let start = std::time::Instant::now();
+        while view.width() < 400 && start.elapsed() < Duration::from_secs(5) {
+            glib::MainContext::default().iteration(false);
+        }
+        let middle = |line| {
+            let at = view.iter_location(&view.buffer().iter_at_line(line).unwrap());
+            at.y() + at.height() / 2
+        };
+        for (x, y, place) in [
+            (300, middle(0), 5),
+            (300, middle(1), 6),
+            (0, middle(2), 7),
+            (300, middle(2), 12),
+            (300, 290, 13),
+        ] {
+            assert_eq!(nearest(&view, x, y).offset(), place, "{x} {y}");
+        }
+        window.destroy();
     }
 }

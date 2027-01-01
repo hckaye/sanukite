@@ -1666,6 +1666,18 @@ impl Ui {
         })
     }
 
+    /// The ends of the link or the picture that this place is within.
+    pub fn link_around(&self, offset: i32) -> Option<(i32, i32)> {
+        let layout = self.display.borrow();
+        if layout.generation != self.generation.get() {
+            return None;
+        }
+        let links = layout.links.iter().map(|link| (link.start, link.end));
+        let web = layout.web.iter().map(|web| (web.0, web.1));
+        let mut all = links.chain(web);
+        all.find(|(start, end)| *start < offset && offset < *end)
+    }
+
     fn inline_action(&self, x: i32, y: i32, link: bool) -> Option<InlineAction> {
         if !self.can_edit() || !link && self.mode.get() != Mode::Live {
             return None;

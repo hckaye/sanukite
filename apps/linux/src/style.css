@@ -19,6 +19,8 @@ button.destructive-action { background:@canvas; color:@danger; border-color:@dan
 button:focus-visible, menubutton > button:focus-visible, row:focus-visible, switch:focus-visible, checkbutton:focus-visible {
   outline:2px solid @jade; outline-offset:-1px;
 }
+/* The ring has the color of these, so it stands apart from them. */
+button.suggested-action:focus-visible { outline-offset:2px; }
 entry, spinbutton, searchentry {
   background:@canvas; color:@ink; border:1px solid @field; box-shadow:none; border-radius:6px; min-height:30px;
 }
@@ -65,6 +67,7 @@ expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-o
 .rail button:active, .rail button:checked { background:#31524a; }
 .rail button:focus-visible, .rail row:focus-visible { outline-color:#a1f3cd; }
 .rail button.create { background:#a1f3cd; color:#132421; }
+.rail button.create:focus-visible { outline-offset:2px; }
 .rail button.create:hover { background:#c0f8de; }
 .rail .vault { font-weight:700; padding:5px 8px; }
 .rail .vault drawingarea { color:#a4b9b4; }

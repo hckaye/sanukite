@@ -543,6 +543,50 @@ class DeskTest {
         }
     }
 
+    @Test fun aTagIsTakenFromTheListAndEscLeavesItClosed() {
+        withNote("本文\n") { desk, editor, _ ->
+            val tag = "札" + UUID.randomUUID().toString().take(8)
+            val db = Bridge(instrumentation.targetContext, onMain { desk.vaultName })
+            val other = "札-" + UUID.randomUUID() + ".md"
+            val saved = db.obj("save", "path" to other, "text" to "#$tag\n", "version" to "")
+            fun press(key: Int) = onMain { editor.locateLink(); editor.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)) }
+            fun type(words: String) = onMain { editor.text.insert(editor.selectionStart, words) }
+            fun text() = onMain { editor.text.toString() }
+            fun offered() = onMain { desk.settledMatching && desk.canComplete }
+            fun quiet(what: String) {
+                until("the looks") { onMain { desk.annotationsReady } }
+                Thread.sleep(1_000)
+                assertFalse(what, offered())
+            }
+            onMain { editor.requestFocus(); editor.setSelection(editor.length()) }
+            type("#札")
+            until("the tags") { offered() && onMain { desk.matching.any { it.label == "#$tag" && it.detail == "1" } } }
+            type(tag.drop(1).take(6))
+            until("the one tag") { offered() && onMain { desk.matching.map { it.insert } == listOf(tag) } }
+            assertTrue(press(KeyEvent.KEYCODE_ENTER))
+            assertEquals("本文\n#$tag", text())
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("One step takes it back", "本文\n#" + tag.take(7), text())
+            onMain { editor.onTextContextMenuItem(android.R.id.redo) }
+            quiet("A complete tag")
+            press(KeyEvent.KEYCODE_ENTER)
+            assertEquals("本文\n#$tag\n", text())
+            for (sign in listOf("#札", "[[札")) {
+                type(sign)
+                until("the list") { offered() }
+                assertTrue(press(KeyEvent.KEYCODE_ESCAPE))
+                type(tag.drop(1).take(3))
+                quiet("After Esc")
+                val before = text()
+                press(KeyEvent.KEYCODE_ENTER)
+                assertEquals(before + "\n", text())
+            }
+            type("#札")
+            until("the next tag") { offered() }
+            db.run("delete", "path" to other, "version" to saved.getString("version"))
+        }
+    }
+
     @Test fun aTableGetsRowsAndColumnsAndALineChangesItsPlace() {
         withNote("1. 朝\n2. 昼\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n") { desk, editor, _ ->
             val before = onMain { editor.text.toString() }

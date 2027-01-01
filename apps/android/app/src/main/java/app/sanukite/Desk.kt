@@ -441,8 +441,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** The unsaved source is in [keptSources] too. */
     private var sourceKept = false
     var matching by mutableStateOf<List<Candidate>>(emptyList())
-    /** The typed link text [matching] was computed for. */
-    var matchingQuery = ""
+    /** The link or tag that [matching] was computed for. */
+    internal var matchingFor: Typed? = null
+        private set
+    private var matchingStart = -1
+    private val refusal = Refusal()
     /** The edit [matching] belongs to. A caret that moves later leaves the link without an edit. */
     private var matchingRevision = -1L
     val settledMatching get() = matching.isNotEmpty() && matchingRevision == revision
@@ -451,6 +454,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     val canComplete get() = matching.isNotEmpty() && mode != Mode.READ && !findOpen && panel == Panel.CLOSED
     fun stepMatching(step: Int) { matchingIndex = (matchingIndex + step).mod(matching.size) }
     fun dismissMatching() { matching = emptyList() }
+    /** Esc closes the list for as long as the same link or tag is typed. */
+    fun refuseMatching() {
+        refusal.close(matchingStart)
+        dismissMatching()
+    }
+    /** A candidate took the place of what was typed, which now ends at [caret]. */
+    internal fun tookMatching(name: String, caret: Int) {
+        if (matchingFor?.tag == true) refusal.close(caret - name.length, name)
+        dismissMatching()
+    }
     var hasTree by mutableStateOf(folders.last() != null)
     var busy by mutableStateOf(false)
     val canGoBack get() = stack.isNotEmpty()
@@ -751,6 +764,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         status = if (note.version.isEmpty()) "New note" else "Saved"
         if (!keepPanel) closePanel()
         matching = emptyList()
+        if (other) refusal.clear()
         if (other || !keepPanel) {
             choices = emptyList()
             missingLink = null
@@ -1267,23 +1281,39 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (missing != found) missing = found
         }
     }
-    /** Candidates for the name after "[[". They keep their place until the next ones arrive. */
+    /** Candidates for the name after "[[" or the tag after "#". They keep their place until the next ones arrive. */
     private suspend fun suggest(text: String, offset: Int, path: String, rev: Long) {
-        val typed = if (mode == Mode.READ) null else linkQuery(text, offset)
+        val typing = if (mode == Mode.READ || cursor != cursorEnd) null else typedName(text, offset)
+        if (typing == null) { refusal.clear(); dismissMatching(); return }
+        val typed = typing.text
+        val start = offset - typed.length
         // Two brackets in code are no link, and Enter breaks the line there.
-        if (typed == null || structure.inCode(text, offset - typed.length - 2)) { dismissMatching(); return }
+        if (refusal.holds(start, typed) || structure.inCode(text, start - if (typing.tag) 1 else 2)) { dismissMatching(); return }
+        val found = if (typing.tag) tagsFor(text, offset, path) else linksFor(typed, text, offset, path)
+        if (revision != rev) return
+        // Esc came first, or the caret went somewhere else.
+        if (cursor != offset || cursor != cursorEnd || refusal.holds(start, typed)) { dismissMatching(); return }
+        if (typing != matchingFor) matchingIndex = 0
+        matchingIndex = matchingIndex.coerceIn(0, found.lastIndex.coerceAtLeast(0))
+        matchingFor = typing
+        matchingStart = start
+        matchingRevision = rev
+        matching = found
+    }
+    private suspend fun tagsFor(text: String, offset: Int, path: String): List<Candidate> {
+        // A line can be a whole chapter. The core looks at the last word of it.
+        val line = text.substring(maxOf(text.lastIndexOf('\n', offset - 1) + 1, offset - 200), offset)
+        return try { io { it.tagCandidates(line, path) } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { emptyList() }
+    }
+    private suspend fun linksFor(typed: String, text: String, offset: Int, path: String): List<Candidate> {
         // The core ranks notes, aliases and headings of any note identically on every OS.
         // A very long note uses its saved copy for its own headings.
         val row = inRow(text, offset) || structure.inTable(offset)
-        val found = try { io { it.linkCandidates(typed, path, text.takeIf { body -> body.length <= 200_000 }, row) } }
+        return try { io { it.linkCandidates(typed, path, text.takeIf { body -> body.length <= 200_000 }, row) } }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { emptyList() }.ifEmpty { listOfNotNull(newLink(typed)) }
-        if (revision != rev) return
-        if (typed != matchingQuery) matchingIndex = 0
-        matchingIndex = matchingIndex.coerceIn(0, found.lastIndex.coerceAtLeast(0))
-        matchingQuery = typed
-        matchingRevision = rev
-        matching = found
     }
     internal fun sortBy(value: SortOrder) {
         if (order == value) return

@@ -1317,7 +1317,8 @@ final class BridgeTests: XCTestCase {
             while !desk.annotationsReady && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
             return desk.structure.callouts.first
         }
-        var callout = try XCTUnwrap(try await open("海.md"))
+        var found = try await open("海.md")
+        var callout = try XCTUnwrap(found)
         XCTAssertEqual(desk.mode, .read)
         XCTAssertEqual(desk.selection.location, (text as NSString).range(of: "> [!tip]").location)
         XCTAssertTrue(desk.isClosed(callout))
@@ -1325,7 +1326,8 @@ final class BridgeTests: XCTestCase {
         XCTAssertFalse(desk.isClosed(callout))
         XCTAssertFalse(desk.dirty)
         _ = try await open("山.md")
-        callout = try XCTUnwrap(try await open("海.md"))
+        found = try await open("海.md")
+        callout = try XCTUnwrap(found)
         XCTAssertTrue(desk.isClosed(callout))
         desk.jump((text as NSString).range(of: "後").location)
         XCTAssertTrue(desk.isClosed(callout))

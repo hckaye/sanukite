@@ -1,7 +1,9 @@
 #requires -Version 7.4
-# Sign only the preview release. Gradle signs the debuggable APK with its own key.
+# Sign the preview release. Gradle signs the debuggable APK with the debug key of this computer.
+# -DebugKeyStore signs it again with the key of the earlier previews, for a build made elsewhere.
 param(
     [Parameter(Mandatory)][string]$KeyStore,
+    [string]$DebugKeyStore,
     [string]$BuildTools = "$env:ANDROID_HOME/build-tools/36.0.0"
 )
 $ErrorActionPreference = 'Stop'
@@ -25,7 +27,11 @@ foreach ($config in $packages.Keys) {
         throw "Expected the $config APK built with -PsanukitePreview=true"
     }
     $dest = "$out/Sanukite-Android-$config.apk"
-    if ($debugBuild) {
+    if ($debugBuild -and $DebugKeyStore) {
+        # The names and the password that the Android tools give every debug key.
+        & $signer sign --ks $DebugKeyStore --ks-key-alias androiddebugkey --ks-pass pass:android `
+            --v4-signing-enabled false --out $dest $source
+    } elseif ($debugBuild) {
         Copy-Item -LiteralPath $source -Destination $dest
     } else {
         & $signer sign --ks $KeyStore --ks-key-alias sanukite-preview --ks-pass env:SANUKITE_PREVIEW_PASSWORD `

@@ -1,6 +1,7 @@
 #requires -Version 7.4
 # Collect only the named client packages. A local build tree can contain past versions and test data.
-param([Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$')][string]$Version)
+param([Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$')][string]$Version,
+    [switch]$WithoutAndroid)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $dist = (Resolve-Path "$PSScriptRoot/../dist").Path
@@ -14,7 +15,7 @@ foreach ($config in 'Release','Debug') {
     $suffix = if ($config -eq 'Debug') { '-debug' } else { '' }
     $files["Sanukite-Windows-x64-$config.zip"] = "Sanukite-Windows-x64$suffix.zip"
     $files["Sanukite-Linux-x64-$config.tar.gz"] = "Sanukite-Linux-x64$suffix.tar.gz"
-    $files["Sanukite-Android-$config.apk"] = "android/Sanukite-Android-$config.apk"
+    if (!$WithoutAndroid) { $files["Sanukite-Android-$config.apk"] = "android/Sanukite-Android-$config.apk" }
     foreach ($name in "macOS-universal-$config.zip","iOS-arm64-$config-unsigned.ipa","iOS-Simulator-universal-$config.zip") {
         $files["Sanukite-$name"] = "apple/Sanukite-$name"
     }

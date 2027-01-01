@@ -23,6 +23,7 @@
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
                         <SolidColorBrush x:Key="MarkBrush" Color="#6BF5C542"/>
+                        <SolidColorBrush x:Key="InlineCodeBrush" Color="#141F2322"/>
                         <SolidColorBrush x:Key="FoundBrush" Color="#F5B83D"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="#7A4F01"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
@@ -49,6 +50,7 @@
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
                         <SolidColorBrush x:Key="MarkBrush" Color="#4DF5C542"/>
+                        <SolidColorBrush x:Key="InlineCodeBrush" Color="#14E6EBE9"/>
                         <SolidColorBrush x:Key="FoundBrush" Color="#7A5200"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="#F5D48B"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
@@ -75,6 +77,7 @@
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="MarkBrush" Color="{ThemeResource SystemColorHighlightColor}" Opacity="0.4"/>
+                        <SolidColorBrush x:Key="InlineCodeBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="FoundBrush" Color="{ThemeResource SystemColorHighlightColor}" Opacity="0.6"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="{ThemeResource SystemColorWindowColor}"/>
@@ -505,7 +508,7 @@
                     <Button x:Name="SendButton" Grid.Column="2" VerticalAlignment="Bottom" Click="SendOrStop" Content="{x:Bind local:UiText.Get('Send')}"/>
                 </Grid>
             </Grid>
-            <Border Grid.Row="4" x:Name="StatusBar" x:Load="False" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource RuleBrush}" Padding="12,3,12,3">
+            <Border Grid.Row="4" x:Name="StatusBar" x:Load="False" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource RuleBrush}" Padding="12,4,12,6">
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('AI panel  Ctrl+`')}"><TextBlock Text="AI" FontWeight="SemiBold"/></Button>

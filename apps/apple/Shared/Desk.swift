@@ -3023,9 +3023,7 @@ extension EditorLink {
         while !Task.isCancelled, syncPhase == .active, syncID == id {
             let left = syncTrouble.pause - syncedAt.duration(to: .now)
             if left <= .zero, canSyncAlone, !system.spare { sync() }
-            // Another sync can end meanwhile, and fail.
-            let rest: Duration = max(.seconds(3), min(left, .seconds(30)))
-            try? await Task.sleep(for: rest)
+            try? await Task.sleep(for: SyncTrouble.rest(left, spare: system.spare))
         }
     }
     func conflicts() {

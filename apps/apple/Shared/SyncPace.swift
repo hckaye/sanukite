@@ -9,6 +9,11 @@ struct SyncTrouble {
     private(set) var passes = false
     /// How long a window waits before it syncs again by itself.
     var pause: Duration { passes ? .seconds(30) : .seconds(90) }
+    /// How long it waits until it looks again whether that time is over. Another sync can end meanwhile, and fail. Where
+    /// nothing is to begin by itself, there is no hurry.
+    static func rest(_ left: Duration, spare: Bool) -> Duration {
+        spare ? .seconds(60) : max(.seconds(3), min(left, .seconds(30)))
+    }
     /// Whether a failure needs a notice. Every save tries again, so the same words come once, and a connection that is
     /// lost for now is left to the state above the text. Who asked for the sync gets an answer.
     mutating func tells(_ error: Error, asked: Bool) -> Bool {

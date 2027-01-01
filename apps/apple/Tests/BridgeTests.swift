@@ -4147,6 +4147,13 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.problem, "ほかのこと")
     }
 
+    func testTheLoopOfTheSyncsRestsLongWhereNoneIsToBegin() {
+        XCTAssertEqual(SyncTrouble.rest(.seconds(90), spare: false), .seconds(30))
+        XCTAssertEqual(SyncTrouble.rest(.seconds(12), spare: false), .seconds(12))
+        XCTAssertEqual(SyncTrouble.rest(.seconds(-5), spare: false), .seconds(3))
+        XCTAssertEqual(SyncTrouble.rest(.seconds(-5), spare: true), .seconds(60))
+    }
+
     func testTheChoicesForAVaultFollowItsFolder() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

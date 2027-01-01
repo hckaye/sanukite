@@ -90,6 +90,37 @@ class FolderChangesTest {
             assertEquals("kept", File(target, "first.md").readText())
         } finally { parent.deleteRecursively() }
     }
+    @Test fun anExportTakesWhatMovesWhileItRunsAndCanBeStopped() {
+        val root = Files.createTempDirectory("sanukite-export").toFile()
+        fun write(path: String, text: String) = File(root, path).run { parentFile!!.mkdirs(); writeText(text) }
+        try {
+            for (path in listOf("a.md", "work/b.md", "work/c.md", ".sanukite-1.new", ".hidden/d.md")) write(path, path)
+            File(root, "empty").mkdir()
+            val folders = mutableListOf<String>()
+            val copies = mutableMapOf<String, String>()
+            var still = true
+            val counts = mutableListOf<Pair<Int, Int>>()
+            eachFile(root, { done, all -> counts += done to all }, { folders += it }) { file, path ->
+                if (still) {
+                    still = false
+                    // Whoever writes meanwhile saves, makes and moves notes.
+                    write("a.md", "new")
+                    write("later/e.md", "later")
+                    check(File(root, "work").renameTo(File(root, "errands")))
+                }
+                copies[path] = file.readText()
+            }
+            assertEquals(mapOf("a.md" to "new", "errands/b.md" to "work/b.md", "errands/c.md" to "work/c.md", "later/e.md" to "later"), copies)
+            assertTrue(folders.size == folders.toSet().size && folders.containsAll(listOf("empty", "errands", "later")))
+            assertEquals(0 to 3, counts.first())
+            assertTrue(counts.all { it.first <= it.second })
+            var read = 0
+            assertThrows(CancellationException::class.java) {
+                verifiedCopy(-1, { ByteArray(200_000).inputStream().watched { if (read++ == 2) throw CancellationException() } },
+                    { ByteArrayOutputStream() }, { throw AssertionError() })
+            }
+        } finally { root.deleteRecursively() }
+    }
     @Test fun filtersUsingRustTypesAndKeepsTheOriginalAttachmentSuffix() {
         val types = setOf("jpg", "pdf", "mkv")
         assertTrue(managedPath("仕事/提出資料.PDF", types))

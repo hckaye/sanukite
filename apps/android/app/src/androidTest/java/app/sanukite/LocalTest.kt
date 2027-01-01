@@ -281,6 +281,12 @@ class LocalTest {
         assertEquals(listOf("#下書き"), db.linkCandidates("#下", "日記.md", "# 今日\n## 下書き\n").map { it.insert })
         assertEquals(listOf("#今日"), db.linkCandidates("#", "日記.md", null).map { it.insert })
 
+        save("旅.md", "#計画/夏休み #計画\n")
+        save("宿.md", "#計画\n")
+        assertEquals(listOf("計画" to "2", "計画/夏休み" to "1"), db.tagCandidates("今日は #計", "日記.md").map { it.insert to it.detail })
+        assertTrue("A complete one leaves Enter alone", db.tagCandidates("#計画", "日記.md").isEmpty())
+        assertTrue(db.tagCandidates("[議題](#計", "日記.md").isEmpty())
+
         val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0)
         png.inputStream().use { db.saveAttachment("添付/図.png", "", it, png.size.toLong(), null) }
         val found = db.attachment("図.png|300")

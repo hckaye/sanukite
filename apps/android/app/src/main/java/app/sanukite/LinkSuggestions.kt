@@ -18,7 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** The line of the caret in the pixels of the editor, and where the typed name of a link begins. */
+/** The line of the caret in the pixels of the editor, and where the typed name of a link or a tag begins. */
 internal data class LinkSpot(val x: Int, val top: Int, val bottom: Int)
 
 /** Where a list of this size goes: under the line, or over it when the keyboard leaves no room. */
@@ -44,7 +44,7 @@ internal fun LinkSuggestions(d: Desk, editor: NativeEditor) {
         val (x, y) = spot.place(list.width, list.height, constraints.maxWidth, constraints.maxHeight, gap)
         layout(constraints.maxWidth, constraints.maxHeight) { list.place(x, y) }
     }, shape = RoundedCornerShape(10.dp), color = color.surfaceContainerHigh, shadowElevation = 6.dp) {
-        val title = tr("Link suggestions")
+        val title = tr(if (d.matchingFor?.tag == true) "Tag suggestions" else "Link suggestions")
         Column(Modifier.widthIn(min = 160.dp, max = 320.dp).heightIn(max = 248.dp).width(IntrinsicSize.Max)
             .semantics { contentDescription = title }.verticalScroll(rememberScrollState()).padding(4.dp)) {
             d.matching.forEachIndexed { index, candidate ->
@@ -55,7 +55,7 @@ internal fun LinkSuggestions(d: Desk, editor: NativeEditor) {
                     .heightIn(min = 48.dp).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(candidate.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    // The folder or the note tells candidates of the same name apart.
+                    // The folder or the note tells candidates of the same name apart. A tag has its count there.
                     if (candidate.detail.isNotEmpty()) Text(candidate.detail, Modifier.widthIn(max = 130.dp), maxLines = 1,
                         overflow = TextOverflow.Ellipsis, color = color.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }

@@ -257,6 +257,12 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             it.getString("target") to note
         }
 
+    /** The tags that the one at the end of [line] can become, which is what stands before the caret. */
+    fun tagCandidates(line: String, path: String): List<Candidate> =
+        obj("tagCandidates", "line" to line, "path" to path).getJSONArray("tags").objects().map {
+            val tag = it.getString("tag")
+            Candidate(tag, "#$tag", it.getLong("count").toString())
+        }
     /** Notes, aliases and headings for the text typed after "[[", as a row of a [table] can hold them. Unsaved [text]
      *  supplies own headings. */
     fun linkCandidates(query: String, path: String, text: String?, table: Boolean = false): List<Candidate> {

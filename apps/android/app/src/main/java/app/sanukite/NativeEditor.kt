@@ -732,7 +732,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             // A caret that moves without an edit leaves the link that the candidates are for.
             // An edit moves the caret first and reports its change right after.
             if (desk.matching.isNotEmpty()) post {
-                if (desk.settledMatching && (hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery))
+                if (desk.settledMatching && (hasSelection() || typedName(text, selectionStart) != desk.matchingFor))
                     desk.dismissMatching()
             }
         }
@@ -1527,20 +1527,21 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     }
     /** Inserts a candidate only while the caret still follows the text it was ranked for. */
     fun complete(candidate: Candidate): Boolean {
-        if (showing == Mode.READ || hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery) return false
+        if (showing == Mode.READ || hasSelection() || typedName(text, selectionStart) != desk.matchingFor) return false
         settle()
-        val link = completedLink(text, selectionStart, candidate.insert, rowAt(selectionStart)) ?: return false
+        val link = completed(text, selectionStart, candidate.insert, rowAt(selectionStart)) ?: return false
         requestFocus()
         text.replace(link.start, link.end, link.value)
         setSelection((link.start + link.value.length).coerceAtMost(length()))
+        desk.tookMatching(link.value, selectionStart)
         snapshot(immediate = false)
         return true
     }
-    /** Follows the caret while candidates for a link are open. */
+    /** Follows the caret while candidates for a link or a tag are open. */
     fun locateLink() {
         linkSpot = if (desk.matching.isEmpty()) null else layout?.let { lines ->
             val caret = selectionStart
-            val typed = linkQuery(text, caret) ?: return@let null
+            val typed = typedName(text, caret)?.text ?: return@let null
             val line = lines.getLineForOffset(caret)
             val start = caret - typed.length
             // A name that wrapped continues at the start of the next line.
@@ -1553,7 +1554,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** The line with the caret in the pixels of the view, where someone writes, for a notice that must not cover it. */
     internal var caretLine by mutableStateOf<IntRange?>(null)
         private set
-    private val watched get() = writer == null && (desk.news != null || desk.attaching)
+    private val watched get() = writer == null && (desk.news != null || desk.underway)
     internal fun locateCaret() {
         val lines = layout
         caretLine = if (lines == null || !isFocused || showing == Mode.READ || selectionEnd < 0) null else {
@@ -1574,7 +1575,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                     announceForAccessibility(desk.matching[desk.matchingIndex].label)
                     return true
                 }
-                KeyEvent.KEYCODE_ESCAPE -> { desk.dismissMatching(); return true }
+                KeyEvent.KEYCODE_ESCAPE -> { desk.refuseMatching(); return true }
             }
         }
         if (showing == Mode.READ && desk.panel == Panel.CLOSED && walk(keyCode, event)) return true

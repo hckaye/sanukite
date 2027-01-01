@@ -43,9 +43,9 @@ internal fun noticeTop(height: Int, room: Int, line: IntRange?): Int {
 @Composable
 internal fun BoxScope.PassingNotices(d: Desk, editor: NativeEditor? = null) {
     val news = d.news
-    if (news == null && !d.attaching) return
+    if (news == null && !d.underway) return
     val color = MaterialTheme.colorScheme
-    LaunchedEffect(news, d.attaching) { editor?.locateCaret() }
+    LaunchedEffect(news, d.underway) { editor?.locateCaret() }
     val place = if (editor == null) Modifier.align(Alignment.BottomCenter) else Modifier.layout { measurable, space ->
         val notice = measurable.measure(space.copy(minWidth = 0, minHeight = 0))
         layout(space.maxWidth, space.maxHeight) {
@@ -55,13 +55,27 @@ internal fun BoxScope.PassingNotices(d: Desk, editor: NativeEditor? = null) {
     Surface(place.padding(12.dp).widthIn(max = 560.dp), shape = MaterialTheme.shapes.medium,
         color = color.surfaceContainerHighest, contentColor = color.onSurface, shadowElevation = 6.dp) {
         Column {
-            if (d.attaching) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(tr("Attaching…"), Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite })
-            }
+            if (d.attaching) Underway(tr("Attaching…"))
+            if (d.makingPdf) Underway(tr("Exporting…"))
+            d.exported?.let { (done, all) -> Underway(tr("Exporting vault…"), done, all, d::stopExport) }
             if (news != null) NoticeLine(news, d.busy, LiveRegionMode.Polite) { d.news = null }
         }
+    }
+}
+
+/** What goes on beside the page, with the number of files where it is known and a way to [stop] it where there is one. */
+@Composable
+private fun Underway(words: String, done: Int = 0, all: Int = 0, stop: (() -> Unit)? = null) {
+    if (all == 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+    else LinearProgressIndicator(progress = { done.toFloat() / all }, modifier = Modifier.fillMaxWidth())
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            // A screen reader tells the words once and not every number.
+            Text(words, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            if (all > 0) Text(tr("{0} of {1} files", done, all), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (stop != null) TextButton(stop) { Text(tr("Stop")) }
     }
 }
 

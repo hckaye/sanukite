@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
@@ -160,7 +161,8 @@ class Folders(private val context: Context) {
         }
         return known
     }
-    fun copyIn(uri: Uri, live: Boolean): Pair<Bridge, String> {
+    /** [step] hears how many files are copied, and of how many. It can end it by throwing, and then nothing is left of it. */
+    fun copyIn(uri: Uri, live: Boolean, step: (Int, Int) -> Unit): Pair<Bridge, String> {
         val tree = selected(uri)
         if (live) requireWritable(tree)
         val parent = vaultHome(context)
@@ -169,20 +171,25 @@ class Folders(private val context: Context) {
         val name = folderVault(title, vaults)
         val target = File(parent, name)
         check(target.parentFile == parent && !linked(name))
-        val files = inventory(uri)
+        val files = inventory(uri) { step(0, 0) }
+        val all = files.count { !it.directory }
+        var done = 0
         importVault(target) { stage ->
             val versions = if (live) baseline(name).edit().clear() else null
             val seen = if (live) stamps(name).edit().clear() else null
             for (file in files) {
+                step(done, all)
                 val dest = File(stage, file.path)
                 check(dest.canonicalFile == dest.absoluteFile && !dest.exists())
                 if (file.directory) {
                     check(dest.mkdir())
                 } else {
-                    val hex = verifiedCopy(file.length, { checkNotNull(resolver.openInputStream(file.uri)) },
+                    val hex = verifiedCopy(file.length,
+                        { checkNotNull(resolver.openInputStream(file.uri)).watched { step(done, all) } },
                         dest::outputStream, dest::inputStream)
                     versions?.putString(file.path, "$hex|$hex")
                     seen?.putString(file.path, file.stamp)
+                    done++
                 }
             }
             remember(uri, live)
@@ -572,7 +579,9 @@ class Folders(private val context: Context) {
         }
     }
 
-    fun export(uri: Uri, bridge: Bridge): String {
+    /** Copies all files into a new folder and returns its name. Writing can go on meanwhile, as a save puts a whole new file in the
+     *  place of the old one. [step] hears how many are done, and of how many. When it throws, the new folder goes again. */
+    fun export(uri: Uri, bridge: Bridge, step: (Int, Int) -> Unit): String {
         val tree = selected(uri)
         check(tree.canWrite() && flags(tree) and Document.FLAG_DIR_SUPPORTS_CREATE != 0) { tr("No write permission.") }
         trees.getString("folder/" + bridge.name, null)?.let {
@@ -584,23 +593,25 @@ class Folders(private val context: Context) {
             check(created.name == child) { tr("The destination changed the file name or contents.") }
             return created
         }
-        fun copy(dir: File, into: DocumentFile) {
-            for (file in checkNotNull(dir.listFiles())) {
-                if (file.name.startsWith('.')) continue
-                check(file.canonicalFile == file.absoluteFile)
-                if (file.isDirectory) copy(file, directory(into, file.name))
-                else {
-                    val target = checkNotNull(into.createFile("application/octet-stream", file.name))
-                    check(target.name == file.name) { tr("The destination changed the file name or contents.") }
-                    verifiedCopy(file.length(), file::inputStream,
-                        { checkNotNull(resolver.openOutputStream(target.uri, "w")) },
-                        { checkNotNull(resolver.openInputStream(target.uri)) })
-                }
-            }
-        }
         val folder = directory(tree, name)
+        val places = hashMapOf("" to folder)
+        fun above(path: String) = places.getValue(path.substringBeforeLast('/', ""))
+        var count = 0 to 0
         try {
-            copy(bridge.vault, folder)
+            eachFile(bridge.vault, { done, all -> count = done to all; step(done, all) },
+                { path -> places[path] = directory(above(path), path.substringAfterLast('/')) }) { file, path ->
+                // The file is open before it has a place there. It can be gone by now.
+                var target: Uri? = null
+                verifiedCopy(-1, { file.inputStream().watched { step(count.first, count.second) } }, {
+                    val made = checkNotNull(above(path).createFile("application/octet-stream", file.name))
+                    check(made.name == file.name) { tr("The destination changed the file name or contents.") }
+                    target = made.uri
+                    checkNotNull(resolver.openOutputStream(made.uri, "w"))
+                }, { checkNotNull(resolver.openInputStream(checkNotNull(target))) })
+            }
+        } catch (stop: CancellationException) {
+            check(runCatching { folder.delete() }.getOrDefault(false)) { tr("Export incomplete. Check {0}.", name) }
+            throw stop
         } catch (error: Exception) {
             throw IllegalStateException(tr("Export incomplete. Check {0}.", name), error)
         }

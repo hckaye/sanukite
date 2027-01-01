@@ -197,6 +197,29 @@ class EditingTest {
         assertNull(linkQuery("[[a", 9))
     }
 
+    @Test fun aTagIsCompletedBehindItsSignAndALinkComesFirst() {
+        fun typed(text: String) = typedName(text, text.length)
+        assertEquals(Typed("計画/夏", tag = true), typed("今日 #計画/夏"))
+        assertEquals(Typed("会議#議", tag = false), typed("[[会議#議"))
+        for (text in listOf("今日", "#", "# 題", "#計画 続き", "#計画\n", "[[会議]] #")) assertNull(text, typed(text))
+        fun taken(before: String, tag: String) = completed(before, before.length, tag)
+            ?.let { before.replaceRange(it.start, it.end, it.value) }
+        assertEquals("今日 #計画/夏休み", taken("今日 #計", "計画/夏休み"))
+        assertEquals("[[会議]]", taken("[[会", "会議"))
+        assertNull(taken("計", "計画"))
+    }
+    @Test fun aListThatWasClosedStaysClosedUntilTheNextLinkOrTag() {
+        val refusal = Refusal()
+        assertFalse(refusal.holds(3, "計"))
+        refusal.close(3)
+        assertTrue(refusal.holds(3, "計") && refusal.holds(3, "計画"))
+        assertFalse(refusal.holds(20, "計"))
+        assertFalse("It was forgotten meanwhile", refusal.holds(3, "計画"))
+        refusal.close(3, "計画")
+        assertTrue(refusal.holds(3, "計画"))
+        assertFalse("A tag can go on below the one that was taken", refusal.holds(3, "計画/"))
+    }
+
     @Test fun onlySupportedAttachmentTargetsLeaveTheNoteResolver() {
         assertEquals("png", linkExtension("添付/図.PNG|300"))
         assertEquals("pdf", linkExtension("資料.pdf#page=2"))

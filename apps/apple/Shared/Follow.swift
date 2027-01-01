@@ -52,6 +52,12 @@ extension Desk {
         keepReading(page?.replacing(range, with: value))
         return true
     }
+    /// The task of the line with the caret, and nothing else.
+    func tickTask() {
+        takeWord()
+        guard panel == nil, annotationsReady, let box = structure.box(onLineOf: selection.location, in: source as NSString) else { return }
+        _ = toggleTask(at: box)
+    }
     /// The link at the caret, or the task of its line, or the title of a callout that folds.
     func toggleOrFollow() {
         takeWord()

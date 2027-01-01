@@ -202,8 +202,10 @@ final class BridgeTests: XCTestCase {
             "Insert Template…", "Properties", "Tags", "Graph", "Unlinked Mentions",
             "Find in Note", "Replace", "Next Match", "Previous Match",
             "Bold", "Italic", "Strikethrough", "Inline Code", "Plain Text", "Heading 1", "Heading 2", "Heading 3",
-            "Numbered List", "Bulleted List", "Insert Task", "Quote", "Code Block", "Table", "Horizontal Line", "Web Link",
-            "Insert Link", "Attach File…", "Add Photo…", "Toggle Task",
+            "Numbered List", "Bulleted List", "Insert Task", "Quote", "Code Block", "Table",
+            "Insert Row Above", "Insert Row Below", "Delete Row", "Insert Column Before", "Insert Column After", "Delete Column",
+            "Align Left", "Align Center", "Align Right", "Horizontal Line", "Web Link",
+            "Insert Link", "Attach File…", "Add Photo…", "Toggle Task", "Move Line Up", "Move Line Down",
             "Save", "Rename…", "Move to…", "Duplicate", "Copy Link", "Copy Path", "Share Text…", "Share File…",
             "Export as PDF…", "Delete…",
             "Next Tab", "Previous Tab", "Move Tab Left", "Move Tab Right", "Pin Tab", "Close Other Tabs", "All Open Tabs",
@@ -304,6 +306,108 @@ final class BridgeTests: XCTestCase {
         let row = try tab("1")
         XCTAssertEqual(text.replacingCharacters(in: row.range, with: row.replacement),
                        "前🌙\n\n| 名 | 数 |\n|--|--|\n| 海 | 1 |\n|  |  |\n\n後")
+    }
+
+    @MainActor
+    func testRowsAndColumnsOfATableChangeInOneStep() throws {
+        let desk = Desk(), editor = InsertRecorder()
+        desk.ready = true
+        desk.editor = editor
+        func change(_ step: TableStep, at word: String, in text: NSString) -> String? {
+            editor.edits = []
+            guard desk.format(step.rawValue, at: NSRange(location: text.range(of: word).location, length: 0), in: text) else { return nil }
+            XCTAssertEqual(editor.edits.count, 1)
+            return editor.edits.first.map { text.replacingCharacters(in: $0.range, with: $0.replacement) }
+        }
+        // All of a long table comes along, whichever row has the caret.
+        let rows = (0..<3000).map { "| 行\($0) | \($0) |" }.joined(separator: "\n")
+        let long = "前🌙\n\n| 名 | 数 |\n| --- | --- |\n\(rows)\n\n後" as NSString
+        XCTAssertEqual(change(.alignRight, at: " 2999 |", in: long), long.replacingOccurrences(of: "| --- | --- |", with: "| --- | --: |"))
+        XCTAssertEqual(change(.rowDelete, at: "行2999", in: long), long.replacingOccurrences(of: "\n| 行2999 | 2999 |", with: ""))
+        let small = "| 名 |\n| --- |\n| 海 |" as NSString
+        XCTAssertNil(change(.columnDelete, at: "海", in: small))
+        XCTAssertNil(change(.rowBelow, at: "本", in: "本文"))
+
+        XCTAssertEqual(TableStep.groups.flatMap { $0 }, TableStep.allCases)
+        for step in TableStep.allCases { XCTAssertNotNil(AppLanguage.japanese[step.name], step.name) }
+    }
+
+    @MainActor
+    func testTheCaretTellsWhichTableAndWhichTaskACommandIsAbout() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let source = "前🌙\n\n| 名 | 数 |\n|--|--|\n| 海 | 1 |\n\n- [ ] [[旅]]へ\n- [x] 後" as NSString
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "a.md", "text": source as String, "version": ""])
+        desk.ready = true
+        desk.go("a.md")
+        try await waitForDesk(desk)
+        let view = UITextView(usingTextLayoutManager: true), editor = Editor.Coordinator(desk, preview: false)
+        view.text = source as String
+        editor.view = view
+        editor.document = desk.document
+        editor.buffer.observe(view.textStorage)
+        desk.editor = editor
+        func settle() async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !desk.annotationsReady && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(desk.annotationsReady)
+        }
+        try await settle()
+        for (word, inside) in [("前", false), ("名", true), ("海 | 1", true), ("数 |\n|--|--|\n| 海 | 1 |\n\n-", false), ("後", false)] {
+            desk.selection = source.range(of: word)
+            XCTAssertEqual(desk.inTable, inside, word)
+        }
+        // The key for a task alone leaves the link on its line where it is.
+        desk.selection = NSRange(location: source.range(of: "旅").location, length: 0)
+        view.selectedRange = desk.selection
+        desk.tickTask()
+        XCTAssertEqual(desk.note.path, "a.md")
+        XCTAssertEqual(desk.source, source.replacingOccurrences(of: "- [ ]", with: "- [x]"))
+        try await settle()
+        desk.tickTask()
+        XCTAssertEqual(desk.source, source as String)
+        try await settle()
+        desk.selection = NSRange(location: 0, length: 0)
+        view.selectedRange = desk.selection
+        desk.tickTask()
+        XCTAssertEqual(desk.source, source as String)
+    }
+
+    @MainActor
+    func testLinesChangePlacesWithTheirNeighbours() {
+        let desk = Desk(), editor = InsertRecorder()
+        desk.ready = true
+        desk.editor = editor
+        func move(_ action: String, _ selection: String, in text: NSString) -> String? {
+            editor.edits = []
+            guard desk.format(action, at: text.range(of: selection), in: text), let edit = editor.edits.first else { return nil }
+            let result = text.replacingCharacters(in: edit.range, with: edit.replacement) as NSString
+            XCTAssertEqual(result.substring(with: edit.selection), selection)
+            return result as String
+        }
+        XCTAssertEqual(move("lineDown", "海", in: "空\n海🌙\n山\n川"), "空\n山\n海🌙\n川")
+        XCTAssertEqual(move("lineUp", "海\n山", in: "空\n\n海\n山\n"), "空\n海\n山\n\n")
+        XCTAssertEqual(move("lineUp", "二", in: "1. 一\n2. 二"), "1. 二\n2. 一")
+        XCTAssertNil(move("lineUp", "空", in: "空\n海"))
+        // Behind the line break at the end there is no line to change places with.
+        XCTAssertNil(move("lineDown", "海", in: "空\n海\n"))
+    }
+
+    @MainActor
+    func testTabCountsTheItemsBelowOn() {
+        let desk = Desk(), editor = InsertRecorder(), text = "1. 一\n2. 二\n3. 三\n4. 四\n\n後" as NSString
+        desk.ready = true
+        desk.editor = editor
+        XCTAssertTrue(desk.format("indent", at: NSRange(location: text.range(of: "二").location, length: 0), in: text))
+        let edit = editor.edits.first
+        XCTAssertEqual(edit.map { text.replacingCharacters(in: $0.range, with: $0.replacement) }, "1. 一\n    1. 二\n2. 三\n3. 四\n\n後")
     }
 
     @MainActor
@@ -742,6 +846,11 @@ final class BridgeTests: XCTestCase {
         // The second key of a task stands in the menu only, and belongs to no other command.
         XCTAssertEqual(preferences.menuKey(.task)?.key.character, "l")
         XCTAssertEqual(preferences.assign(AppCommand.task.usual, to: "Graph"), tr("Choose a different shortcut."))
+        // So does the one that only ticks, until a command gets it.
+        XCTAssertTrue(preferences.isFree(.tick))
+        XCTAssertNil(preferences.assign(.tick, to: "Tags"))
+        XCTAssertFalse(preferences.isFree(.tick))
+        XCTAssertEqual(AppCommand.lineUp.usual.label + AppCommand.lineDown.usual.label, "⌥⌘↑⌥⌘↓")
         // A key that was given to a command under its former name stays with it.
         defaults.set(try JSONEncoder().encode(["Task List": key, "Toggle a Task or Follow a Link": KeyChord.none]), forKey: "shortcuts")
         XCTAssertEqual(EditorPreferences(defaults: defaults).keys, ["Insert Task": key, "Toggle Task": KeyChord.none])

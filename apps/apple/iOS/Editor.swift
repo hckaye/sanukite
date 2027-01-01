@@ -63,6 +63,15 @@ private final class NoteTextView: UITextView {
         ownKeys += NoteStyle.allCases.compactMap { style in
             own(preferences.chord(for: style.name), style.name, #selector(applyFormat(_:)), style.rawValue)
         }
+        for (command, action) in [(AppCommand.lineUp, "lineUp"), (AppCommand.lineDown, "lineDown")] {
+            if let key = own(preferences.chord(for: command.rawValue), command.rawValue, #selector(applyFormat(_:)), action) { ownKeys.append(key) }
+        }
+        if preferences.isFree(.tick) {
+            // Without a name, since the list that the system shows has the command already.
+            let key = UIKeyCommand(title: "", action: #selector(tickTask), input: KeyChord.tick.key, modifierFlags: KeyChord.tick.flags)
+            key.wantsPriorityOverSystemBehavior = true
+            ownKeys.append(key)
+        }
         ownKeys += [own(KeyChord("\t", .shift), "Outdent", #selector(applyFormat(_:)), "outdent"),
                     own(preferences.chord(for: AppCommand.toggle.rawValue), AppCommand.toggle.rawValue, #selector(followOrTick), "")]
             .compactMap { $0 }
@@ -112,6 +121,7 @@ private final class NoteTextView: UITextView {
         if let desk, !sources.isEmpty { desk.attach(sources) } else { super.paste(sender) }
     }
     @objc private func followOrTick() { desk?.toggleOrFollow() }
+    @objc private func tickTask() { desk?.tickTask() }
     @objc private func changeSize(_ command: UIKeyCommand) {
         if let steps = command.propertyList as? Int { resize?(steps) }
     }
@@ -503,6 +513,19 @@ struct Editor: UIViewRepresentable {
                 guard let self, self.desk.document == page else { return }
                 self.desk.attach(sources, at: place)
             }
+        }
+        /// The rows and columns of the table with the caret, in the menu of the text.
+        func textView(_ editor: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard reading == nil, !preview, desk.editor === self, editor.markedTextRange == nil, desk.inTable else { return nil }
+            let groups = TableStep.groups.map { group in
+                UIMenu(options: .displayInline, children: group.map { step in
+                    UIAction(title: tr(step.name)) { [weak self] _ in self?.desk.format(step.rawValue) }
+                })
+            }
+            var items = suggestedActions
+            // Behind the group with Cut and Copy.
+            items.insert(UIMenu(title: tr("Table"), children: groups), at: min(1, items.count))
+            return UIMenu(children: items)
         }
         // Tab accepts the chosen link candidate or indents, and Return goes on with a list. Any other
         // input passes through.

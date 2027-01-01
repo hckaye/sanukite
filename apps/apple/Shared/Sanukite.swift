@@ -168,6 +168,8 @@ struct WorkspaceCommands: Commands {
                 item(.link)
                 item(.toggle)
                 item(.task)
+                item(.lineUp).disabled(desk?.mode == .read)
+                item(.lineDown).disabled(desk?.mode == .read)
                 item(.attach)
                 Divider()
             }.disabled(desk == nil)

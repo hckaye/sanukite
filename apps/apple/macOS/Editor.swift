@@ -15,6 +15,8 @@ private final class NoteTextView: NSTextView {
     var fold: ((Int) -> Bool)?
     /// A click on a drawn block, with or without Command. Whether it was taken.
     var press: ((NSPoint, Bool) -> Bool)?
+    /// Ticks the task at the caret. False where the key for it belongs to another command.
+    var tick: (() -> Bool)?
     /// The keyboard came to the text or left it.
     var focusMoved: (() -> Void)?
     /// Brings a match of the search to its place on the page.
@@ -130,6 +132,12 @@ private final class NoteTextView: NSTextView {
         else { super.scrollRangeToVisible(range) }
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command, window?.firstResponder === self,
+           event.characters(byApplyingModifiers: .command)?.lowercased() == KeyChord.tick.key, !hasMarkedText(),
+           tick?() == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
     override func keyDown(with event: NSEvent) {
         let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let step = event.keyCode == 48 ? (keys == .shift ? -1 : 1) : 0
@@ -194,6 +202,11 @@ struct Editor: NSViewRepresentable {
         editor.touch = { [weak coordinator = context.coordinator] in coordinator?.touch(at: $0) ?? false }
         editor.fold = { [weak coordinator = context.coordinator] step in
             (step == 0 ? coordinator?.turnChosenFold() : coordinator?.stepFold(step)) ?? false
+        }
+        editor.tick = { [weak preferences = self.preferences, weak desk = self.desk] in
+            guard let preferences, let desk, preferences.isFree(.tick) else { return false }
+            desk.tickTask()
+            return true
         }
         if !preview && reading == nil {
             editor.press = { [weak coordinator = context.coordinator] in coordinator?.press(at: $0, command: $1) ?? false }
@@ -381,6 +394,33 @@ struct Editor: NSViewRepresentable {
             // After a click the page stays as it is.
             if NSApp.currentEvent?.type == .keyDown { hold.followCaret() }
             turnMarks()
+        }
+        /// The rows and columns of the table with the caret, in the menu of the text. The system may bring the same
+        /// menu again, with what was added the last time.
+        func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+            let own = NSUserInterfaceItemIdentifier("table")
+            for item in menu.items where item.identifier == own { menu.removeItem(item) }
+            guard reading == nil, !preview, desk.editor === self, !view.hasMarkedText(), desk.inTable else { return menu }
+            let steps = NSMenu(title: tr("Table"))
+            for group in TableStep.groups {
+                if steps.numberOfItems > 0 { steps.addItem(.separator()) }
+                for step in group {
+                    let item = NSMenuItem(title: tr(step.name), action: #selector(changeTable(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = step.rawValue
+                    steps.addItem(item)
+                }
+            }
+            let table = NSMenuItem(title: tr("Table"), action: nil, keyEquivalent: ""), line = NSMenuItem.separator()
+            table.submenu = steps
+            for (place, item) in [table, line].enumerated() {
+                item.identifier = own
+                menu.insertItem(item, at: place)
+            }
+            return menu
+        }
+        @objc func changeTable(_ item: NSMenuItem) {
+            if let step = item.representedObject as? String { desk.format(step) }
         }
         // The keys of the open link candidates. Otherwise the text view handles them itself.
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {

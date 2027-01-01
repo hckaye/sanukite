@@ -62,7 +62,12 @@ extension Desk {
             while busy && waits() { try? await Task.sleep(for: .milliseconds(50)) }
             guard waits() else { return }
             if let place {
-                guard let found = try? await current.get(Note.self, "read", ["path": place]) else { return }
+                let found: Note
+                do { found = try await current.get(Note.self, "read", ["path": place]) }
+                catch {
+                    if waits() { tellUnread(place, error.localizedDescription) }
+                    return
+                }
                 let looks = await self.looks(of: found)
                 guard waits() else { return }
                 if place != last.path {
@@ -89,6 +94,10 @@ extension Desk {
                 try await self.bringBack(kept, at: last, tab: tab, pinned: fixed)
             }
         }
+    }
+    /// The vault is open, and only the note of the last time is not.
+    func tellUnread(_ path: String, _ reason: String) {
+        problem = tr("“{0}” couldn’t be opened. {1}", VaultEntry(path: path, kind: .note).title, reason)
     }
     func tellMove(from old: String, to next: String) {
         let old = VaultEntry(path: old, kind: .note), new = VaultEntry(path: next, kind: .note)

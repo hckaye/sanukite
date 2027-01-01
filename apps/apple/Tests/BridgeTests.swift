@@ -3896,6 +3896,39 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testALastNoteThatCannotBeReadDoesNotKeepItsFolderClosed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([0x82, 0xa0]).write(to: root.appendingPathComponent("読めない.md"))
+        try Data("本文".utf8).write(to: root.appendingPathComponent("旅.md"))
+        // A folder of somewhere else needs an access that the system of the test may not give.
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        for selected in access ? [false, true] : [false] {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(Data([7]), forKey: "folder")
+            defaults.set(try JSONEncoder().encode(Position(path: "読めない.md", index: 0, scroll: 0)), forKey: "position." + root.path)
+            let desk = Desk(defaults: defaults) { _, _ in Core(root: root, external: false, selected: selected) }
+            func check(_ step: String) {
+                XCTAssertEqual(desk.core.root, root, step)
+                XCTAssertTrue(desk.ready && desk.note.version.isEmpty && desk.source.isEmpty && !desk.folderWaits, step)
+                XCTAssertTrue(desk.problem.contains("読めない") && desk.problem.contains("UTF-8"), step + desk.problem)
+                XCTAssertNil(desk.panel, step)
+            }
+            await desk.start()
+            check("start")
+            try await waitForDesk(desk, inventory: true)
+            check("list")
+            desk.reconnect()
+            try await waitForDesk(desk, inventory: true)
+            check("reconnect")
+        }
+    }
+
+    @MainActor
     func testExplicitReconnectSupersedesPendingStartup() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

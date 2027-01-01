@@ -97,6 +97,8 @@ private struct VaultSnapshot {
     let note: Note?
     /// The note of the last time is gone from its place.
     let lost: Bool
+    /// Why the note of the last time cannot be read although it is there.
+    let unread: String?
 
     init(_ core: Core, defaults: UserDefaults, automatic: Bool) throws {
         self.core = core
@@ -107,17 +109,20 @@ private struct VaultSnapshot {
             try? JSONDecoder().decode(Position.self, from: $0)
         }
         position = saved
-        if let position = saved {
-            let read = { try core.decoded(Note.self, "read", ["path": position.path]) }
-            // The folder opens without a note that another app or device has deleted or moved. It is looked for then.
-            lost = core.lacks(position.path)
-            if lost { note = nil }
-            else if automatic && core.selectedFolder { note = try read() }
-            else { note = try? read() }
-        } else {
-            note = nil
-            lost = false
+        // The folder opens without a note that another app or device has deleted or moved. It is looked for then.
+        let gone = saved.map { core.lacks($0.path) } ?? false
+        var found: Note?, reason: String?
+        if let saved, !gone {
+            do { found = try core.decoded(Note.self, "read", ["path": saved.path]) }
+            catch {
+                // One note does not keep its folder closed. At the start, a folder that fails itself does not open.
+                if automatic && core.selectedFolder { _ = try core.process("movedFrom") }
+                reason = error.localizedDescription
+            }
         }
+        note = found
+        lost = gone
+        unread = reason
     }
 }
 
@@ -740,11 +745,12 @@ extension EditorLink {
         news = nil
         draftsSought = false
         show(previous ?? untitled(), at: previous == nil ? nil : saved)
-        if previous == nil && !automatic && next.selectedFolder { panel = .library }
+        if previous == nil && snapshot.unread == nil && !automatic && next.selectedFolder { panel = .library }
         refreshLibrary()
         loadVaults(opened: bookmark)
         if syncPhase == .checking { restoreSync() }
         if snapshot.lost, let saved { seekLast(saved) }
+        if let reason = snapshot.unread, let saved { tellUnread(saved.path, reason) }
     }
     func choose(_ url: URL, osSync: Bool) {
         transition(leaving: true) { try await self.open(Core(root: url, external: osSync, selected: true)) }

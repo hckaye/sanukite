@@ -74,12 +74,14 @@ private fun NoticeLine(notice: Notice, busy: Boolean, region: LiveRegionMode, cl
     }
 }
 
-/** Takes news away after a while, and later for people who asked Android for more time. */
+/** Takes news away after a while, and later for people who asked Android for more time. The time begins once the app is in
+ *  [front], where somebody can read them. */
 @Composable
-internal fun FadeNews(d: Desk) {
+internal fun FadeNews(d: Desk, front: Boolean) {
     val patience = LocalAccessibilityManager.current
-    LaunchedEffect(d.news) {
+    LaunchedEffect(d.news, front) {
         val shown = d.news ?: return@LaunchedEffect
+        if (!front) return@LaunchedEffect
         val usual = if (shown.action == null) 6_000L else 12_000L
         delay(patience?.calculateRecommendedTimeoutMillis(usual, containsText = true,
             containsControls = shown.action != null) ?: usual)

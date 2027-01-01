@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
             }
             AppTheme(dark, desk.strong) {
                 Surface(Modifier.fillMaxSize()) { Workspace(desk, editor, store) }
+                FadeNews(desk, foreground)
                 LaunchedEffect(foreground, desk.canTransfer, desk.provider, desk.vaultName) {
                     if (foreground) desk.watch()
                 }
@@ -404,7 +405,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val embeds = readingEmbeds(d)
     val pictures = readingPictures(d)
     PdfReady(d)
-    FadeNews(d)
     Writing(editor)
     fun checked(run: () -> Unit) {
         editor.settle()

@@ -501,7 +501,8 @@ struct Workspace: View {
             if desk.panel == nil && !desk.problem.isEmpty { Notice(desk: desk) }
             foot
         }
-        .background(Color.page)
+        // Also behind the keyboard and the search bar of the system above it.
+        .background { Color.page.ignoresSafeArea() }
         #if os(iOS)
         .modifier(KeyboardWatch(open: $keyboard))
         .toolbar(hidesBar ? .hidden : .automatic, for: .navigationBar)
@@ -605,7 +606,7 @@ private struct HeadingList: View {
     private let row: CGFloat = 28, title: CGFloat = 34
     #else
     @ScaledMetric private var row: CGFloat = 44
-    @ScaledMetric private var title: CGFloat = 56
+    @ScaledMetric private var title: CGFloat = 74
     #endif
 
     var body: some View {

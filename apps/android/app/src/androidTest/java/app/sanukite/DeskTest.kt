@@ -214,6 +214,10 @@ class DeskTest {
             action { desk.back() }
             action { desk.trash("$renamed/$copy.md") }
             assertEquals("$renamed/朝.md", onMain { desk.note.path })
+            action { desk.closeTab() }
+            assertTrue(onMain { "$renamed/朝.md" !in desk.tabs && "$renamed/朝.md" !in desk.pinned })
+            action { desk.reopenTab() }
+            assertTrue("A tab comes back pinned", onMain { desk.note.path == "$renamed/朝.md" && "$renamed/朝.md" in desk.pinned })
             action { desk.trash() }
             assertTrue(onMain { "$renamed/朝.md" !in desk.pinned })
             action { desk.deleteFolder(renamed) }

@@ -38,7 +38,7 @@ data class Position(val path: String, val offset: Int, val scroll: Int, val end:
                     val search: SearchPosition? = null, val blank: Boolean = false, val place: Spot? = null,
                     /** Where the tab stood before it was closed. */
                     val tab: Int = -1,
-                    /** That it was pinned when its file was gone. */
+                    /** That it was pinned then. */
                     val pin: Boolean = false)
 
 class Desk(private val app: Application) : AndroidViewModel(app) {
@@ -640,7 +640,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     /** Closes the tab of a note whose file is gone. Once it is back, the tab can be opened again. */
     private fun vanish(path: String) {
-        rememberClosed(path, pin = path in pinned)
+        rememberClosed(path)
         saveTabs()
     }
     private var tabSearch: Job? = null
@@ -1062,9 +1062,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         tabPositions.remove(path)
         pinned = pinned - path
     }
-    private fun rememberClosed(path: String, pin: Boolean = false) {
+    private fun rememberClosed(path: String) {
         if (path !in tabs) return
-        keepClosed((tabPositions[path] ?: Position(path, 0, 0)).copy(tab = tabs.indexOf(path), pin = pin))
+        keepClosed((tabPositions[path] ?: Position(path, 0, 0)).copy(tab = tabs.indexOf(path), pin = path in pinned))
         forgetTab(path)
     }
     private fun keepClosed(tab: Position) {

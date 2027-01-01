@@ -523,7 +523,7 @@ wait "$client" 2>/dev/null || :
 client=
 mkdir -p links "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/mime" "$XDG_CONFIG_HOME"
 printf '# Far heading\n' > links/destination.md
-printf 'See [[destination]]\n' > links/first.md
+printf 'See [[destination]]\n\n#harvest\n' > links/first.md
 printf 'Also [[destination]] here\n' > links/second.md
 cp notes/pixel.png links/pixel.png
 # The desktop of this test knows one type and one program for it. The program records the
@@ -566,6 +566,16 @@ xdotool key Return Tab
 xdotool type --delay 50 two
 # The empty item goes one level up first, then the list ends.
 xdotool key Return Return Return
+echo 'Completing a tag with Tab, and breaking the line with Enter after Escape'
+xdotool type --delay 50 '#harv'
+sleep 2
+xdotool key Tab Return
+xdotool type --delay 50 '#harv'
+sleep 2
+xdotool key Escape
+xdotool type --delay 50 e
+sleep 1
+xdotool key Return
 echo 'Opening an attachment with the program the desktop names for its type'
 xdotool type --delay 50 '![[pixel.png]]'
 xdotool key ctrl+s
@@ -576,6 +586,8 @@ grep -Fxq '[[destination]]' "$note"
 grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
 grep -Fxq -- '- one' "$note"
 grep -Fxq -- '    - two' "$note"
+grep -Fxq '#harvest' "$note"
+grep -Fxq '#harve' "$note"
 grep -Fxq '![[pixel.png]]' "$note"
 test ! -e opened
 xdotool key Left ctrl+Return
@@ -966,10 +978,11 @@ await kept '"show_count":false'
 setting 'character count' space
 await kept '"show_count":true'
 echo 'Changing the keys of a command, being told of a clash, and taking them back'
-# The first Escape takes the word about the clash away.
+# The first Escape gives up the keys.
 setting 'suggested changes' space ctrl+b Escape
 if kept '"changes":'; then echo 'Two commands got the same keys'; exit 1; fi
-setting 'suggested changes' space ctrl+shift+5
+# After a clash the button waits for other keys.
+setting 'suggested changes' space ctrl+b ctrl+shift+5
 await kept '"changes":"<Ctrl><Shift>5"'
 xdotool key ctrl+shift+5
 await focused '^Suggested changes$'

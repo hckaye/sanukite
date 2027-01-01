@@ -8,23 +8,69 @@ namespace Sanukite.Desktop;
 // What happens to text that cannot be saved, and how the window closes.
 public sealed partial class Workspace
 {
-    // The timers and the Save command say why it failed and offer the way out.
-    private async Task SaveOrTell(bool finished)
+    // The timers and the Save command say why it failed and offer the way out. The timers say the same
+    // reason once, and nothing where the change of another program was told.
+    private async Task SaveOrTell(bool finished, bool asked = true)
     {
         try { await Save(finished); }
         catch (Exception error) when (dirty && !composing)
         {
-            saveProblem = Tr("Could not save: {0}", error.Message);
-            Message(saveProblem, InfoBarSeverity.Error, Tr("Save as another note…"), SaveAsAnother);
+            SaveAgainSoon();
+            if (asked || waitingExternal == null && error.Message != toldReason) Tell(Tr("Could not save: {0}", error.Message), error.Message, InfoBarSeverity.Error);
         }
     }
-    // What the notice says about the open note while it cannot be saved. It goes once the note is saved.
-    private string? saveProblem;
+    private void Tell(string words, string reason, InfoBarSeverity severity)
+    {
+        (saveProblem, toldReason) = (words, reason);
+        Message(words, severity, Tr("Save as another note…"), SaveAsAnother);
+    }
+    // A program that held the file lets it go, and a drive comes back.
+    private void SaveAgainSoon() { if (!closing && !closed) Schedule(autosave, 5000); }
+    // What the notice says about the open note while it cannot be saved, and the reason that it was
+    // told for. The notice goes once the note is saved.
+    private string? saveProblem, toldReason;
     private void ForgetProblem()
     {
+        toldReason = null;
         if (saveProblem is not { } words) return;
         saveProblem = null;
         CloseNotice(words);
+    }
+    private void SaveWorked()
+    {
+        // The draft that a failed save left is gone, and its button with it.
+        if (blockedReason != null) Guard(CheckDrafts);
+        blockedReason = waitingExternal = null;
+        ForgetProblem();
+    }
+
+    // Saves over the version that the text began with. When another program or device changed other
+    // lines of it meanwhile, the file gets both changes.
+    // Joined when the file then says more than the note does.
+    private static async Task<(Note Saved, bool Joined)> SaveOrJoin(Vault owner, Note before, Note note)
+    {
+        try { return (await owner.Save(note), false); }
+        catch (IOException problem) when (problem is not TemporaryException)
+        {
+            Note joined;
+            try
+            {
+                joined = await owner.Call<Note>("saveMerged", new()
+                    { ["path"] = note.Path, ["version"] = note.Version, ["base"] = before.Text, ["text"] = note.Text });
+            }
+            // The first answer says why.
+            catch (IOException) { throw problem; }
+            // The first try left the text as a draft of the earlier version.
+            try { await ForgetDraft(owner, note); }
+            catch (IOException) { }
+            return (joined, joined.Text != note.Text);
+        }
+    }
+    private static async Task ForgetDraft(Vault owner, Note note)
+    {
+        foreach (var draft in await owner.Call<Revision[]>("drafts"))
+            if (draft.Path == note.Path && draft.Version == note.Version && draft.Text == note.Text)
+                await owner.Run("discard", new() { ["id"] = draft.Id });
     }
 
     private async Task SaveAsAnother()
@@ -42,9 +88,7 @@ public sealed partial class Workspace
         var old = current!;
         string text = Source();
         await CopyRevision(text);
-        foreach (var draft in await vault.Call<Revision[]>("drafts"))
-            if (draft.Path == old.Path && draft.Version == old.Version && draft.Text == text)
-                await vault.Run("discard", new() { ["id"] = draft.Id });
+        await ForgetDraft(vault, old with { Text = text });
         await CheckDrafts();
     }
 
@@ -96,7 +140,11 @@ public sealed partial class Workspace
         if (here) dirty = true;
         string words = Tr("Could not save: {0}", reason) + "\n" +
             Tr("Your text is kept as a draft on this device. It is under “Drafts and history”.");
-        if (here) saveProblem = words;
+        if (here)
+        {
+            (saveProblem, toldReason) = (words, reason);
+            SaveAgainSoon();
+        }
         // In another vault its drafts cannot be seen.
         if (owner == vault) Message(words, InfoBarSeverity.Error, Tr("Review"), Versions);
         else Message(words, InfoBarSeverity.Error);

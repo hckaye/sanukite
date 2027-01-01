@@ -592,7 +592,7 @@ public sealed partial class Workspace
         {
             var text = new TextBlock
             {
-                Text = row.Kind switch { "local" => "− ", "remote" => "+ ", "gap" => "⋯ ", _ => "   " } + row.Text,
+                Text = row.Kind switch { "local" => "− ", "remote" => "+ ", "gap" => "⋯ ", _ => "   " } + LongLines.Brief(row.Text),
                 TextWrapping = TextWrapping.Wrap, Padding = new Thickness(6, 1, 6, 1),
                 Opacity = row.Kind == "gap" ? .7 : 1
             };

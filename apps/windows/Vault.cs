@@ -151,7 +151,10 @@ internal record Erased(bool Complete, string? Note = null);
 internal record ResourceId(string Id);
 internal record Attached(string Path);
 internal record Candidate(string Insert, string Label, string Detail, string Kind);
-internal record AttachmentFile(string Path, string Type, long Size, string File);
+// The version is there when it is asked for. Without one no copy of the file can be kept.
+internal record AttachmentFile(string Path, string Type, long Size, string File, string? Version = null);
+// A note that was deleted, or an attachment, which has a size in place of a text.
+internal record Missing(string Path, string? Text, string Version, long Size = 0);
 
 public sealed record Row(string Path, string Title, string Detail = "", int Depth = 0,
     bool IsFolder = false, bool Closed = false, bool Source = false, bool Bookmarked = false)
@@ -162,16 +165,20 @@ public sealed record Row(string Path, string Title, string Detail = "", int Dept
     public string Lead { get; init; } = "";
     public string Found { get; init; } = "";
     public string Tail { get; init; } = "";
-    public bool Attachment => !IsFolder && !Source && !Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
-    public bool Editable => !Source && !Attachment;
-    public string Glyph => Bookmarked ? "\uE735" : Attachment ? "\uE723" : IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
+    // The line that tells how many attachments a folder has, when it has nothing else and the list
+    // leaves them out. Its path is one that no file has.
+    public bool Unlisted { get; init; }
+    public const string UnlistedName = "/\u0002";
+    public bool Attachment => !IsFolder && !Source && !Unlisted && !Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+    public bool Editable => !Source && !Unlisted;
+    public string Glyph => Bookmarked ? "\uE735" : Attachment && Workspace.IsPicture(Path) ? "\uE8B9" : Attachment || Unlisted ? "\uE723" : IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
     // The whole place of an entry. A note is called by its name.
-    public string Hint => !IsFolder && !Source && !Attachment ? Path[..^3] : Path;
+    public string Hint => Unlisted ? Tr("Show attachments") : !IsFolder && !Source && !Attachment ? Path[..^3] : Path;
     public Thickness Indent => new(Math.Min(80, Depth * 14), 0, 0, 0);
     public Visibility Details => Detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     // The name of the row for a screen reader.
     public override string ToString() => IsFolder ? $"{Title}  {(Closed ? Tr("Collapsed folder") : Tr("Expanded folder"))}"
-        : string.Join("  ", new[] { Title, Place.Trim(), Detail }.Where(part => part.Length > 0));
+        : string.Join("  ", new[] { Title, Place.Trim(), Detail, Unlisted ? Tr("Show attachments") : "" }.Where(part => part.Length > 0));
 }
 
 internal sealed class Vault(string root)
@@ -191,12 +198,26 @@ internal sealed class Vault(string root)
 
     // A provider-backed path may block even in Directory.Exists. Probe it on
     // the pool and never let a late read change the active editor by itself.
-    public Task<Note?> FirstNote(string? active, bool create = false) => Task.Run(async () =>
+    // When only the last note is gone, a tab beside it opens in its place, or else the first note.
+    public Task<Note?> FirstNote(VaultSession? last, bool create = false)
     {
-        if (create) Directory.CreateDirectory(Root);
-        else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Check the vault folder."));
-        return active == null ? null : await Read(active);
-    });
+        string? active = last?.Active;
+        string[] tabs = last == null ? [] : [.. last.Tabs];
+        return Task.Run(async () =>
+        {
+            if (create) Directory.CreateDirectory(Root);
+            else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Check the vault folder."));
+            if (active == null) return null;
+            bool There(string path) => File.Exists(Path.Combine(Root, path));
+            try { return await Read(active); }
+            catch (IOException) when (!There(active)) { }
+            int index = Array.IndexOf(tabs, active);
+            var beside = tabs.Skip(index + 1).Concat(tabs.Take(Math.Max(0, index)).Reverse())
+                .FirstOrDefault(tab => tab.EndsWith(".md", StringComparison.OrdinalIgnoreCase) && There(tab));
+            beside ??= (await Call<string[]>("list")).FirstOrDefault();
+            return beside == null ? null : await Read(beside);
+        });
+    }
 
     // Move JSON serialization, FFI, disk and network requests off the dispatcher.
     // Every result is owned by Rust until copied and released with sanukite_free.
@@ -442,6 +463,8 @@ internal sealed class VaultSession
     public Dictionary<string, string> Merges { get; set; } = [];
     public bool NewNoteInFolder { get; set; }
     public FileOrder? Order { get; set; }
+    // The list has the attachments among the notes.
+    public bool ShowAttachments { get; set; }
     public string AttachmentFolder { get; set; } = Tr("Attachments");
     public string? Peer { get; set; }
     public string? Provider { get; set; }
@@ -477,8 +500,8 @@ internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>
         else root = settings.Vaults.FirstOrDefault(v => !v.Hidden)?.Root;
         bool create = !Workspace.IsSmoke && root == null;
         if (create) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Sanukite");
-        var active = settings.Vaults.FirstOrDefault(s => s.Root == root)?.Active;
-        return new(settings, root, root == null ? null : new Vault(root).FirstNote(active, create));
+        var last = settings.Vaults.FirstOrDefault(s => s.Root == root);
+        return new(settings, root, root == null ? null : new Vault(root).FirstNote(last, create));
     }
 }
 

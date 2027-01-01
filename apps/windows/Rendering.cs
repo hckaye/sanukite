@@ -341,7 +341,7 @@ public sealed partial class Workspace
         int caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
         CountSoon();
         if (Finding) Locate(0, select: false);
-        UpdateCompletions(text, caret);
+        Guard(() => UpdateCompletions(text, caret));
         if (parsedAt != tick || parsed == null)
         {
             var result = await ParseNow(text, tick);
@@ -603,7 +603,7 @@ public sealed partial class Workspace
         var doc = Editor.TextDocument;
         double width = page.Width;
         var pieces = LivePieces(text, near, start, end, formula => FittingFormula(formula, width, page) != null, absent);
-        if (pieces.Count == 0) return false;
+        if (pieces.Count == 0 || pieces.Any(piece => LongLines.Data(piece.Text, 0, piece.Text.Length) != null)) return false;
         doc.GetRange(start, start + 1).GetRect(OnPage, out var top, out _);
         doc.GetRange(end - 1, end).GetRect(OnPage, out var bottom, out _);
         doc.GetRange(pieces[0].Start, pieces[0].Start + 1).GetRect(OnPage, out var head, out _);
@@ -763,7 +763,7 @@ public sealed partial class Workspace
             // An embedded note or picture stands as its name.
             if (!table && parsed.Embeds.FirstOrDefault(e => e.Start == at && e.End <= end) is { } embed)
             {
-                pieces.Add(new(at, text[embed.Name.Start..embed.Name.End], look with { Accent = true }, true, false, Skip: embed.Name.Start - at));
+                pieces.Add(new(at, EmbedName(text, embed), look with { Accent = true }, true, false, Skip: embed.Name.Start - at));
                 if (absent != null && parsed.Links.FirstOrDefault(l => l.Start == at) is { } lost && absent.Contains(lost.Target))
                     pieces.Add(new(embed.End, "  " + Tr("Image not found."), new Look() with { Muted = true }, false, false, Added: true));
                 at = embed.End;
@@ -784,7 +784,16 @@ public sealed partial class Workspace
         }
         // The marks of a quote and the fences of code are hidden also where nothing else stands.
         if (pieces.Count == 0 && (quote || block || properties)) pieces.Add(new(start, "", default, false, false));
-        return properties && hidden.Length == 0 && pieces.All(p => p.Look == default) ? [] : pieces;
+        return properties && hidden.Length == 0 && pieces.All(p => p.Look == default && p.Text != "•") ? [] : pieces;
+    }
+
+    // A picture that is written into the note itself has no file. Its kind is its name.
+    private static string EmbedName(string text, Embed embed)
+    {
+        int address = text.IndexOf("](data:", embed.Start, embed.End - embed.Start, StringComparison.OrdinalIgnoreCase) + 7;
+        if (address < 7 || embed.Name.Start < address) return text[embed.Name.Start..embed.Name.End];
+        int kind = text.AsSpan(address, embed.End - address).IndexOfAny(";,)");
+        return kind > 0 ? text[address..(address + Math.Min(kind, 60))] : "data";
     }
 
     private Run LiveRun(Piece piece, Link[] links)
@@ -1184,7 +1193,7 @@ public sealed partial class Workspace
         var accent = Themed("JadeBrush");
         var links = doc.Links.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Target);
         var web = doc.Web.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Address);
-        var names = doc.Embeds.DistinctBy(e => e.Start).ToDictionary(e => e.Start, e => text[e.Name.Start..e.Name.End]);
+        var names = doc.Embeds.DistinctBy(e => e.Start).ToDictionary(e => e.Start, e => EmbedName(text, e));
         // Comments and the lines of closed callouts are left out. Every callout of an embedded note is open.
         var titles = embeds == null ? [] : FoldsOf(text, doc);
         if (embeds != null) previewFolds = titles;
@@ -1258,6 +1267,16 @@ public sealed partial class Workspace
             return result.ToString();
         }
 
+        // Words without looks, and without the letters of a picture among them.
+        void Plain(int from, int to, Look look)
+        {
+            foreach (var (start, end, cut) in LongLines.Parts(text, from, to))
+            {
+                Write(start, text.AsSpan(start, end - start), look);
+                if (cut) Write(end, "…", look);
+            }
+        }
+
         bool fresh = true, divided = false;
         while (at < text.Length && pieces++ < 20_000)
         {
@@ -1272,6 +1291,7 @@ public sealed partial class Workspace
                 at = gone[skipped].End;
                 continue;
             }
+            bool begins = fresh;
             if (fresh)
             {
                 double left = inset + LineMargin(open);
@@ -1285,9 +1305,16 @@ public sealed partial class Workspace
                     else previewAreas[callouts[span]] = previewAreas[callouts[span]] with { Last = rich };
                 }
             }
+            if (begins && LineEnd(text, at) is var stop && stop - at > LongLines.Most)
+            {
+                Plain(at, stop, default);
+                at = stop;
+                continue;
+            }
             var look = Look.Of(open);
             marking = look.Mark;
             if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
+                !found.Rows.Any(row => row.Any(cell => cell.Text.Length > LongLines.Most)) &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
                 Place(at, new InlineUIContainer { Child = TableView(found) });
@@ -1392,11 +1419,12 @@ public sealed partial class Workspace
             if (skipped < gone.Length) end = Math.Min(end, gone[skipped].Start);
             // The name of a kind that stands as a title.
             bool capital = open.Any(s => s.Kind == "titlecase" && s.Start == position);
-            Write(at, capital ? Capital(text[at..end]) : text.AsSpan(at, end - at), look);
+            if (capital) Write(at, Capital(text[at..end]), look);
+            else Plain(at, end, look);
             at = end;
         }
         if (margin < 0) Begin(inset);
-        if (at < text.Length) { Flush(); style = default; Write(at, text.AsSpan(at), default); }
+        if (at < text.Length) { Flush(); style = default; Plain(at, text.Length, default); }
         Flush();
         return page;
     }
@@ -1495,6 +1523,18 @@ public sealed partial class Workspace
         if (LinkAt(Editor.TextDocument.Selection.StartPosition, behind: true) is { } open) { Guard(open); return true; }
         var (first, last) = SelectedLines();
         if (prefs.Mode == "live" && folds.FirstOrDefault(fold => fold.Title == first) is { } fold) { TurnFold(fold, reading: false); return true; }
+        return TickLine();
+    }
+    // Ticks the task in the line of the caret, also where a link stands at the caret.
+    private bool TickLine()
+    {
+        if (!CanEdit) return false;
+        if (parsedAt != serial || parsed == null)
+        {
+            Guard(async () => { await Render(); if (parsedAt == serial && parsed != null) TickLine(); });
+            return true;
+        }
+        var (first, last) = SelectedLines();
         if (parsed.Within(first, last).FirstOrDefault(s => s.Kind == "task") is not { } task) return false;
         ToggleTask(task.Start, serial);
         return true;
@@ -1503,6 +1543,7 @@ public sealed partial class Workspace
     // Formats handed to a Windows decoder for inline display. HEIC, AVIF and WebP need
     // the matching Windows image extension; without it the attachment link remains.
     private static readonly HashSet<string> InlineImages = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif", "svg"];
+    internal static bool IsPicture(string path) => InlineImages.Contains(TargetType(path));
     private static string TargetName(string target) => target.Split('|')[0].Split('#')[0].Split('/')[^1];
     private static string TargetType(string target)
     {
@@ -1662,9 +1703,47 @@ public sealed partial class Workspace
         }
         return await owner.Call<Candidate[]>("linkCandidates", request);
     }
+    private async Task<Candidate[]> NamesFor(Vault owner, string text, int start, int caret)
+    {
+        string typed = text[start..caret].Trim();
+        try
+        {
+            var found = await LinkCandidates(owner, text, start, caret);
+            // A link can come before its note. A click on it makes the note.
+            return found.Length > 0 || typed.Length == 0 || typed.Contains('#') ? found
+                : [new(typed, Tr("Link to a new note: {0}", typed), "", "new")];
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { return []; }
+    }
+    // Whether the names in the list are those for the letters before the caret.
+    private bool NamesFit => Editor.TextDocument.Selection is var caret && candidatesAt == (caret.StartPosition, serial) &&
+        caret.EndPosition == caret.StartPosition;
+    // Whether the caret still stands behind the brackets that the list belongs to.
+    private bool InName()
+    {
+        int caret = Editor.TextDocument.Selection.StartPosition;
+        return linkStart >= 0 && caret >= linkStart && caret - linkStart < 180 && Words(linkStart, caret).IndexOfAny(['\n', ']', '[', '|']) < 0;
+    }
+    // The letters came faster than their names. The key takes the first of those that belong to
+    // them, or does what it does without a list.
+    private async Task CompleteNewest(VirtualKey key)
+    {
+        var (owner, text, tick, caret) = (vault, Snapshot(), serial, Editor.TextDocument.Selection.StartPosition);
+        int start = LinkQueryStart(text, caret);
+        var found = start < 0 ? [] : await NamesFor(owner, text, start, caret);
+        if (owner != vault || tick != serial || !CanEdit || Editor.TextDocument.Selection.StartPosition != caret) return;
+        if (found.Length > 0)
+        {
+            linkStart = start;
+            Complete(found[0].Insert);
+            return;
+        }
+        CloseCompletions();
+        if (!EditKey(key)) Insert(key == VirtualKey.Tab ? "\t" : "\n");
+    }
     // Names are offered to someone who writes one. A caret that only passes a link, or Undo, asks for none.
     private bool suggests, undoing;
-    private async void UpdateCompletions(string text, int caret)
+    private async Task UpdateCompletions(string text, int caret)
     {
         int start = !suggests || composing || Editor.FocusState == FocusState.Unfocused ||
             Editor.TextDocument.Selection.EndPosition != Editor.TextDocument.Selection.StartPosition ? -1 : LinkQueryStart(text, caret);
@@ -1672,15 +1751,7 @@ public sealed partial class Workspace
         int ticket = ++completionTicket;
         long tick = serial;
         var owner = vault;
-        Candidate[] found;
-        string typed = text[start..caret].Trim();
-        try
-        {
-            found = await LinkCandidates(owner, text, start, caret);
-            // A link can come before its note. A click on it makes the note.
-            if (found.Length == 0 && typed.Length > 0 && !typed.Contains('#')) found = [new(typed, Tr("Link to a new note: {0}", typed), "", "new")];
-        }
-        catch (Exception e) when (e is IOException or InvalidOperationException) { found = []; }
+        var found = await NamesFor(owner, text, start, caret);
         if (ticket != completionTicket || owner != vault || composing || closed) return;
         if (found.Length == 0) { CloseCompletions(); return; }
         linkStart = start;
@@ -1698,7 +1769,7 @@ public sealed partial class Workspace
         int start = linkStart, end = Editor.TextDocument.Selection.StartPosition;
         CloseCompletions();
         var text = Source();
-        if (start < 2 || end < start || text.Length < end || text[(start - 2)..start] != "[[") return;
+        if (start < 2 || LinkQueryStart(text, end) != start) return;
         var (stop, words) = Completion(text, end, chosen);
         Editor.TextDocument.Selection.SetRange(start, stop);
         Insert(words);
@@ -1726,8 +1797,11 @@ public sealed partial class Workspace
     {
         landing = null;
         suggests = false;
-        if (!CanEdit || parsedAt != serial || parsed == null) return;
         var point = e.GetCurrentPoint(Editor);
+        // The menu of the text is about the place where it opens.
+        if (point.Properties.IsRightButtonPressed && CanEdit && CharacterAt(point.Position) is var place &&
+            Editor.TextDocument.Selection is var chosen && (place < chosen.StartPosition || place > chosen.EndPosition)) chosen.SetRange(place, place);
+        if (!CanEdit || parsedAt != serial || parsed == null) return;
         if (!point.Properties.IsLeftButtonPressed) return;
         if (!IsKeyDown(VirtualKey.Control))
         {
@@ -1759,6 +1833,7 @@ public sealed partial class Workspace
         if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown ||
             candidates.Length == 0 && e.Key is VirtualKey.Up or VirtualKey.Down) suggests = false;
         undoing = e.Key is VirtualKey.Z or VirtualKey.Y && IsKeyDown(VirtualKey.Control);
+        if (candidates.Length > 0 && !NamesFit && !InName()) CloseCompletions();
         // Ctrl+Enter follows the link, whatever is offered for it.
         if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control))
         {
@@ -1776,8 +1851,12 @@ public sealed partial class Workspace
                 if (Completions.SelectedItem is FrameworkElement row) Announce(Completions, AutomationProperties.GetName(row));
                 e.Handled = true;
             }
-            if (e.Key is VirtualKey.Tab or VirtualKey.Enter && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected)
-            { Complete(selected.Insert); e.Handled = true; }
+            if (e.Key is VirtualKey.Tab or VirtualKey.Enter)
+            {
+                e.Handled = true;
+                if (NamesFit && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected) Complete(selected.Insert);
+                else Guard(() => CompleteNewest(e.Key));
+            }
         }
         else if (e.Key == VirtualKey.Escape) e.Handled = StepBack();
         else if (EditKey(e.Key)) e.Handled = true;

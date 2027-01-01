@@ -24,9 +24,9 @@ public sealed partial class Workspace
         Grid? Box(string words) => InlineStyles.Children.OfType<Grid>().FirstOrDefault(box => box.Tag is DrawnWords line && line.Text.Contains(words));
         await Until(async () => { await Render(); return parsedAt == serial && Box("最初の") != null; }, "Live preview of marked words");
         List<Piece> Pieces(string line) => LivePieces(text, parsed!, At(line), At(line) + line.Length);
-        check(Pieces("tags: [海]") is [{ Text: "tags", Look.Muted: true }, { Text: ": [海]" } value] && value.Look == default &&
-            LivePieces(text, parsed!, 0, 3) is [{ Text: "" }] && Pieces("  - a").Count == 0 && liveFrames.Count == 0,
-            "The names of the properties are muted, and nothing makes a block of code of them");
+        check(Pieces("tags: [海]") is [{ Text: "tags", Look.Muted: true }, { Text: ": " } sign, { Text: "海" } value] && sign.Look == default && value.Look == default &&
+            LivePieces(text, parsed!, 0, 3) is [{ Text: "" }] && Pieces("  - a") is [{ Text: "•" }, { Text: " a" }] && liveFrames.Count == 0,
+            "The names of the properties are muted, brackets and dashes are left out, and nothing makes a block of code of them");
         check(string.Concat(Pieces("最初の ==印の **太字**== と").Select(p => p.Look.Mark ? $"<{p.Text}>" : p.Text)) == "最初の <印の ><太字> と",
             "The signs around marked words are hidden");
         InlineStyles.UpdateLayout();

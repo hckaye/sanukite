@@ -235,7 +235,7 @@ public sealed partial class Workspace
             else
             {
                 var paragraph = new Paragraph();
-                paragraph.Inlines.Add(new Run { Text = page.SelectedIndex switch { 0 => Tr("Loading…"), 1 => item.Before, 2 => actual, _ => item.After } });
+                paragraph.Inlines.Add(new Run { Text = page.SelectedIndex switch { 0 => Tr("Loading…"), 1 => LongLines.Brief(item.Before), 2 => LongLines.Brief(actual), _ => LongLines.Brief(item.After) } });
                 text.Blocks.Clear();
                 text.Blocks.Add(paragraph);
                 detail.Content = text;

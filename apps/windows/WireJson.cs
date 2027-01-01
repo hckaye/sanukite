@@ -43,6 +43,7 @@ namespace Sanukite.Desktop;
 [JsonSerializable(typeof(Attached))]
 [JsonSerializable(typeof(Candidate[]))]
 [JsonSerializable(typeof(AttachmentFile))]
+[JsonSerializable(typeof(Missing))]
 [JsonSerializable(typeof(AppInfo))]
 [JsonSerializable(typeof(AppAsset))]
 [JsonSerializable(typeof(AppState))]

@@ -537,7 +537,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun show(value: Note, position: Position? = null, heading: String? = null, keepPanel: Boolean = false) {
         idle?.cancel()
         captureJob?.cancel()
-        if (value.path != note.path) {
+        val other = value.path != note.path
+        if (other) {
+            goal = null
             findOpen = false
             writing = value.version.isEmpty()
             liveNotes.clear()
@@ -546,7 +548,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         vaultAge++
         wanted = -1
         // Another program or device changed the open note. The caret and the page stay at their words.
-        val same = ready && value.path == note.path && value.text != source
+        val same = ready && !other && value.text != source
         val (start, end, line) = listOf(position?.offset ?: afterProperties(value.text), position?.end ?: position?.offset ?: afterProperties(value.text),
             position?.place?.line ?: 0).let { if (same && position != null) carried(source, value.text, it) else it }
         edit.load(value.text)
@@ -562,9 +564,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         status = if (note.version.isEmpty()) "New note" else "Saved"
         if (!keepPanel) closePanel()
         matching = emptyList()
-        choices = emptyList()
-        missingLink = null
-        structure = Structure(emptyList(), emptyList(), emptyList())
+        if (other || !keepPanel) {
+            choices = emptyList()
+            missingLink = null
+        }
+        if (other) {
+            // The same note keeps the looks that it has until the new text was read.
+            structure = Structure(emptyList(), emptyList(), emptyList())
+        }
         hand()
         persist()
         analyze(heading)
@@ -617,6 +624,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     fun changed(held: Long, start: Int, removed: Int, inserted: Int, length: Int): Boolean {
         if (!edit.changed(held, start, removed, inserted, length)) return false
         dirty = true
+        goal = null
         status = "Editing"
         idle?.cancel()
         captureJob?.cancel()
@@ -693,11 +701,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val rev = revision
         status = "Saving"
         try {
-            val saved = io {
-                if (base.version.isEmpty()) it.saveNew(base.path, text, finished)
-                else it.obj("save", "path" to base.path, "version" to base.version, "text" to text).note()
+            val (saved, joined) = io {
+                if (base.version.isEmpty()) it.saveNew(base.path, text, finished) to false else it.save(base, text)
             }
             if (base.path != note.path) return
+            val whole = edit.captured(rev)
+            if (joined && !whole) {
+                // What was typed meanwhile goes on from the text that was sent. The next save joins it as well.
+                note = base.copy(text = text)
+                return
+            }
             if (saved.version.isEmpty()) {
                 if (edit.captured(rev)) {
                     dirty = text.isNotBlank()
@@ -710,9 +723,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 named = base.path to saved.path
                 texts.move(base.path, saved.path)
             }
-            note = saved
+            // The lines that changed elsewhere come into the text like any change from outside.
+            if (joined && saved.text != text) show(saved, current, keepPanel = true) else note = saved
             persist()
-            if (edit.captured(rev)) {
+            if (whole) {
                 dirty = false
                 status = "Saved"
                 if (linked) sync()
@@ -753,7 +767,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             val base = note.path
             try {
                 serial.withLock {
-                    try { save() }
+                    try {
+                        // Keys that come while the text is saved are saved as well.
+                        var rounds = 0
+                        do {
+                            if (rounds > 0) settle()
+                            save()
+                        } while (dirty && ++rounds < 5)
+                    }
                     catch (error: Unsaved) {
                         if (!leaving || !error.drafted) throw error
                         left = error
@@ -947,6 +968,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         panel = Panel.CLOSED
     }
 
+    /** Where someone wanted to go while the text was still being read. */
+    private var goal: ((List<Heading>) -> Unit)? = null
+    /** Goes to the heading at a place of the outline. While the text is being read, the outline is that of the text before. */
+    fun visit(at: Int) {
+        val known = structure.outline
+        if (annotationsReady) known.getOrNull(at)?.let { jump(it.start) }
+        else goal = { now -> now.again(known, at)?.let { jump(it.start) } }
+    }
+
     private fun analyze(heading: String? = null) {
         analysis?.cancel()
         val text = source
@@ -968,6 +998,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (wanted >= 0) unfold(wanted)
                 wanted = -1
                 checkLinks()
+                goal?.let {
+                    goal = null
+                    it(parsed.outline)
+                }
             }
             if (heading != null) {
                 followHeading(heading, remember = false)
@@ -1288,8 +1322,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
     private fun followHeading(title: String, remember: Boolean = true) {
+        if (!annotationsReady) {
+            goal = { followHeading(title, remember) }
+            return
+        }
         val heading = structure.outline.firstOrNull { it.title.equals(title, true) }
-        if (heading != null && annotationsReady) jump(heading.start, remember) else problem = tr("Heading not found.")
+        if (heading != null) jump(heading.start, remember) else problem = tr("Heading not found.")
     }
     /** Hands an address to the browser or the mail program. Nothing of it was loaded before. */
     fun openWeb(address: String) {
@@ -1658,7 +1696,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (linked) sync()
     }
     fun rename(path: String, origin: String = note.path, folder: Boolean = false,
-               undoable: Boolean = true, done: () -> Unit = {}): Unit = transition {
+               undoable: Boolean = true, withdrawn: List<String> = emptyList(), done: () -> Unit = {}): Unit = transition {
         val from = if (folder) origin else settled(origin)
         check(!external) { tr("Rename the file in the original folder, then import it again.") }
         val to = if (folder) path else notePath(path)
@@ -1669,6 +1707,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 base == null -> db.obj("moveFolder", "path" to from, "to" to to)
                 base.version.isEmpty() -> db.obj("save", "path" to to, "version" to "", "text" to base.text)
                 else -> db.obj("rename", "path" to from, "version" to base.version, "to" to to, "suggestLinks" to true)
+            }.also {
+                // Those that were approved meanwhile are no longer there to be withdrawn.
+                for (id in withdrawn) runCatching { db.run("reject", "id" to id) }
             }
         }
         done()
@@ -1707,7 +1748,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }, tr("Undo")) {
             // The changes to links that wait for approval belong to the new name.
             if (panel == Panel.REVIEW) closePanel()
-            rename(from, to, folder, undoable = false)
+            rename(from, to, folder, undoable = false, withdrawn = suggested.map { it.id })
         }
         if (skipped > 0) problem = if (skipped == 1) tr("Links couldn’t be updated in 1 file.")
             else tr("Links couldn’t be updated in {0} files.", skipped)
@@ -1836,7 +1877,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (accept) {
             val value = io { it.obj("approve", "id" to id).note() }
             lastApproved = id
-            show(value, current)
+            showChanged(value)
         } else io { it.run("reject", "id" to id) }
         countChanges()
         proposal = null
@@ -1844,8 +1885,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun undoCommand() = transition {
         val id = checkNotNull(lastApproved)
-        show(io { it.obj("undo", "id" to id).note() }, current)
+        showChanged(io { it.obj("undo", "id" to id).note() })
         lastApproved = null
+    }
+    /** Shows a note that a command changed. The caret stays at its words, or where the note was left when another one is
+     *  open. */
+    private fun showChanged(value: Note) {
+        if (value.path == note.path) { show(value, current); return }
+        rememberVisit()
+        show(value, tabPositions[value.path])
     }
     /** Puts new changes before the person. Nothing is written until they are approved. */
     private fun offer(changes: List<Proposal>) {
@@ -2105,9 +2153,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (create) vaultNameProblem(name)?.let { error(it) }
         switch(Bridge(app, name))
     }
-    private suspend fun switch(next: Bridge, first: String? = null) {
+    /** What was just saved reaches the opened folder first. */
+    private suspend fun leaveFolder() {
         looking?.cancelAndJoin()
-        check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
+        scanning?.cancelAndJoin()
+        val done = withTimeoutOrNull(30_000) { folderLock.withLock { true } }
+        check(done == true) { tr("Wait for the folder to finish saving.") }
+    }
+    private suspend fun switch(next: Bridge, first: String? = null) {
+        leaveFolder()
         if (ready) { persist(); saveTabs() }
         agent.leave()
         news = null
@@ -2187,8 +2241,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         switch(next.first, next.second)
     }
     fun detachTree() = transition {
-        looking?.cancelAndJoin()
-        check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
+        leaveFolder()
         io { folders.detach(it.name) }
         external = false
         folderIssues = emptyList()
@@ -2277,7 +2330,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val rev = revision
         val latest = read(path)
         if (!dirty && revision == rev && path == note.path && latest.version != note.version)
-            show(latest, current, keepPanel = panel == Panel.SYNC || panel == Panel.NOTES)
+            show(latest, current, keepPanel = true)
     }
     fun keepBoth(path: String) = transition {
         check(external && !scanningFolder)

@@ -963,6 +963,42 @@ class DeskTest {
         }
     }
 
+    @Test fun linesThatChangedElsewhereAreJoinedWithTheTextThatIsBeingWritten() {
+        withNote("一\n二\n三\n四\n五\n") { desk, editor, file ->
+            onMain { desk.recoveries() }
+            until("the versions") { onMain { desk.panel == Panel.RECOVERY } }
+            file.writeText("零\n一\n二\n三\n四\n五\n")
+            onMain { editor.setSelection(editor.length()); editor.append("六"); editor.snapshot() }
+            until("both changes") { onMain { !desk.dirty } && file.readText() == "零\n一\n二\n三\n四\n五\n六" }
+            until("the text") { onMain { editor.text.toString() == "零\n一\n二\n三\n四\n五\n六" } }
+            assertEquals("Still behind the same letter", 13, onMain { editor.selectionStart })
+            assertEquals("A sheet stays open", Panel.RECOVERY, onMain { desk.panel })
+            assertEquals("", onMain { desk.problem })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)) }
+            assertEquals("一\n二\n三\n四\n五\n六", onMain { editor.text.toString() })
+            onMain { desk.closePanel(); editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun replacingEveryMatchLeavesTheCaretAtItsWords() {
+        withNote("波\n".repeat(200) + "岸\n" + "波\n".repeat(200)) { desk, editor, _ ->
+            onMain { desk.findOpen = true; editor.setSelection(401) }
+            val text = onMain { editor.text.toString() }
+            val (after, places) = replaceEvery(text, TextQuery("波"), "さざ波", 10_000, listOf(401))!!
+            assertTrue(onMain { editor.replaceMatches(desk.revision, after, places[0], places[0], editor.spot()?.copy(line = places[0])) })
+            assertEquals("岸", onMain { editor.text.substring(editor.selectionStart - 1, editor.selectionStart) })
+            until("the saved note") { onMain { !desk.dirty && desk.annotationsReady } }
+            assertTrue("The line with the caret is on the page", onMain {
+                editor.layout.let { it.getLineTop(it.getLineForOffset(editor.selectionStart)) - editor.scrollY } in 0..editor.height
+            })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)); desk.findOpen = false }
+            assertEquals(text, onMain { editor.text.toString() })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
     @Test fun aKeyBetweenTwoNotesStaysOutOfTheOneThatOpens() {
         withNote("開いたノート\n") { desk, editor, file ->
             val path = onMain { desk.note.path }

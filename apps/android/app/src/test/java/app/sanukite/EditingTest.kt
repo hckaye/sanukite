@@ -42,6 +42,26 @@ class EditingTest {
         assertEquals("別の版", buffer.text)
     }
 
+    @Test fun placesStayAtTheirWordsWhenEveryMatchIsReplaced() {
+        val text = "一 波 二 波 三"
+        fun moved(value: String, vararg places: Int) = replaceEvery(text, TextQuery("波"), value, 100, places.toList())
+        assertEquals("一 さざ波 二 さざ波 三" to listOf(0, 2, 5, 6, 11, 13), moved("さざ波", 0, 2, 3, 4, 7, 9))
+        assertEquals("一  二  三" to listOf(2, 2, 7), moved("", 2, 3, 9))
+        val words = replaceEvery("abcd abcd", TextQuery("abcd"), "xy", 100, listOf(1, 3, 4, 7, 9))
+        assertEquals("xy xy" to listOf(1, 2, 2, 5, 5), words)
+        assertNull(replaceEvery(text, TextQuery("波"), "さざ波", 5, listOf(1)))
+    }
+
+    @Test fun aHeadingIsFoundAgainInTheOutlineOfTheNextText() {
+        fun outline(vararg titles: String) = titles.mapIndexed { at, title -> Heading(title, title, at * 10) }
+        val before = outline("朝", "メモ", "昼", "メモ")
+        assertEquals(40, outline("朝", "食事", "メモ", "昼", "メモ").again(before, 3)?.start)
+        assertEquals("One of two is left", 10, outline("朝", "メモ", "昼").again(before, 3)?.start)
+        assertEquals("It has another name now", 20, outline("朝", "メモ", "昼食", "メモ").again(before, 2)?.start)
+        assertNull(outline("朝").again(before, 2))
+        assertNull(outline("朝").again(before, 9))
+    }
+
     @Test fun aKeyThatStillGoesIntoTheNoteBeforeSaysNothingAboutTheOpenOne() {
         val buffer = EditBuffer().apply { load("前のノート") }
         val held = buffer.revision

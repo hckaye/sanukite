@@ -79,9 +79,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var paintedSpacing = 0
     internal var linkSpot by mutableStateOf<LinkSpot?>(null)
         private set
-    private var embedded = emptyList<NoteEmbed>()
+    /** Null after a change from outside: the cards are still there, and have to be looked at again. */
+    private var embedded: List<NoteEmbed>? = emptyList()
     private val cards = mutableListOf<NoteEmbedSpan>()
-    private var pictured = emptyList<NotePicture>()
+    private var pictured: List<NotePicture>? = emptyList()
     private val pictures = mutableListOf<PictureSpan>()
     private val rows = mutableListOf<TableRowSpan>()
     /** Tables that were measured already. Text beside them changes more often than they do. */
@@ -516,8 +517,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             }
             if (r - l != oldR - oldL) {
                 widths.clear()
-                if (embedded.isNotEmpty()) applyEmbeds(embedded)
-                if (pictured.isNotEmpty()) applyPictures(pictured)
+                embedded?.let { if (it.isNotEmpty()) applyEmbeds(it) }
+                pictured?.let { if (it.isNotEmpty()) applyPictures(it) }
                 applyTables()
                 applyFormulas()
             }
@@ -551,8 +552,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             decorate()
             applyTables()
             applyFormulas()
-            applyEmbeds(notes)
-            applyPictures(images)
+            applyEmbeds(notes.orEmpty())
+            applyPictures(images.orEmpty())
         }
     }
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -663,8 +664,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             }
         }
     }
+    /** The keyboard writes into this text and not into a field beside it. */
+    internal var inText by mutableStateOf(false)
+        private set
     override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(focused, direction, previouslyFocusedRect)
+        inText = focused
         if (shown > 0) lookAgain()
         if (!focused) leaveStop()
         if (watched) locateCaret()
@@ -806,8 +811,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             applyFormulas()
         }
         // What belongs to an earlier text stays where it is until the new one is ready.
-        val cardsChange = embeds.revision == desk.revision && (embedded != embeds.items || (repaint || foldsChange) && embedded.isNotEmpty())
-        val picturesChange = images.revision == desk.revision && (pictured !== images.items || (repaint || foldsChange) && pictured.isNotEmpty())
+        val cardsChange = embeds.revision == desk.revision && (embedded != embeds.items || (repaint || foldsChange) && embeds.items.isNotEmpty())
+        val picturesChange = images.revision == desk.revision && (pictured !== images.items || (repaint || foldsChange) && images.items.isNotEmpty())
         if (cardsChange) applyEmbeds(embeds.items)
         if (picturesChange) applyPictures(images.items)
         // The name of what is embedded stands there until the thing itself does.
@@ -821,7 +826,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
     }
     /** The line to come back to: the one with the caret when it can be seen on a page of this height, or else the top one. */
-    private fun spot(page: Int = pageHeight): Spot? {
+    internal fun spot(page: Int = pageHeight): Spot? {
         val lines = layout ?: return null
         if (page <= 1 || lines.lineCount == 0) return null
         if (paintMode != Mode.READ && selectionEnd >= 0) {
@@ -1013,11 +1018,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         return true
     }
     /** Takes the text that another program or device gave the open note. Only what differs is written, in one step that can
-     *  be undone, and the steps before it stay. */
+     *  be undone, and the steps before it stay. Looks and drawings move with their words until the new text was read. */
     private fun takeOver() {
         clearMatch()
         clearComposingText()
-        leaveSource()
+        embedded = null
+        pictured = null
         val change = propertyEdit(text.toString(), desk.source)
         text.replace(change.start, change.end, change.value)
     }
@@ -1068,6 +1074,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         }
     }
     private fun applyTables() {
+        // The rows of the text before stay until this one was read.
+        if (paintMode == Mode.READ && !desk.annotationsReady) return
         rows.forEach { text.removeSpan(it) }
         rows.clear()
         if (paintMode == Mode.LIVE) return
@@ -1098,6 +1106,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         }
     }
     private fun applyFormulas() {
+        if (paintMode == Mode.READ && !desk.annotationsReady) return
         formulas.values.forEach { spans -> spans.forEach { text.removeSpan(it) } }
         formulas.clear()
         // The source beside a reading view must not stop the pictures of that view.
@@ -1395,7 +1404,11 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     fun complete(candidate: Candidate): Boolean {
         if (showing == Mode.READ || hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery) return false
         settle()
-        replace("[[" + candidate.insert + "]]", completion = true)
+        val link = completedLink(text, selectionStart, candidate.insert) ?: return false
+        requestFocus()
+        text.replace(link.start, link.end, link.value)
+        setSelection((link.start + link.value.length).coerceAtMost(length()))
+        snapshot(immediate = false)
         return true
     }
     /** Follows the caret while candidates for a link are open. */
@@ -1570,9 +1583,25 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         snapshot()
         return true
     }
+    private fun replaces(revision: Long) = !composing && isEnabled && showing != Mode.READ && desk.findOpen &&
+        bufferRevision == revision && desk.revision == revision
+    /** Puts the text with all matches replaced in the place of this one, in one step to undo. The selection is from [start]
+     *  to [end] there, and the line of [place] stays where it is on the page. */
+    internal fun replaceMatches(revision: Long, updated: String, start: Int, end: Int, place: Spot?): Boolean {
+        if (!replaces(revision)) return false
+        beginBatchEdit()
+        try {
+            clearMatch()
+            val change = propertyEdit(text.toString(), updated)
+            text.replace(change.start, change.end, change.value)
+            setSelection(start.coerceIn(0, length()), end.coerceIn(0, length()))
+        } finally { endBatchEdit() }
+        if (place != null) hold(Hold(place))
+        snapshot()
+        return true
+    }
     fun replaceMatch(revision: Long, start: Int, end: Int, value: String): Boolean {
-        if (composing || !isEnabled || showing == Mode.READ || !desk.findOpen ||
-            bufferRevision != revision || desk.revision != revision || start !in 0..end || end > length()) return false
+        if (!replaces(revision) || start !in 0..end || end > length()) return false
         beginBatchEdit()
         try {
             clearMatch()
@@ -1582,18 +1611,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         snapshot()
         return true
     }
-    fun replace(value: String, delta: Int = 0, completion: Boolean = false) {
+    fun replace(value: String, delta: Int = 0) {
         settle()
         if (showing == Mode.READ) return
         requestFocus()
-        var start = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        val start = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
         val end = maxOf(selectionStart, selectionEnd).coerceAtLeast(0)
-        if (completion) {
-            val from = (start - 96).coerceAtLeast(0)
-            val marker = TextUtils.substring(text, from, start).lastIndexOf("[[")
-            if (marker == -1) return
-            start = from + marker
-        }
         text.replace(start, end, value)
         setSelection((start + value.length + delta).coerceIn(0, length()))
         snapshot(immediate = false)

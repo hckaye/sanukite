@@ -299,6 +299,17 @@ fun linkQuery(text: CharSequence, caret: Int): String? {
     return typed.takeIf { query -> query.none { it == ']' || it == '[' || it == '|' || it == '\n' || it == '\r' } }
 }
 
+/** What a chosen candidate makes of the link that is typed before the caret: the part of the text and what takes its place.
+ *  Inside a link that is there already, that is the whole link, and the words it shows stay. */
+internal fun completedLink(text: CharSequence, caret: Int, insert: String): PropertyEdit? {
+    val start = caret - 2 - (linkQuery(text, caret) ?: return null).length
+    val rest = text.subSequence(caret, minOf(text.length, caret + 1000)).toString().substringBefore('\n')
+    val close = rest.indexOf("]]")
+    if (close < 0 || rest.indexOf("[[").let { it in 0 until close }) return PropertyEdit(start, caret, "[[$insert]]")
+    val words = rest.substring(0, close).substringAfter('|', "")
+    return PropertyEdit(start, caret + close + 2, if (words.isEmpty()) "[[$insert]]" else "[[${insert.substringBefore('|')}|$words]]")
+}
+
 /** Lowercase extension of a link target without its "#fragment" or "|size" suffix. */
 fun linkExtension(target: String): String {
     val name = target.substringBefore('#').substringBefore('|').substringAfterLast('/')

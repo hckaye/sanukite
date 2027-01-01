@@ -85,6 +85,12 @@ internal data class NoteEmbed(val link: NoteLink, private val note: NoteText) {
 data class Heading(val title: String, val plain: String, val start: Int)
 /** The heading of the part that a place of the text belongs to, or -1 before the first one. */
 internal fun List<Heading>.around(place: Int) = indexOfLast { it.start <= place }
+/** The heading that was number [at] in an [earlier] outline: the same one of those with its title. */
+internal fun List<Heading>.again(earlier: List<Heading>, at: Int): Heading? {
+    val title = earlier.getOrNull(at)?.title ?: return null
+    val same = filter { it.title == title }
+    return same.getOrNull(earlier.take(at).count { it.title == title }) ?: same.lastOrNull() ?: getOrNull(at)
+}
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Heading>,
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
                      val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
@@ -295,6 +301,15 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
     fun attach(path: String, input: InputStream, length: Long = -1): String {
         val head = request("attach", "path" to path, "number" to true).toString()
         return (answer(withBase64(head, "base64", input, length, MAX_PICKED_ATTACHMENT)) as JSONObject).getString("path")
+    }
+
+    /** Saves the [text] that someone made of [base], and tells whether it was joined with the change of another program or
+     *  device. The core does that when both changed different lines. Otherwise the reason for the first failure stands. */
+    internal fun save(base: Note, text: String): Pair<Note, Boolean> = try {
+        obj("save", "path" to base.path, "version" to base.version, "text" to text).note() to false
+    } catch (error: Exception) {
+        try { obj("saveMerged", "path" to base.path, "version" to base.version, "base" to base.text, "text" to text).note() to true }
+        catch (_: Exception) { throw error }
     }
 
     fun parse(text: String, path: String): Structure {

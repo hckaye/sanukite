@@ -537,7 +537,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         if (!focused || WindowInsets.isImeVisible) Surface(color = color.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                if (WindowInsets.isImeVisible && !d.findOpen && !d.agent.typing && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
+                if (WindowInsets.isImeVisible && editor.inText && !d.findOpen && !d.agent.typing && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
                     if (prefs.toolbar) EditorToolbar(editor, pickers)
                 } else if (!WindowInsets.isImeVisible) {
                     Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack) {
@@ -656,7 +656,7 @@ private fun ColumnScope.Outline(d: Desk, checked: (() -> Unit) -> Unit, close: (
                 val color = MaterialTheme.colorScheme
                 Text(heading.plain, Modifier.fillMaxWidth()
                     .background(if (shown) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
-                    .clickable { checked { d.jump(heading.start) } }.semantics { selected = shown }
+                    .clickable { checked { d.visit(at) } }.semantics { selected = shown }
                     .padding(horizontal = 8.dp, vertical = 13.dp), fontSize = 16.sp,
                     fontWeight = if (shown) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (shown) color.primary else LocalContentColor.current)

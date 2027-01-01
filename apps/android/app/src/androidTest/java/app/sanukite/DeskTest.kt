@@ -23,6 +23,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,6 +178,41 @@ class DeskTest {
             try { until("the top of the next panel", 10) { shown(tr("HTML apps and source")) && shown("$name/page-10.html") } }
             finally { pages.deleteRecursively() }
             onMain { desk.closePanel() }
+        }
+    }
+
+    @Test fun theButtonsOfAConflictAreBelowItsFoldedComparison() {
+        fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =
+            listOf(node) + (0 until node.childCount).mapNotNull(node::getChild).flatMap(::nodes)
+        fun window() = instrumentation.uiAutomation.rootInActiveWindow?.let(::nodes).orEmpty()
+        fun shown(text: String) = window().any { it.text?.toString() == text }
+        fun field() = window().any { node -> node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } }
+        /** A small screen has to scroll a little. */
+        fun reach(what: String, test: () -> Boolean) = until(what, 20) {
+            test() || run {
+                val down = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN
+                window().firstOrNull { down in it.actionList }?.performAction(down.id)
+                Thread.sleep(400)
+                test()
+            }
+        }
+        val rows = (1..400).joinToString(",") { """{"kind":"local","text":"行 $it"}""" }
+        fun conflict(name: String) = JSONObject("""{"id":"$name","path":"$name.md","local":"一","remote":"二",
+            "choices":["both","local","remote","manual"],"compare":{"summary":"違い $name","legend":"","rows":[$rows]}}""")
+        started { desk ->
+            onMain {
+                desk.records = List(200) { conflict("競合 $it") }
+                desk.panel = Panel.CONFLICT
+            }
+            try {
+                until("the first conflict") { shown("違い 競合 0") && shown(tr("Show all lines ({0})", 400)) }
+                for (button in listOf("Keep both", "Use this device’s", "Use the synced one", "Merge by hand"))
+                    reach(button) { shown(tr(button)) }
+                assertFalse("The field waits until it is chosen", field())
+                val click = AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK
+                window().first { it.text?.toString() == tr("Merge by hand") && click in it.actionList }.performAction(click.id)
+                reach("the field") { field() }
+            } finally { onMain { desk.closePanel(); desk.records = emptyList() } }
         }
     }
 

@@ -613,6 +613,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     else if (d.panel == Panel.COMMAND_LIST) CommandListPanel(d)
                     else if (d.panel == Panel.REVIEW) ProposalReview(d)
                     else if (d.panel == Panel.RECOVERY) History(d)
+                    else if (d.panel == Panel.CONFLICT) Conflicts(d)
                     else if (d.panel == Panel.SHORTCUTS) Shortcuts(d)
                     else if (d.panel == Panel.LICENCES) Licences(d)
                     else if (d.panel == Panel.OUTLINE) Outline(d, ::checked, d::closePanel)
@@ -635,7 +636,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                                     TextButton({ d.review(false) }) { Text(tr("Reject")) }
                                 }
                             }
-                            Panel.CONFLICT -> Conflicts(d)
                             Panel.ATTACHMENT -> AttachmentPreview(d)
                             Panel.SOURCES -> Sources(d) { path, open -> Item(path, run = open) }
                             else -> Unit
@@ -1149,69 +1149,4 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }.isSuccess
         if (!opened) d.problem = tr("No app can open this file type.")
     }) { Text(tr("Open in another app")) }
-}
-
-@Composable private fun Compare(title: String, text: String) {
-    Text(title, fontWeight = FontWeight.Bold)
-    SelectionContainer { Text(remember(text) { withoutFiles(text) }, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
-        .padding(10.dp)) }
-}
-@Composable private fun Conflicts(d: Desk) {
-    PanelTitle(tr("Sync conflicts"), d::closePanel)
-    if (d.records.isEmpty()) Hint(tr("No conflicts. A file that changed on two devices at once waits here."))
-    if (d.records.size > 1) {
-        var asking by remember { mutableStateOf(false) }
-        val title = tr("Keep both for all ({0})", d.records.size)
-        TextButton({ asking = true }, enabled = !d.busy) { Text(title) }
-        if (asking) AlertDialog(onDismissRequest = { asking = false }, title = { Text(title) },
-            text = { Text(tr("This keeps both versions of every file in the list. This device’s version gets a new name next to the other one.")) },
-            dismissButton = { TextButton({ asking = false }) { Text(tr("Cancel")) } },
-            confirmButton = { TextButton({ asking = false; d.keepAllConflicts() }) { Text(tr("Keep both")) } })
-    }
-    for (record in d.records) {
-        val id = record.getString("id")
-        Text(noteName(record.getString("path")), fontWeight = FontWeight.Medium)
-        fun version(key: String) = if (record.isNull(key)) tr("(deleted)") else record.getString(key)
-        val compare = remember(record) { record.optJSONObject("compare")?.let { Comparison(it) } }
-        var full by remember(id) { mutableStateOf(compare == null) }
-        if (compare != null) {
-            Differences(compare)
-            TextButton({ full = !full }) { Text(tr("Full text")) }
-        }
-        if (full) {
-            Compare(tr("This device"), version("local"))
-            Compare(tr("Sync destination"), version("remote"))
-        }
-        val choices = record.getJSONArray("choices").let { items ->
-            List(items.length()) { items.getString(it) }
-        }
-        val merged = d.merges[id] ?: if (record.isNull("local")) version("remote") else version("local")
-        var saving by remember(id) { mutableStateOf<String?>(null) }
-        if ("manual" in choices) OutlinedTextField(merged, { d.merges.put(id, record.getString("path"), it) }, label = { Text(tr("Merge by hand")) })
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            for (choice in choices) {
-                val title = when (choice) {
-                    "both" -> tr("Keep both")
-                    "local" -> tr("Use this device’s")
-                    "remote" -> tr("Use the synced one")
-                    else -> tr("Merge by hand")
-                }
-                TextButton({
-                    if (choice == "both") d.resolveConflict(id, choice, merged) else saving = choice
-                }) { Text(title) }
-            }
-        }
-        saving?.let { choice ->
-            val title = when (choice) {
-                "local" -> tr("Use this device’s version?")
-                "remote" -> tr("Use the synced version?")
-                else -> tr("Save the merged version?")
-            }
-            AlertDialog(onDismissRequest = { saving = null }, title = { Text(title) },
-                text = { Text(if (choice != "manual" && record.isNull(choice))
-                    tr("This file will be deleted.") else tr("This will replace both versions.")) },
-                dismissButton = { TextButton({ saving = null }) { Text(tr("Cancel")) } },
-                confirmButton = { TextButton({ saving = null; d.resolveConflict(id, choice, merged) }) { Text(tr("Apply")) } })
-        }
-    }
 }

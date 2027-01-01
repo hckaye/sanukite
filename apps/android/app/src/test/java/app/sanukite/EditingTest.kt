@@ -553,6 +553,14 @@ class ReadingTest {
         assertEquals("A quote is narrower", listOf(300, 268), listOf(0, 2).map { shown.roomAt(shown.math[it].start, 300, 2f) })
     }
 
+    @Test fun aLongVersionStartsWithItsFirstLines() {
+        assertEquals(null, beginning("一\n二\n", lines = 2))
+        assertEquals(null, beginning("", lines = 2))
+        assertEquals("一\n二", beginning("一\n二\n三", lines = 2))
+        assertEquals("abc", beginning("abcdef", letters = 3))
+        assertEquals("No half of a letter", "a", beginning("a🌸b", letters = 2))
+    }
+
     @Test fun onlyTheFormulasThatAnEmbeddedNoteShowsAreDrawn() {
         fun math(text: String) = Regex("\\$\\w+\\$").findAll(text).mapIndexed { level, it ->
             Formula(it.range.first, it.range.last + 1, level % 2 == 0, true, level % 7, it.value.trim('$')) }.toList()

@@ -1724,10 +1724,12 @@ public sealed partial class Workspace
         if (bracket < 0) return -1;
         return text.AsSpan(bracket + 2, caret - bracket - 2).IndexOfAny(['\n', ']', '[', '|']) >= 0 ? -1 : bracket + 2;
     }
+    // Whether the line of this place is a row of a table.
+    private static bool InRow(string text, int at) => text.AsSpan(LineStart(text, at)).TrimStart(" \t") is ['|', ..];
     // The core ranks notes, aliases and headings of any note identically on every OS.
     private async Task<Candidate[]> LinkCandidates(Vault owner, string text, int start, int caret)
     {
-        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 8 };
+        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 8, ["table"] = InRow(text, caret) };
         if (current is { } note)
         {
             request["path"] = note.Path;
@@ -1862,6 +1864,8 @@ public sealed partial class Workspace
         int close = text.IndexOf("]]", caret, StringComparison.Ordinal);
         if (close < 0 || text.AsSpan(caret, close - caret).IndexOfAny('\n', '[') >= 0) return (caret, chosen + "]]");
         int bar = text.IndexOf('|', caret, close - caret);
+        // In a row of a table a backslash belongs to the bar.
+        if (bar > caret && text[bar - 1] == '\\') --bar;
         return (close + 2, chosen + (bar < 0 || chosen.Contains('|') ? "" : text[bar..close]) + "]]");
     }
     private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)((FrameworkElement)e.ClickedItem).Tag);

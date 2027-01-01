@@ -225,8 +225,23 @@ public sealed partial class Workspace
         check(OneMore("a\nb\nc", 2, 3) == (0, 5) && OneMore("a", 0, 1) == (0, 1) && OneMore("a\n", 0, 1) == (0, 2), "The line above and the one below come along");
         doc.Selection.SetRange(0, 0);
         check(!InTable() && !Format("rowBelow") && !Format("lineUp") && Snapshot() == text, "Outside of a table and at the edge of the note nothing happens");
+        doc.Selection.SetRange(At("1 |"), At("1 |") + 1);
+        check(ContinueList() && Snapshot() == text.Replace("| 1 | 2 |", "| 1 | 2 |\n|  |  |"), "Enter on a selected cell goes to the next row and keeps its words");
+        doc.Undo();
+        doc.Selection.SetRange(At("前"), At("1 |") + 1);
+        check(!ContinueList() && Snapshot() == text, "Enter keeps its meaning for a selection of several lines");
+        bool Can(string title) => TableMenu(() => { }).Items.OfType<MenuFlyoutItem>().Single(item => item.Text == title).IsEnabled;
+        doc.Selection.SetRange(At("a |"), At("a |"));
+        check(!Can("行を削除") && Can("列を削除") && Can("下に行を挿入"), "The heading row cannot be deleted from the menu");
+        ChangeTable("rowDelete");
+        check(Notice is { IsOpen: true, Message: "見出しの行は削除できません。" } && Snapshot() == text, "The command says why");
+        Notice!.IsOpen = false;
         doc.Selection.SetRange(At("1 |"), At("1 |"));
-        check(InTable(), "The caret is in a table");
+        check(InTable() && Can("行を削除"), "The caret is in a table");
+        string[] usual = ["ノートを削除…", "太字"], rows = ["行を削除", "列を削除"];
+        check(CommandsFor(usual, rows, "削除", false).SequenceEqual(["ノートを削除…", "行を削除", "列を削除"]) && CommandsFor(usual, rows, "", false).SequenceEqual(usual) &&
+            CommandsFor(usual, rows, "", true).Length == 4, "The commands for a table stand behind the others");
+        check(InRow(text, At("1 |")) && InRow("  | a", 4) && !InRow(text, At("一")) && !InRow("|\na", 2), "A row of a table begins with a bar");
         var menu = (TextCommandBarFlyout)Editor.ContextFlyout;
         menu.ShowAt(Editor);
         await Until(() => Task.FromResult(menu.SecondaryCommands.OfType<AppBarButton>().Any(item => item is { Label: "表", Flyout: MenuFlyout { Items.Count: 11 } })),

@@ -23,6 +23,8 @@ public sealed partial class Workspace
         public bool Early { get; init; }
         // Needs the caret in the note.
         public bool Writes { get; init; }
+        // Changes the rows and columns of the table at the caret.
+        public bool Table { get; init; }
     }
     private const VirtualKeyModifiers CtrlShift = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
         CtrlAlt = VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu;
@@ -65,7 +67,7 @@ public sealed partial class Workspace
         Writing("Quote", "quote"),
         Writing("Code block", "codeblock"),
         Writing("Table", "table"),
-        .. TableActions.Select(change => Writing(change.Title, change.Action)),
+        .. TableActions.Select(change => new ActionItem(change.Title, () => ChangeTable(change.Action)) { Early = true, Writes = true, Table = true }),
         Writing("Horizontal line", "rule"),
         Writing("Web link    Ctrl+Shift+K", "weblink", VirtualKey.K, CtrlShift),
         new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
@@ -398,9 +400,14 @@ public sealed partial class Workspace
             var title = command.Shown ?? command.Title;
             return key == default ? title : title + "    " + key.Display();
         }
-        string? selected = await Pick(Tr("Commands"), commands.Select(LabelFor).ToArray());
+        // Those for a table stand behind the others, and outside of one only a search has them.
+        bool inside = InTable();
+        string[] usual = [.. commands.Where(c => !c.Table).Select(LabelFor)], table = [.. commands.Where(c => c.Table).Select(LabelFor)];
+        string? selected = await FilterList(Tr("Commands"), Tr("Filter"), typed => CommandsFor(usual, table, typed, inside));
         commands.FirstOrDefault(c => LabelFor(c) == selected)?.Run();
     }
+    private static string[] CommandsFor(string[] usual, string[] table, string typed, bool inside) =>
+        [.. Typed.Find(usual, null, typed), .. typed.Length > 0 || inside ? Typed.Find(table, null, typed) : []];
     private void PreferencesClick(object sender, RoutedEventArgs e) => Guard(Settings);
     private static TextBox Body(string title, string text, bool edit = false) => new()
     {

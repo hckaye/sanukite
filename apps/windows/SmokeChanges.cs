@@ -100,7 +100,8 @@ public sealed partial class Workspace
             var (end, words) = Completion(text, caret, name);
             return text[..LinkQueryStart(text, caret)] + words + text[end..];
         }
-        check(Chosen("[[No^te]] b", "Note") == "[[Note]] b" && Chosen("[[No^ と [[x]]", "Note") == "[[Note]] と [[x]]" && Chosen("[[No^t|別]]", "Note") == "[[Note|別]]",
+        check(Chosen("[[No^te]] b", "Note") == "[[Note]] b" && Chosen("[[No^ と [[x]]", "Note") == "[[Note]] と [[x]]" && Chosen("[[No^t|別]]", "Note") == "[[Note|別]]" &&
+            Chosen("| [[No^t\\|別]] |", "Note") == "| [[Note\\|別]] |",
             "A chosen name takes the place of the whole target");
         string[] many = [.. Enumerable.Range(0, 10_000).Select(i => $"山/{i}/記録 {i}.md")];
         var others = new[] { new NoteAlias(many[42], "お出かけ") }.ToLookup(a => a.Path, a => a.Title);

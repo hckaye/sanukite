@@ -858,7 +858,7 @@ struct Connection: View {
             if desk.core.isScratch {
                 if desk.canReconnect { Button(tr("Reconnect Folder")) { desk.reconnect() } }
             } else if desk.core.external {
-                Button(tr("Reload from Folder")) { desk.sync(); desk.refreshLibrary() }
+                Button(tr("Reload from Folder")) { desk.sync(asked: true); desk.refreshLibrary() }
                 if desk.dirty {
                     Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
                 }

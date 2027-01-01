@@ -4147,6 +4147,192 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.problem, "ほかのこと")
     }
 
+    @MainActor
+    private func eventually(_ line: UInt = #line, _ done: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(done(), line: line)
+    }
+
+    /// A window on a vault whose service is the given one.
+    @MainActor
+    private func window(_ root: URL, _ defaults: UserDefaults, _ service: FakeService, next: URL? = nil) -> Desk {
+        let desk = Desk(defaults: defaults) { _, _ in Core(root: next ?? root, external: false) }
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.syncPhase = .active
+        desk.transfer = { _, run in try await service.sync(run) }
+        return desk
+    }
+
+    @MainActor
+    func testTheWindowsOfAVaultShareOneSync() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = FakeService()
+        let one = window(root, defaults, service), other = window(root, defaults, service)
+        let apart = window(root.appendingPathComponent("別"), defaults, service)
+        one.sync()
+        XCTAssertTrue(one.syncing && one.syncRun === other.syncRun)
+        XCTAssertFalse(apart.syncing)
+        // A window that only comes back is content with it.
+        other.sync(joining: true)
+        service.ends = 1
+        try await eventually { !one.syncing && !other.syncing }
+        XCTAssertEqual(service.begun, 1)
+        XCTAssertEqual([one.connection, other.connection], ["Synced", "Synced"])
+
+        // What is written meanwhile needs one more, and only one for both. Who asked gets its answer.
+        one.sync()
+        other.sync(asked: true)
+        one.sync()
+        service.ends = 2
+        try await eventually { service.begun == 3 }
+        XCTAssertTrue(one.syncing && one.syncRun === other.syncRun)
+        service.answer = .failure(TemporaryFailure("遠い"))
+        service.ends = 3
+        try await eventually { !one.syncing && !other.syncing }
+        XCTAssertEqual(service.begun, 3)
+        XCTAssertEqual([one.connection, other.connection], ["Waiting to Send", "Waiting to Send"])
+        XCTAssertEqual([one.syncFailure, other.syncFailure], ["遠い", "遠い"])
+        XCTAssertEqual([one.problem, other.problem], ["", "遠い"])
+    }
+
+    @MainActor
+    func testAWindowLeavesItsVaultWhileASyncRuns() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        defaults.set(Data([2]), forKey: "lastFolder")
+        let here = root.appendingPathComponent("今"), next = root.appendingPathComponent("次")
+        let service = FakeService()
+        let one = window(here, defaults, service, next: next), other = window(here, defaults, service)
+        one.sync()
+        one.reconnect()
+        try await waitForDesk(one)
+        XCTAssertEqual(one.core.root, next)
+        XCTAssertEqual(one.problem, "")
+        XCTAssertFalse(one.syncing)
+        // The other window still waits for the result, and gets it.
+        XCTAssertTrue(other.syncing)
+        service.ends = 1
+        try await eventually { !other.syncing }
+        XCTAssertEqual(other.connection, "Synced")
+        XCTAssertEqual(service.begun, 1)
+        XCTAssertNotEqual(one.connection, "Synced")
+    }
+
+    @MainActor
+    func testDisconnectingStopsASyncThatRuns() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let service = FakeService()
+        let one = window(root, defaults, service), other = window(root, defaults, service)
+        try await one.core.run("save", ["path": "海.md", "text": "本文", "version": ""])
+        other.sync()
+        one.unlink()
+        try await waitForDesk(one)
+        XCTAssertEqual(one.problem + other.problem, "")
+        for desk in [one, other] {
+            XCTAssertFalse(desk.linked || desk.syncing)
+            XCTAssertEqual(desk.connection, "On This Device")
+        }
+    }
+
+    @MainActor
+    func testAnOpenNoteThatCannotBeReadIsToldOfOnce() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let service = FakeService()
+        service.ends = .max
+        let desk = window(root, defaults, service), file = root.appendingPathComponent("海.md")
+        try await desk.core.run("save", ["path": "海.md", "text": "本文", "version": ""])
+        desk.go("海.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "海.md")
+        try await eventually { !desk.syncing }
+        try Data([0x82, 0xa0]).write(to: file)
+        desk.sync()
+        try await eventually { !desk.problem.isEmpty }
+        XCTAssertTrue(desk.problem.contains("海"), desk.problem)
+        desk.problem = ""
+        desk.sync()
+        try await eventually { !desk.syncing }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(desk.problem, "")
+        // Who asks for a sync hears it, and so does everyone once it was readable in between.
+        desk.sync(asked: true)
+        try await eventually { !desk.problem.isEmpty }
+        desk.problem = ""
+        try Data("別の本文".utf8).write(to: file)
+        desk.sync()
+        try await eventually { desk.source == "別の本文" }
+        try Data([0x82, 0xa0]).write(to: file)
+        desk.sync()
+        try await eventually { !desk.problem.isEmpty }
+    }
+
+    @MainActor
+    func testAFailedPairingKeepsTheInvitationAndNotThePIN() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = window(root, defaults, FakeService())
+        desk.syncPhase = .unlinked
+        desk.panel = .sync
+        desk.invite = "https://example.invalid/"
+        desk.pairingPin = "1234"
+        desk.pair()
+        try await waitForDesk(desk)
+        XCTAssertFalse(desk.problem.isEmpty)
+        XCTAssertEqual(desk.invite, "https://example.invalid/")
+        XCTAssertEqual(desk.pairingPin, "")
+        XCTAssertEqual(desk.syncPhase, .unlinked)
+    }
+
+    @MainActor
+    func testAConflictThatChangedIsReadAgainAndKeepsTheMergedText() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = window(root, defaults, FakeService())
+        let gone = Version(id: "前", path: "旅.md", version: nil, text: nil, local: "手元", remote: "同期先",
+                           choices: ["local", "manual"], until: nil, compare: nil)
+        desk.panel = .conflicts
+        desk.records = [gone]
+        desk.merges[desk.mergeKey(gone)] = "合わせた文章"
+        desk.settle(gone.id, choice: "manual", merged: "合わせた文章")
+        try await waitForDesk(desk)
+        XCTAssertFalse(desk.problem.isEmpty)
+        XCTAssertTrue(desk.records.isEmpty)
+        XCTAssertNil(desk.panel)
+        XCTAssertEqual(desk.merges[desk.mergeKey(gone)], "合わせた文章")
+    }
+
     func testTheLoopOfTheSyncsRestsLongWhereNoneIsToBegin() {
         XCTAssertEqual(SyncTrouble.rest(.seconds(90), spare: false), .seconds(30))
         XCTAssertEqual(SyncTrouble.rest(.seconds(12), spare: false), .seconds(12))
@@ -5322,6 +5508,25 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.sourceText, newer)
         XCTAssertFalse(desk.sourceDirty)
         desk.endSource()
+    }
+}
+
+/// Stands for a service. Each sync goes on until it may end.
+@MainActor
+private final class FakeService {
+    private(set) var begun = 0
+    /// How many syncs may end.
+    var ends = 0
+    var answer: Result<SyncResult, Error> = .success(
+        SyncResult(pending: 0, conflicts: 0, drafts: 0, received: 0, held: 0, review: false))
+    func sync(_ run: SyncRun) async throws -> SyncResult {
+        begun += 1
+        let turn = begun
+        while ends < turn {
+            guard !run.stopped else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return try answer.get()
     }
 }
 

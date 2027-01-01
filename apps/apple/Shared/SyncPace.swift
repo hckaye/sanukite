@@ -25,6 +25,50 @@ struct SyncTrouble {
     }
 }
 
+/// A sync that runs. All windows that show its vault share it.
+@MainActor final class SyncRun {
+    private static var running: [String: SyncRun] = [:]
+    static func key(_ core: Core) -> String { core.root.standardizedFileURL.path }
+    static func of(_ core: Core) -> SyncRun? { running[key(core)] }
+
+    let id = UUID().uuidString
+    let core: Core
+    let provider: String
+    /// Something was written that this sync can have passed already, so another one follows.
+    var again = false
+    private(set) var stopped = false
+
+    init(_ core: Core, provider: String) {
+        self.core = core
+        self.provider = provider
+        Self.running[Self.key(core)] = self
+    }
+    func end() {
+        if Self.of(core) === self { Self.running[Self.key(core)] = nil }
+    }
+    /// What was not sent stays for the next sync.
+    func stop() {
+        guard !stopped else { return }
+        stopped = true
+        again = false
+        Task {
+            // The core may not have begun yet.
+            while SyncRun.of(core) === self {
+                let heard = try? await core.get(Bool.self, "cancelSync", ["syncId": id])
+                if heard == true { return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+    /// A window went to another vault. The words that it left get some time to arrive, and nobody waits for that.
+    func leave() {
+        Task {
+            try? await Task.sleep(for: .seconds(10))
+            if !Desk.windows.allObjects.contains(where: { $0.syncRun === self }) { stop() }
+        }
+    }
+}
+
 /// What the system asks of work that nobody waits for.
 @MainActor final class SystemWishes {
     static let shared = SystemWishes()

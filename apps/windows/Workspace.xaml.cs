@@ -387,20 +387,26 @@ public sealed partial class Workspace : UserControl
             await Task.Run(() => Directory.CreateDirectory(fallback));
             if (closed || closing) return;
             await ActivateVault(new Vault(fallback), null, temporary: true);
-            OfferVault(root, Tr("Cannot open the last note. Using offline notes."));
+            OfferVault(root, problem switch
+            {
+                TimeoutException => Tr("The folder does not respond: {0}", root),
+                DirectoryNotFoundException => problem.Message,
+                _ => $"{root}: {problem.Message}"
+            });
             return;
         }
         if (!closed && !closing) await ActivateVault(new Vault(root), first);
     }
     // The way back to the vault that did not answer. It is offered again until it does.
-    private void OfferVault(string root, string reason) => Message(reason, InfoBarSeverity.Warning, Tr("Retry"), async () =>
+    private void OfferVault(string root, string reason) => Message(reason + "\n" +
+        Tr("The notes in it are not lost. Until it opens, you can write in “{0}”.", Tr("Offline notes")), InfoBarSeverity.Warning, Tr("Retry"), async () =>
     {
         var offline = vault;
         string? problem = null;
         try { await Navigate(() => Switch(root)); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { problem = error.Message; }
         if (!closed && vault == offline) OfferVault(root, problem ?? reason);
-    });
+    }, other: (Tr("Switch vault…"), ChooseVault));
 
     // Do not allow content switches or an approval to race with native IME or a pending write.
     private async Task Navigate(Func<Task> operation, bool focusEditor = true)
@@ -447,7 +453,7 @@ public sealed partial class Workspace : UserControl
         if (!await LeaveSheet()) return;
         Note? initial = null;
         try { initial = await next.FirstNote(prev).WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (TimeoutException) { throw new IOException(Tr("The storage location did not respond.")); }
+        catch (TimeoutException) { throw new IOException(Tr("The folder does not respond: {0}", next.Root)); }
         catch (IOException e) when (e is not DirectoryNotFoundException && prev?.Active != null)
         {
             Message(e.Message, InfoBarSeverity.Warning);
@@ -524,7 +530,8 @@ public sealed partial class Workspace : UserControl
                 prefs.Persist();
                 await Refresh();
             });
-            Guard(() => CheckDrafts(tell: true));
+            // The notice about the vault that is away stays. The button for drafts is there all the same.
+            Guard(() => CheckDrafts(tell: !temporary));
             Guard(CountSuggestions);
             ScheduleSync();
         });
@@ -879,7 +886,6 @@ public sealed partial class Workspace : UserControl
                     if (isNew && tab >= 0) session.Tabs[tab] = current.Path;
                     if (isNew)
                     {
-                        if (vault.IsOfflineFolder) prefs.Select(vault.Root);
                         AddEntry(current.Path);
                         UpdateTitle();
                         RefreshTree();

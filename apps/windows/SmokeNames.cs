@@ -593,12 +593,18 @@ public sealed partial class Workspace
     private async Task CheckVaults(string folder, Action<bool, string> check)
     {
         static string Name(DependencyObject item) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(item);
+        prefs.Vaults.Add(new() { Root = Path.Combine(folder, "留守") });
         var list = ShowVaults();
         await Until(() => Task.FromResult(list.IsOpen), "The list of vaults opens");
         var lines = ((StackPanel)list.Content).Children;
         var names = lines.OfType<Grid>().SelectMany(line => line.Children).Select(Name).ToArray();
         check(names[0] == "作業、開いています" && names.Contains("active") && names.Contains("active を一覧から外す"),
             "The list shows the vaults by name and marks the open one");
+        var absent = (Button)lines.OfType<Grid>().Single(line => Name(line.Children[0]).StartsWith("留守")).Children[0];
+        await Until(() => Task.FromResult(Name(absent).Contains("見つかりません：")), "The list tells which vault is not there");
+        check(absent.IsEnabled && lines.OfType<Grid>().All(line => ((Button)line.Children[0]).IsEnabled),
+            "A vault that is not there can be tried again, and the keyboard never begins at a button that removes one");
+        prefs.Vaults.RemoveAll(v => v.Root == Path.Combine(folder, "留守"));
         int count = lines.Count;
         var remove = lines.OfType<Grid>().SelectMany(line => line.Children).OfType<Button>().Single(b => Name(b) == "active を一覧から外す");
         ((IInvokeProvider)new ButtonAutomationPeer(remove)).Invoke();

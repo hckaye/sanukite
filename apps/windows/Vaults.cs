@@ -86,8 +86,10 @@ public sealed partial class Workspace
         Guard(async () =>
         {
             if (await Task.Run(() => Directory.Exists(known.Root))) return;
+            // It can be tried again. A button that is turned off would also give the keyboard to the
+            // next one, which takes the vault off the list.
             place.Text = Tr("Not found: {0}", place.Text);
-            choose.IsEnabled = false;
+            AutomationProperties.SetName(choose, $"{AutomationProperties.GetName(choose)}  {place.Text}");
         });
         return line;
     }

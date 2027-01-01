@@ -136,6 +136,9 @@ impl Words {
         words.imp().label.replace(Some(label.clone()));
         words
     }
+    pub fn label(&self) -> Option<gtk::Label> {
+        self.imp().label.borrow().clone()
+    }
     pub(crate) fn show(&self, markup: &str, signs: presentation::Signs) {
         if let Some(label) = &*self.imp().label.borrow() {
             label.set_attributes(Some(&presentation::sign_rooms(&signs)));

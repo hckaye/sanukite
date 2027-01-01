@@ -5,7 +5,7 @@ use super::*;
 use crate::look::color;
 use crate::presentation::{
     Drawing, Link, Look, SIGN, Signs, cell_formula, cell_picture, cell_size, cell_words,
-    draw_signs, is_file, kind_of, loader_for, no_picture, short_lines, sign_rooms, thumbnail,
+    draw_signs, is_file, kind_of, loader_for, no_picture, short_lines, thumbnail,
 };
 use gtk::{graphene::Rect, pango};
 use sanukite::markdown::{Formula, Table};
@@ -53,6 +53,7 @@ struct Quoted {
     target: String,
     path: String,
     text: String,
+    formulas: Vec<Formula>,
 }
 struct Known<T> {
     found: Option<T>,
@@ -136,12 +137,7 @@ impl Grid {
                 if y == 0 {
                     text = format!("<b>{text}</b>");
                 }
-                layout.set_markup(&text);
-                if !own.is_empty() {
-                    let looks = layout.attributes().unwrap_or_default();
-                    looks.splice(&sign_rooms(&own), 0, 0);
-                    layout.set_attributes(Some(&looks));
-                }
+                embed::show(&layout, &text, &own);
                 let mut ways = vec![];
                 let mut at = 0;
                 for piece in &cell.pieces {
@@ -314,10 +310,18 @@ impl Grid {
 pub(crate) struct Card {
     title: pango::Layout,
     text: pango::Layout,
+    /// The formulas in the text.
+    signs: Signs,
     height: f32,
 }
 impl Card {
-    fn new(view: &gtk::TextView, note: &Quoted, ink: embed::Ink, room: f32) -> Self {
+    fn new(
+        view: &gtk::TextView,
+        note: &Quoted,
+        ink: embed::Ink,
+        room: f32,
+        drawn: impl Fn(&Formula) -> Option<Drawing>,
+    ) -> Self {
         let width = ((room - 30.).max(60.) as i32) * pango::SCALE;
         let title = view.create_pango_layout(Some(&note.target));
         let styles = pango::AttrList::new();
@@ -330,13 +334,18 @@ impl Card {
             view,
             width: width / pango::SCALE,
         };
-        text.set_markup(&embed::markup(&note.text, &note.path, ink, false, Some(space)).0);
+        let (words, _, pages) =
+            embed::markup(&note.text, &note.path, ink, false, Some(space), &drawn);
+        text.set_markup(&words);
+        let signs = embed::places(&text.text(), pages);
+        embed::show(&text, &words, &signs);
         text.set_width(width);
         text.set_wrap(pango::WrapMode::WordChar);
         let height = (title.pixel_size().1 + text.pixel_size().1) as f32 + 22.;
         Self {
             title,
             text,
+            signs,
             height,
         }
     }
@@ -345,10 +354,15 @@ impl Card {
         let bar = color(look.jade).with_alpha(0.45);
         to.append_color(&bar, &Rect::new(left, top, 3., self.height));
         let mut y = top + 8.;
-        for (layout, ink) in [(&self.title, look.jade), (&self.text, look.ink)] {
+        let none = vec![];
+        for (layout, ink, signs) in [
+            (&self.title, look.jade, &none),
+            (&self.text, look.ink, &self.signs),
+        ] {
             to.save();
             to.translate(&gtk::graphene::Point::new(left + 15., y));
             to.append_layout(layout, &color(ink));
+            draw_signs(to, layout, signs);
             to.restore();
             y += layout.pixel_size().1 as f32 + 5.;
         }
@@ -639,17 +653,26 @@ impl Ui {
         let room = self.live_room();
         let font = view.pango_context().font_description();
         let font = font.map(|font| font.to_string()).unwrap_or_default();
+        let look = self.formula_look();
+        let mut signs = 0;
+        for math in &note.formulas {
+            signs += usize::from(self.formula_art(math, &look, wanted).is_some());
+        }
         let key = format!(
-            "{room} {font} {} {} {}\n{}",
+            "{room} {font} {} {look:?} {signs} {} {}\n{}",
             ink.link, note.path, note.target, note.text
         );
         let mut cards = self.live.cards.borrow_mut();
         if cards.len() > 40 && !cards.contains_key(&key) {
             cards.clear();
         }
-        let card = cards
-            .entry(key)
-            .or_insert_with(|| Rc::new(Card::new(view, note, ink, room)));
+        let card = cards.entry(key).or_insert_with(|| {
+            let drawn = |math: &Formula| {
+                let (_, key) = crate::presentation::formula_key(math, &look);
+                crate::presentation::known_formula(&key).flatten()
+            };
+            Rc::new(Card::new(view, note, ink, room, drawn))
+        });
         Some(Art::Note(card.clone()))
     }
 
@@ -704,14 +727,14 @@ impl Ui {
     ) -> Result<Vec<(String, Option<String>)>> {
         let mut came = vec![];
         let room = self.live_room() as i32;
-        let (size, ink, zoom) = &look;
         for part in wanted.formulas.chunks(40) {
-            let items: Vec<_> = part.iter().map(|(item, _)| item).collect();
-            let request =
-                json!({"items": items, "size": size * zoom, "color": ink, "width": room * zoom});
-            let pictures = self.call("math", request).await.unwrap_or_default();
-            for (index, (_, key)) in part.iter().enumerate() {
-                crate::presentation::keep_formula(key, &pictures[index], *zoom, room);
+            let items = part.iter().map(|(item, key)| (item, key.as_str()));
+            let result = self.fetch_formulas(items.collect(), &look, room).await;
+            if result.is_err() {
+                // They stay as their source, and nobody asks for them again and again.
+                for (_, key) in part {
+                    crate::presentation::keep_formula(key, &Value::Null, 1, room);
+                }
             }
         }
         if !wanted.notes.is_empty() {
@@ -729,10 +752,15 @@ impl Ui {
                 let found = found.map(|note| {
                     let text = note["text"].as_str().unwrap_or_default().trim_end();
                     let more = if note["truncated"] == true { "…" } else { "" };
+                    let text = format!("{text}{more}");
+                    let path = note["path"].as_str().unwrap_or_default().to_owned();
+                    let mut formulas = embed::formulas(&text, &path);
+                    formulas.truncate(1000);
                     Quoted {
                         target: target.clone(),
-                        path: note["path"].as_str().unwrap_or_default().to_owned(),
-                        text: format!("{text}{more}"),
+                        path,
+                        text,
+                        formulas,
                     }
                 });
                 came.push((target.clone(), found.is_none().then(String::new)));

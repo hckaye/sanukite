@@ -1,7 +1,9 @@
 //! The text of an embedded note as Pango markup. A card has one label or one layout, so everything
 //! that the reading view draws with tags and widgets is said with the looks of characters here.
 use super::*;
-use crate::presentation::{CALLOUTS, Way, cell_markup};
+use crate::presentation::{
+    CALLOUTS, Drawing, SIGN, Signs, Way, cell_formula, cell_words, sign_rooms,
+};
 use sanukite::markdown;
 
 /// The ground of `==words==`: 42 % on a light page and 30 % on a dark one.
@@ -31,8 +33,11 @@ pub(crate) struct Room<'a> {
 }
 impl Room<'_> {
     fn measure(self, markup: &str) -> i32 {
+        self.measure_with(markup, &vec![])
+    }
+    fn measure_with(self, markup: &str, signs: &Signs) -> i32 {
         let layout = self.view.create_pango_layout(None);
-        layout.set_markup(markup);
+        show(&layout, markup, signs);
         layout.size().0
     }
     /// One space that is this wide. A space at the edge of a line would lose a half of it, so a
@@ -46,15 +51,59 @@ impl Room<'_> {
     }
 }
 
+/// Gives a layout its words and the room of the formulas among them.
+pub(crate) fn show(layout: &gtk::pango::Layout, markup: &str, signs: &Signs) {
+    layout.set_markup(markup);
+    if !signs.is_empty() {
+        let looks = layout.attributes().unwrap_or_default();
+        looks.splice(&sign_rooms(signs), 0, 0);
+        layout.set_attributes(Some(&looks));
+    }
+}
+
+/// The formulas that a card can show as pictures.
+pub(crate) fn formulas(text: &str, path: &str) -> Vec<markdown::Formula> {
+    let doc = markdown::layout_at(text, Some(path));
+    let cells = doc.tables.iter().flat_map(|table| &table.rows).flatten();
+    let pieces = cells.flat_map(|cell| &cell.pieces);
+    let pieces = pieces.filter(|piece| piece.look.contains(&"math"));
+    let mut all: Vec<_> = pieces.map(|piece| cell_formula(&piece.text)).collect();
+    all.extend(doc.math);
+    all
+}
+
+/// The places of the pictures among the words that a label or a layout shows.
+pub(crate) fn places(words: &str, pages: Vec<Drawing>) -> Signs {
+    let at = words.match_indices(SIGN).map(|(at, _)| at as u32);
+    at.zip(pages).collect()
+}
+
 /// What a click on the link of this number opens, and the text with its looks. A label follows
-/// links by itself. A layout only shows them.
+/// links by itself. A layout only shows them. A formula that `drawn` has a picture of is the letter
+/// that keeps its room, and the pictures come in the order of these letters.
 pub(crate) fn markup(
     text: &str,
     path: &str,
     ink: Ink,
     label: bool,
     room: Option<Room>,
-) -> (String, Vec<Way>) {
+    drawn: &dyn Fn(&markdown::Formula) -> Option<Drawing>,
+) -> (String, Vec<Way>, Vec<Drawing>) {
+    // The same letter in the note itself keeps no room.
+    let text = &text.replace(SIGN, "\u{fffd}");
+    let mut pages = vec![];
+    let mut picture = |math: &markdown::Formula| {
+        let page = drawn(math)?;
+        // Headings are a little smaller in a card than on a page.
+        let size = match math.heading {
+            1 => 1.35 / 1.5,
+            2 => 1.2 / 1.24,
+            _ => 1.,
+        };
+        let page = page.within(size, room.map(|room| f64::from(room.width) - 4.));
+        pages.push(page.clone());
+        Some(page)
+    };
     let doc = markdown::layout_at(text, Some(path));
     let mut ways = vec![];
     let mut out = String::new();
@@ -122,7 +171,7 @@ pub(crate) fn markup(
         let raw = &text[start..end];
         if let Some(table) = table.peek().filter(|t| t.start <= start) {
             if start == table.start {
-                out.push_str(&rows(table, ink, room));
+                out.push_str(&rows(table, ink, room, &mut picture));
             }
             continue;
         }
@@ -156,6 +205,8 @@ pub(crate) fn markup(
         let link = doc.links.iter().find(|l| l.start <= start && start < l.end);
         let web = doc.web.iter().find(|w| w.start <= start && start < w.end);
         let mut words = raw.to_owned();
+        // A formula without a picture is shown as its source.
+        let mut formula = false;
         if has("rule") {
             words = "―".repeat(12);
         } else if has("bullet") {
@@ -167,7 +218,11 @@ pub(crate) fn markup(
             words = text[embed.name.clone()].to_owned();
         } else if let Some(math) = doc.math.iter().find(|m| m.start == start) {
             whole = math.end;
-            words = math.tex.trim().replace('\n', " ");
+            formula = picture(math).is_none();
+            words = match formula {
+                true => math.tex.trim().replace('\n', " "),
+                false => SIGN.to_owned(),
+            };
         } else if let Some(sign) = doc.entities.iter().find(|e| e.start == start) {
             words = sign.text.clone();
         } else if has("titlecase") {
@@ -199,7 +254,6 @@ pub(crate) fn markup(
         }) {
             add("weight", "bold");
         }
-        let formula = doc.math.iter().any(|m| m.start == start);
         if has("code") || has("block") || formula {
             add("face", "monospace");
             add("background", ink.code());
@@ -238,7 +292,7 @@ pub(crate) fn markup(
         out.push_str(&piece);
         out.push_str(rest);
     }
-    (out.trim_matches('\n').to_owned(), ways)
+    (out.trim_matches('\n').to_owned(), ways, pages)
 }
 
 /// The blocks of code, each with the width that its lines get.
@@ -271,22 +325,36 @@ fn code_widths(
         .collect()
 }
 
-fn rows(table: &markdown::Table, ink: Ink, room: Option<Room>) -> String {
-    let cells: Vec<Vec<String>> = table
+fn rows(
+    table: &markdown::Table,
+    ink: Ink,
+    room: Option<Room>,
+    picture: &mut dyn FnMut(&markdown::Formula) -> Option<Drawing>,
+) -> String {
+    let mut draw = |tex: &str| picture(&cell_formula(tex));
+    let cells: Vec<Vec<(String, Signs)>> = table
         .rows
         .iter()
         .enumerate()
         .map(|(index, row)| {
-            let text = |cell| cell_markup(cell, Some(ink.link), ink.dark).replace('\n', " ");
-            let bold = |text: String| match index {
-                0 => format!("<b>{text}</b>"),
-                _ => text,
+            let text = |cell| {
+                let (text, signs) = cell_words(cell, Some(ink.link), ink.dark, &mut draw);
+                let text = text.replace('\n', " ");
+                match index {
+                    0 => (format!("<b>{text}</b>"), signs),
+                    _ => (text, signs),
+                }
             };
-            row.iter().map(|cell| bold(text(cell))).collect()
+            row.iter().map(text).collect()
         })
         .collect();
     let sizes: Option<Vec<Vec<i32>>> = room.filter(|_| cells.len() <= 200).map(|room| {
-        let wide = |row: &Vec<String>| row.iter().map(|cell| room.measure(cell)).collect();
+        let wide = |row: &Vec<(String, Signs)>| {
+            let cells = row.iter();
+            cells
+                .map(|(cell, signs)| room.measure_with(cell, signs))
+                .collect()
+        };
         cells.iter().map(wide).collect()
     });
     let columns: Vec<i32> = (0..cells.iter().map(Vec::len).max().unwrap_or(0))
@@ -300,11 +368,11 @@ fn rows(table: &markdown::Table, ink: Ink, room: Option<Room>) -> String {
         let bars = room.measure(&bar) * columns.len() as i32;
         columns.iter().sum::<i32>() + bars < room.width * gtk::pango::SCALE
     });
-    let line = |(index, row): (usize, &Vec<String>)| {
+    let line = |(index, row): (usize, &Vec<(String, Signs)>)| {
         let cells: Vec<String> = row
             .iter()
             .enumerate()
-            .map(|(x, cell)| {
+            .map(|(x, (cell, _))| {
                 let Some((room, sizes)) = &lines_up else {
                     return cell.clone();
                 };
@@ -336,7 +404,7 @@ mod tests {
     };
     /// The text as it is read, without its looks.
     fn plain(source: &str) -> String {
-        let (markup, _) = markup(source, "日記.md", INK, false, None);
+        let (markup, ..) = markup(source, "日記.md", INK, false, None, &|_| None);
         let (_, text, _) = gtk::pango::parse_markup(&markup, '\0').unwrap();
         text.to_string()
     }
@@ -380,9 +448,34 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_formula_is_one_letter_with_a_place() {
+        let dots = glib::Bytes::from_static(&[0; 4]);
+        let texture = gdk::MemoryTexture::new(1, 1, gdk::MemoryFormat::R8g8b8a8, &dots, 4);
+        let drawn = |math: &markdown::Formula| {
+            let whole = math.tex.len() as f64;
+            (math.tex != "?").then(|| Drawing::of(texture.clone().upcast(), whole))
+        };
+        let source = "\u{fffc} $x^2$ と $?$\n\n| 甲 | 乙 |\n|--|--|\n| 一 | $y$ |\n\n$$\nabc\n$$\n";
+        let names: Vec<_> = formulas(source, "日記.md")
+            .into_iter()
+            .map(|m| m.tex)
+            .collect();
+        assert_eq!(names.len(), 4, "{names:?}");
+        let (text, _, pages) = markup(source, "日記.md", INK, false, None, &drawn);
+        let (_, words, _) = gtk::pango::parse_markup(&text, '\0').unwrap();
+        assert!(words.starts_with("\u{fffd} \u{fffc} と ?"), "{words}");
+        let signs = places(&words, pages);
+        let widths: Vec<_> = signs.iter().map(|(_, page)| page.width.round()).collect();
+        assert_eq!(widths, [3., 1., 5.]);
+        for (at, _) in signs {
+            assert!(words[at as usize..].starts_with(SIGN));
+        }
+    }
+
+    #[test]
     fn every_link_of_a_label_leads_somewhere() {
         let source = "[[次]] と https://example.com と ![[予定]]";
-        let (text, ways) = markup(source, "日記.md", INK, true, None);
+        let (text, ways, _) = markup(source, "日記.md", INK, true, None, &|_| None);
         assert_eq!(ways.len(), 3);
         assert!(ways[0] == Way::Note("次".into()) && ways[2] == Way::Note("予定".into()));
         assert!(ways[1] == Way::Web("https://example.com".into()));
@@ -427,7 +520,7 @@ mod tests {
                 text.push_str(parts[(seed % parts.len() as u64) as usize]);
             }
             for label in [false, true] {
-                let (markup, _) = markup(&text, "a.md", INK, label, None);
+                let (markup, ..) = markup(&text, "a.md", INK, label, None, &|_| None);
                 // A plain layout knows no links, so they are taken out before the check.
                 let markup = regex_free(&markup);
                 assert!(

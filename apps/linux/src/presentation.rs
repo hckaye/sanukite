@@ -66,12 +66,18 @@ struct EmbeddedNote {
 }
 
 impl EmbeddedNote {
+    fn words(&self) -> String {
+        let more = if self.truncated { "…" } else { "" };
+        format!("{}{more}", self.text.trim_end())
+    }
+
     fn show(
         &self,
         reader: &gtk::TextView,
         link: &Link,
         ink: embed::Ink,
         room: i32,
+        drawn: impl Fn(&markdown::Formula) -> Option<Drawing>,
         follow: impl Fn(Way) + Clone + 'static,
     ) {
         let block = gtk::Box::new(Vertical, 3);
@@ -87,15 +93,16 @@ impl EmbeddedNote {
         let title = follow.clone();
         open.connect_clicked(move |_| title(Way::Note(target.clone())));
         block.append(&open);
-        let more = if self.truncated { "…" } else { "" };
-        let text = format!("{}{more}", self.text.trim_end());
         let space = embed::Room {
             view: reader,
             width: room,
         };
-        let (text, ways) = embed::markup(&text, &self.path, ink, true, Some(space));
+        let (text, ways, pages) =
+            embed::markup(&self.words(), &self.path, ink, true, Some(space), &drawn);
         let body = gtk::Label::new(None);
         body.set_markup(&text);
+        let holder = canvas::Words::new(&body);
+        holder.show(&text, embed::places(&body.text(), pages));
         let path = self.path.clone();
         body.connect_activate_link(move |_, link| {
             match link.parse().ok().and_then(|n: usize| ways.get(n)) {
@@ -116,7 +123,7 @@ impl EmbeddedNote {
         body.set_wrap(true);
         body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         body.set_selectable(true);
-        block.append(&body);
+        block.append(&holder);
         link.preview(&reader.buffer(), |iter| {
             let anchor = reader.buffer().create_child_anchor(iter);
             reader.add_child_at_anchor(&block, &anchor);
@@ -2714,7 +2721,9 @@ impl Ui {
         let view = self.display.borrow();
         if self.mode.get().shows_reader()
             && view.generation == self.generation.get()
-            && !(view.math.is_empty() && self.words.borrow().is_empty())
+            && !(view.math.is_empty()
+                && self.words.borrow().is_empty()
+                && self.widest_formula.get() == 0)
         {
             self.render_reader(self.snapshot().as_str());
             drop(view);
@@ -2759,7 +2768,8 @@ impl Ui {
                 fit(area, (width + 40).max(120));
             }
             if block.has_css_class("note-embed")
-                && let Some(body) = block.last_child().and_downcast::<gtk::Label>()
+                && let Some(body) = block.last_child().and_downcast::<canvas::Words>()
+                && let Some(body) = body.label()
             {
                 let metrics = body.pango_context().metrics(None, None);
                 let chars = width * gtk::pango::SCALE / metrics.approximate_char_width().max(1);
@@ -2822,6 +2832,24 @@ impl Ui {
             (editor - self.reader.left_margin() - self.reader.right_margin()).max(120)
         });
         (width - 44).min(most)
+    }
+    /// Lets the core draw formulas and keeps their pictures.
+    pub(crate) async fn fetch_formulas(
+        &self,
+        formulas: Vec<(&Value, &str)>,
+        look: &Look,
+        room: i32,
+    ) -> Result<Vec<Option<Drawing>>> {
+        let items: Vec<_> = formulas.iter().map(|(item, _)| item).collect();
+        let (size, color, zoom) = look;
+        let request = json!({
+            "items": items, "size": size * zoom, "color": color, "width": room * zoom,
+        });
+        let pictures = self.call("math", request).await?;
+        let keep = |(index, (_, key)): (usize, &(&Value, &str))| {
+            keep_formula(key, &pictures[index], *zoom, room)
+        };
+        Ok(formulas.iter().enumerate().map(keep).collect())
     }
     fn place_formula(&self, place: (i32, i32, bool), page: &Drawing, room: i32) {
         let widest = self.widest_formula.get().max(page.whole.ceil() as i32);
@@ -2910,22 +2938,15 @@ impl Ui {
                 }
             }
             for part in formulas.chunks(40) {
-                let items: Vec<_> = part.iter().map(|(_, item, _)| item).collect();
-                let (size, color, zoom) = &look;
+                let items = part.iter().map(|(_, item, key)| (item, key.as_str()));
                 let room = ui.formula_room().unwrap_or(400);
-                let request = json!({
-                    "items": items, "size": size * zoom, "color": color, "width": room * zoom,
-                });
-                let result = ui.call("math", request).await;
+                let result = ui.fetch_formulas(items.collect(), &look, room).await;
                 if stale() || ui.formula_look() != look {
                     return Ok(());
                 }
-                let Ok(pictures) = result else { break };
+                let Ok(pages) = result else { break };
                 ui.shown_room.set(room);
-                for ((place, _, key), picture) in
-                    part.iter().zip(pictures.as_array().into_iter().flatten())
-                {
-                    let page = keep_formula(key, picture, *zoom, room);
+                for ((place, ..), page) in part.iter().zip(pages) {
                     if let (Some(place), Some(page)) = (place, page) {
                         ui.place_formula(*place, &page, room);
                     }
@@ -2945,6 +2966,34 @@ impl Ui {
                 }
                 if let Ok(response) = result {
                     let resolved: Vec<EmbeddedNote> = serde_json::from_value(response)?;
+                    let inside = resolved.iter();
+                    let inside = inside.flat_map(|n| embed::formulas(&n.words(), &n.path));
+                    let inside: Vec<_> = inside.take(1000).collect();
+                    let room = ui.formula_room().unwrap_or(400);
+                    let missing = inside.iter().map(|math| formula_key(math, &look));
+                    let missing = missing.filter(|(_, key)| match known_formula(key) {
+                        Some(page) => page.is_some_and(|page| !page.fits(room)),
+                        None => true,
+                    });
+                    let missing: Vec<_> = missing.collect();
+                    for part in missing.chunks(40) {
+                        let items = part.iter().map(|(item, key)| (item, key.as_str()));
+                        let result = ui.fetch_formulas(items.collect(), &look, room).await;
+                        if stale() || ui.formula_look() != look {
+                            return Ok(());
+                        }
+                        if result.is_err() {
+                            break;
+                        }
+                    }
+                    let drawn = |math: &markdown::Formula| {
+                        known_formula(&formula_key(math, &look).1).flatten()
+                    };
+                    // A narrower page draws them again, in cards that are a little narrower.
+                    for page in inside.iter().filter_map(drawn) {
+                        let widest = page.whole.ceil() as i32 + 44;
+                        ui.widest_formula.set(ui.widest_formula.get().max(widest));
+                    }
                     for link in notes {
                         let note = resolved.iter().find(|n| n.target == link.target);
                         let why = note.is_none().then(String::new);
@@ -2956,6 +3005,7 @@ impl Ui {
                                 &link,
                                 ui.card_ink(),
                                 ui.card_room(),
+                                drawn,
                                 move |way| {
                                     owner.go_along(way);
                                 },
@@ -3038,9 +3088,28 @@ pub(crate) struct Drawing {
     room: i32,
 }
 impl Drawing {
+    #[cfg(test)]
+    pub fn of(texture: gdk::Texture, width: f64) -> Self {
+        Self {
+            texture,
+            width,
+            height: 1.,
+            depth: 0.,
+            whole: width,
+            room: 100,
+        }
+    }
     // Where a formula breaks depends on the room, unless it needs only one line.
     pub fn fits(&self, room: i32) -> bool {
         self.room == room || self.whole <= f64::from(room.min(self.room))
+    }
+    /// The same in another size, and no wider than this.
+    pub fn within(mut self, size: f64, room: Option<f64>) -> Self {
+        let most = room.map_or(size, |room| (room / self.width).min(size));
+        self.width *= most;
+        self.height *= most;
+        self.depth *= most;
+        self
     }
 }
 thread_local! {
@@ -3745,14 +3814,15 @@ mod tests {
             muted: "#665E5C",
             dark: false,
         };
-        note.show(&reader, &view.links[0], ink, 400, |_| {});
+        note.show(&reader, &view.links[0], ink, 400, |_| None, |_| {});
         assert_eq!(buffer.char_count(), source.chars().count() as i32);
         let anchor = buffer
             .iter_at_offset(view.links[0].start)
             .child_anchor()
             .unwrap();
         let block = anchor.widgets();
-        let text = block[0].last_child().and_downcast::<gtk::Label>().unwrap();
+        let text = block[0].last_child().and_downcast::<canvas::Words>();
+        let text = text.unwrap().label().unwrap();
         assert_eq!(text.text(), "本文 文字 <x>\n予定…");
         let next = &view.links[1];
         assert_eq!(

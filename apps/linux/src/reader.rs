@@ -90,14 +90,20 @@ pub fn draw(view: &gtk::TextView, snapshot: &gtk::Snapshot, areas: &[Area], dark
                     continue;
                 }
                 let (top, _) = view.line_yrange(&from);
-                let (bottom, height) = view.line_yrange(&buffer.iter_at_offset(end - 1));
+                let mut below = buffer.iter_at_offset(end - 1);
+                let (bottom, height) = view.line_yrange(&below);
+                // It reaches over its lines where the page is empty beside it, and not over a block.
+                let mut above = from;
+                let free = |line: &gtk::TextIter| line.ends_line() && !line.is_end();
+                let head = if !above.backward_line() || free(&above) { 5 } else { 0 };
+                let foot = if !below.forward_line() || free(&below) { 5 } else { 0 };
                 let left = (view.iter_location(&from).x() - 18) as f32;
                 let right = (view.width() - view.right_margin()) as f32;
                 let area = graphene::Rect::new(
                     left,
-                    (top - 5) as f32,
+                    (top - head) as f32,
                     (right - left).max(1.),
-                    (bottom + height - top + 10) as f32,
+                    (bottom + height - top + head + foot) as f32,
                 );
                 let (_, light, dim) = CALLOUTS[tone];
                 let Ok(color) = gdk::RGBA::parse(if dark { dim } else { light }) else {

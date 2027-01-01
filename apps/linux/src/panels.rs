@@ -4,6 +4,8 @@ use super::*;
 
 /// The least width that the text of a note keeps beside a panel.
 const TEXT: i32 = 420;
+/// The width from which the bar above the note has room for its tabs and all of its buttons.
+const TOOLS: i32 = 560;
 const LEAST: [i32; 2] = [180, 126];
 
 pub(crate) struct Panels {
@@ -137,6 +139,14 @@ impl Ui {
         let widths = self.preferences.borrow().sidebar_widths;
         let wide = [0, 1].map(|index| widths[index].max(LEAST[index]));
         let next = lying(width, wide, self.rail.is_visible());
+        let beside = if self.rail.is_visible() && !next[0] {
+            wide[0]
+        } else {
+            0
+        };
+        for button in &self.spare {
+            button.set_visible(width - beside >= TOOLS);
+        }
         let now = self.panels.over.replace(next);
         for (index, panel) in self.sides().into_iter().enumerate() {
             let (split, ground) = (&self.panels.splits[index], &self.panels.grounds[index]);

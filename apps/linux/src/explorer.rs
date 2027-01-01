@@ -207,13 +207,19 @@ impl Ui {
     }
 
     fn expand(&self, path: &str, expanded: bool) {
+        let held = self.in_list();
         if expanded {
             self.config.borrow_mut().collapsed.remove(path);
         } else {
             self.config.borrow_mut().collapsed.insert(path.to_owned());
         }
         self.show_filenames();
-        self.select_path(path);
+        if held {
+            // The arrow keys go on from the folder.
+            self.focus_entry(path);
+        } else {
+            self.select_path(path);
+        }
     }
 
     fn scroll_to_entry(&self, path: &str) {

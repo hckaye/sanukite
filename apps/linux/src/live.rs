@@ -20,6 +20,8 @@ pub(crate) enum Art {
     Formula(Drawing, f64),
     Table(Rc<Grid>),
     Note(Rc<Card>),
+    /// What the name of a character, as `&copy;`, stands for.
+    Letter(pango::Layout),
 }
 
 struct Item {
@@ -355,6 +357,11 @@ impl Art {
             ),
             Self::Table(grid) => (f64::from(grid.width()), f64::from(grid.height()), 0.),
             Self::Note(card) => (0., f64::from(card.height), 0.),
+            Self::Letter(word) => {
+                let (width, height) = word.pixel_size();
+                let above = word.baseline() / pango::SCALE;
+                (width.into(), above.into(), (height - above).into())
+            }
         }
     }
 }
@@ -529,6 +536,35 @@ impl Ui {
             .entry(key)
             .or_insert_with(|| Rc::new(Grid::new(view, table, room, link, dark, framed)));
         Art::Table(grid.clone())
+    }
+
+    /// A letter that looks as the words around it, which have these tags.
+    pub fn letter_art<'a>(&self, letter: char, looks: impl Iterator<Item = &'a str>) -> Art {
+        let word = self.edit.create_pango_layout(Some(&letter.to_string()));
+        let mut font = self
+            .edit
+            .pango_context()
+            .font_description()
+            .unwrap_or_default();
+        let table = self.text().tag_table();
+        for tag in looks.filter_map(|name| table.lookup(name)) {
+            if tag.is_weight_set() {
+                font.set_weight(pango::Weight::__Unknown(tag.weight()));
+            }
+            if tag.is_style_set() {
+                font.set_style(tag.style());
+            }
+            if tag.is_scale_set() && tag.scale() > 0.5 {
+                let size = (f64::from(font.size()) * tag.scale()) as i32;
+                if font.is_size_absolute() {
+                    font.set_absolute_size(size.into());
+                } else {
+                    font.set_size(size);
+                }
+            }
+        }
+        word.set_font_description(Some(&font));
+        Art::Letter(word)
     }
 
     pub fn picture_art(
@@ -758,6 +794,12 @@ impl Ui {
                     grid.draw(to, area.x(), area.y(), area.width(), &palette);
                 }
                 Art::Note(card) => card.draw(to, area.x(), area.y(), area.width(), &palette),
+                Art::Letter(word) => {
+                    to.save();
+                    to.translate(&gtk::graphene::Point::new(area.x(), area.y()));
+                    to.append_layout(word, &color(palette.ink));
+                    to.restore();
+                }
             }
         }
     }

@@ -20,7 +20,12 @@ pub(crate) struct Notice {
     leaving: RefCell<Option<glib::SourceId>>,
     /// The problem is a text that could not be saved. It is solved when the text is.
     pub unsaved: Cell<bool>,
+    /// The problem is that the folder of the vault is not there.
+    lost: Cell<bool>,
 }
+
+/// What the core says then.
+const LOST: &str = "Vault not found.";
 
 impl Bar {
     fn new(problem: bool) -> Self {
@@ -74,6 +79,7 @@ impl Notice {
             bars,
             leaving: Default::default(),
             unsaved: Default::default(),
+            lost: Default::default(),
         }
     }
 
@@ -82,6 +88,7 @@ impl Notice {
             timer.remove();
         }
         self.unsaved.set(false);
+        self.lost.set(false);
         let [first, second] = &self.bars;
         let (bar, other) = if problem {
             (first, second)
@@ -152,7 +159,29 @@ impl Ui {
     }
     /// Something failed or waits for a decision.
     pub fn report(&self, message: &str) {
+        let waits = self.notice.lost.get();
         self.notice.show(message, true, None);
+        if message == t(LOST) {
+            self.notice.lost.set(true);
+            if !waits {
+                self.await_vault();
+            }
+        }
+    }
+    /// Takes the word away once the folder is back, as after a disk was connected again.
+    fn await_vault(&self) {
+        let (ui, root) = (self.clone(), self.root());
+        glib::spawn_future_local(async move {
+            while ui.notice.lost.get() && !ui.close.get() && ui.root() == root {
+                glib::timeout_future(Duration::from_secs(2)).await;
+                let folder = root.clone();
+                let back = gio::spawn_blocking(move || folder.is_dir()).await;
+                if back.is_ok_and(|back| back) && ui.notice.lost.take() {
+                    ui.show_panel(&ui.notice.area, false);
+                    ui.spawn(|ui| async move { ui.refresh().await });
+                }
+            }
+        });
     }
     /// A problem, with the button that leads out of it.
     pub fn report_with(&self, message: &str, label: &str, run: impl Fn(&Ui) + 'static) {

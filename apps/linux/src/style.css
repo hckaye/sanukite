@@ -24,6 +24,7 @@ entry, spinbutton, searchentry {
 }
 entry:focus-within, spinbutton:focus-within { outline:2px solid @jade; outline-offset:-1px; border-color:transparent; }
 entry > text > placeholder { color:@muted; opacity:1; }
+.dim-label { color:@muted; opacity:1; }
 spinbutton button { background:transparent; border-color:transparent; border-radius:0; }
 switch { background:@canvas; border:1px solid @field; }
 switch:checked { background:@jade; border-color:@jade; }
@@ -45,6 +46,7 @@ row:selected { background:@tint; color:@ink; box-shadow:inset 3px 0 @jade; }
 scrollbar { background:transparent; border:none; }
 scrollbar slider { background:alpha(currentColor,0.5); }
 textview, textview > text { background:@canvas; color:@ink; }
+textview.finding > text > selection { background:transparent; color:#1A1E21; }
 textview > text > selection, entry > text > selection { background:alpha(@jade,0.28); color:inherit; }
 expander-widget > box > title { border-radius:6px; }
 expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-offset:-1px; }
@@ -68,6 +70,7 @@ expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-o
 .rail entry { background:#22332f; color:#dbe9e5; border-color:#6d827c; }
 .rail entry:focus-within { outline-color:#a1f3cd; }
 .rail entry > text > placeholder, .rail entry > image { color:#a4b9b4; opacity:1; }
+.rail .dim-label { color:#a4b9b4; }
 .rail .section { color:#a4b9b4; opacity:1; padding:4px 8px; }
 .rail .badge { background:#a1f3cd; color:#132421; border-radius:9px; padding:0 6px; font-size:11px; font-weight:700; }
 .rail .pages button { padding:4px 6px; min-width:30px; }

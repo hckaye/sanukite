@@ -1733,6 +1733,10 @@ impl Ui {
         let prefix = self
             .text()
             .text(&prior, &self.text().iter_at_offset(caret), false);
+        let mut line = self.text().iter_at_offset(caret);
+        line.set_line_offset(0);
+        while line.char() == ' ' && line.forward_char() {}
+        let table = line.char() == '|';
         let Some((_, value)) = prefix.rsplit_once("[[") else {
             self.hide_suggestions();
             return Ok(());
@@ -1745,7 +1749,7 @@ impl Ui {
             return Ok(());
         }
         let source = self.snapshot();
-        let mut request = json!({"query":value,"path":self.page.borrow().path,"limit":8});
+        let mut request = json!({"query":value,"path":self.page.borrow().path,"limit":8,"table":table});
         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
         if source.len() <= 600_000 {
             request["text"] = json!(source.as_str());

@@ -182,7 +182,7 @@ pub(crate) struct Presentation {
     // The part of the source that makes a table, and where its cells begin in it.
     grids: Vec<(String, Vec<Vec<i32>>)>,
     // Where the name of a character stands, and which one it is.
-    signs: Vec<(i32, char)>,
+    signs: Vec<(i32, i32, char)>,
     math: Vec<(i32, i32, markdown::Formula)>,
     pub callouts: Vec<crate::reader::Area>,
     pub folds: Vec<folds::Fold>,
@@ -286,9 +286,12 @@ impl Presentation {
         let first = self.math.partition_point(|math| math.1 < from);
         let math = self.math[first..].iter().take_while(|math| math.0 <= to);
         let folds = self.folds.iter().filter(|fold| fold.touches(from, to));
+        let first = self.signs.partition_point(|sign| sign.1 < from);
+        let signs = self.signs[first..].iter().take_while(|sign| sign.0 <= to);
         links
             .chain(math.map(|math| math.0))
             .chain(folds.map(|fold| fold.title))
+            .chain(signs.map(|sign| sign.0))
             .fold(0, |all, start| all * 31 + i64::from(start) + 1)
     }
     // Where the bullet or the box begins that the caret touches, or -1.
@@ -379,7 +382,7 @@ impl Presentation {
                 && !letter.is_control()
             {
                 let start = offsets.at(sign.start);
-                view.signs.push((start, letter));
+                view.signs.push((start, offsets.at(sign.end), letter));
                 view.reading.push(Style {
                     tag: "syntax",
                     start: start + 1,
@@ -2221,6 +2224,25 @@ impl Ui {
                 folded.push((*a, *b));
             }
         }
+        let first = view.signs.partition_point(|sign| sign.1 <= start);
+        for &(a, b, letter) in view.signs[first..].iter().take_while(|sign| sign.0 < end) {
+            if touched(a, b) || shut(a) || in_table(a) {
+                continue;
+            }
+            let first = view.styles.partition_point(|style| style.start <= a);
+            let around = view.styles[..first].iter().rev().take(40);
+            let looks = around.filter(|style| style.end >= b).map(|style| style.tag);
+            let art = self.letter_art(letter, looks);
+            let place = live::Place {
+                start: a,
+                end: b,
+                block: false,
+                beneath: false,
+                cells: vec![],
+            };
+            self.place_block(place, art);
+            folded.push((a, b));
+        }
         let first = view.links.partition_point(|link| link.end <= start);
         for link in view.links[first..]
             .iter()
@@ -2489,7 +2511,7 @@ impl Ui {
     // the selection keep their positions.
     fn show_blocks(&self, view: &Presentation) {
         let buffer = self.reader.buffer();
-        for &(at, letter) in &view.signs {
+        for &(at, _, letter) in &view.signs {
             let mut start = buffer.iter_at_offset(at);
             buffer.delete(&mut start, &mut buffer.iter_at_offset(at + 1));
             buffer.insert(&mut start, letter.encode_utf8(&mut [0; 4]));
@@ -3447,7 +3469,8 @@ mod tests {
             ]
         );
         let view = Presentation::parse("&amp; `&amp;`\n", "日記.md", 1);
-        assert_eq!(view.signs, [(0, '&')]);
+        assert_eq!(view.signs, [(0, 5, '&')]);
+        assert_ne!(view.touched(2, 2), view.touched(8, 8));
     }
 
     #[test]

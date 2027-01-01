@@ -120,6 +120,8 @@ pub(crate) struct Desktop {
     pub mode: Cell<Mode>,
     pub edit_mode: Cell<Mode>,
     pub mode_button: gtk::MenuButton,
+    /// The buttons that a narrow note can do without. The palette and the keys have them too.
+    pub spare: [gtk::Button; 2],
     pub close: Cell<bool>,
     /// How many windows with a question were opened.
     pub asked: Cell<u32>,
@@ -843,6 +845,7 @@ pub(crate) fn start(app: &gtk::Application) {
         mode: Cell::new(Mode::Live),
         edit_mode: Cell::new(Mode::Live),
         mode_button: mode,
+        spare: [forward.clone(), focus.clone()],
         close: Default::default(),
         asked: Default::default(),
         changed_entry: Default::default(),

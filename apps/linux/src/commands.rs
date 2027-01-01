@@ -276,7 +276,13 @@ impl Ui {
             "row-above" | "row-below" | "row-delete" | "column-before" | "column-after"
             | "column-delete" | "align-left" | "align-center" | "align-right" | "line-up"
             | "line-down" => {
-                self.format(name);
+                if !self.format(name) && self.in_table() {
+                    match name {
+                        "row-delete" => self.inform(t("The heading row cannot be deleted.")),
+                        "column-delete" => self.inform(t("The last column cannot be deleted.")),
+                        _ => {}
+                    }
+                }
             }
             "inline-code" => {
                 self.format("code");

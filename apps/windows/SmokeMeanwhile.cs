@@ -665,6 +665,10 @@ public sealed partial class Workspace
         await CloseOthers("頁2.css");
         check(sheetVisible && session.Tabs.SequenceEqual(["頁2.css"]) && Unwritten, "A page can be the only tab");
         check(!CommandsHere().Any(command => command.Id == "Export as PDF…") && Commands().Count(command => command.Id == "Export as PDF…") == 1, "With a page in front no command exports the note behind it");
+        string[] offered = [.. CommandsHere().Select(command => command.Id)];
+        string[] needy = ["Move to…", "Delete…", "Duplicate", "Copy link", "Insert template…", "Properties", "Find in note", "Insert link", "Attach file…", "Bold", "Quote", "Live preview", "Toggle bookmark"];
+        check(needy.All(id => !offered.Contains(id) && Commands().Any(command => command.Id == id)) &&
+            new[] { "New note", "Save", "Close tab", "Drafts and history", "Graph", "Settings" }.All(offered.Contains), "With a page in front the list has only commands that do something there");
         await OpenSheet("頁1.css");
         check(session.Tabs.SequenceEqual(["頁2.css", "頁1.css"]), "A note without words has no tab behind a page");
         await CloseTab("頁1.css");
@@ -676,6 +680,7 @@ public sealed partial class Workspace
         await CloseTab("頁2.css");
         check(!sheetVisible && session.Tabs.Count == 1 && current!.Path == session.Tabs[0], "The new note gets its tab when it is shown");
         check(CommandsHere().Any(command => command.Id == "Export as PDF…"), "With a note in front a command exports it");
+        check(CommandsHere().Count() == Commands().Length, "With a note in front the list has every command");
         await Open(note.Path);
         await OpenSheet("頁2.css");
         await Open(note.Path);

@@ -187,11 +187,14 @@ public sealed partial class Workspace
         _ => false
     };
 
-    private bool EditKey(VirtualKey key)
+    private bool EditKey(VirtualKey key) => EditKey(PressedKey(key));
+    private bool EditKey(KeyChord pressed)
     {
         if (!CanEdit) return false;
-        var pressed = PressedKey(key);
+        var key = pressed.Key;
         if (key == VirtualKey.Enter && pressed.Modifiers == VirtualKeyModifiers.None) return ContinueList();
+        // A line break without the mark of a list. RichEdit would go on in the same paragraph.
+        if (key == VirtualKey.Enter && pressed.Modifiers == VirtualKeyModifiers.Shift) { Insert("\n"); return true; }
         if (key == VirtualKey.Tab && pressed.Modifiers is VirtualKeyModifiers.None or VirtualKeyModifiers.Shift)
             return Format(pressed.Modifiers == VirtualKeyModifiers.None ? "indent" : "outdent");
         if (WritesCharacter(pressed.Modifiers)) return false;

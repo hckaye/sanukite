@@ -42,7 +42,7 @@ public sealed partial class Workspace
             return Tr("Save the source file first.");
         if (current != null && current.Path.Equals(item.Path, StringComparison.OrdinalIgnoreCase))
         {
-            if (dirty || composing || blockedReason != null || waitingExternal != null || Source() != current.Text)
+            if (dirty || composing || blockedReason != null || waitingExternal != null || Source() != LineBreaks(current.Text))
                 return Tr("Unsaved changes in the editor.");
             if (current.Version != actual.Version)
                 return Tr("The note changed on disk. Reopen it.");

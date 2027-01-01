@@ -290,6 +290,27 @@ class DeskTest {
         }
     }
 
+    @Test fun aDailyNotesFolderThatIsGoneIsNamedAndLeadsToItsSetting() {
+        val folder = "日誌-" + UUID.randomUUID()
+        started { desk ->
+            val name = onMain { desk.vaultName }
+            val db = Bridge(instrumentation.targetContext, name)
+            val before = db.noteOptions()
+            val place = File(instrumentation.targetContext.filesDir, "vaults/$name/$folder").apply { mkdirs() }
+            try {
+                db.noteOptions(before.copy(dailyFolder = folder))
+                assertTrue(place.delete())
+                onMain { desk.openDailyNote() }
+                until("the word about the folder") { onMain { !desk.busy && desk.problem.isNotEmpty() } }
+                assertEquals(tr("The daily notes folder “{0}” was not found.", folder) to tr("Choose a folder…"),
+                    onMain { desk.problem to desk.failure.action })
+                onMain { desk.failure.run() }
+                assertEquals(Panel.SETTINGS, onMain { desk.panel })
+                onMain { desk.problem = ""; desk.closePanel() }
+            } finally { db.noteOptions(before) }
+        }
+    }
+
     @Test fun aVaultLeavesTheListButKeepsItsFiles() {
         val name = "片付け-" + UUID.randomUUID().toString().take(8)
         started { desk ->
@@ -1676,7 +1697,14 @@ class DeskTest {
             val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
             until("the note") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "# 原本\n" } }
             file.writeText("# ほかのアプリの内容\n")
-            onMain { editor.append("手元の行"); editor.snapshot(); desk.go() }
+            onMain { editor.append("手元の行"); editor.snapshot(); desk.saveNow() }
+            until("the word about the save") { onMain { desk.failure.action != null } }
+            val said = onMain { desk.problem }
+            onMain { desk.exportPdf() }
+            until("the PDF") { onMain { !desk.makingPdf } }
+            onMain { checkNotNull(desk.pdf).file.delete(); desk.pdf = null }
+            assertEquals("A PDF does not take the word away", said to true, onMain { desk.problem to (desk.failure.action != null) })
+            onMain { desk.go() }
             until("another note") { onMain { !desk.busy && desk.note.version.isEmpty() } }
             assertTrue(onMain { desk.failure.action } != null)
             assertEquals("# ほかのアプリの内容\n", file.readText())
@@ -1862,8 +1890,11 @@ class DeskTest {
         started { desk ->
             val vault = File(context.filesDir, "vaults/" + onMain { desk.vaultName })
             val photo = File(context.cacheDir, "shared/${UUID.randomUUID()}/$name.jpg").apply { parentFile!!.mkdirs(); writeText(name) }
-            onMain { desk.receive(Inbox.Shared(listOf("# $name 朝\n\n本文", "# $name 昼"), listOf(photo))) }
+            // One that cannot be stored does not hold back the others.
+            val gone = File(context.cacheDir, "shared/${UUID.randomUUID()}/$name 欠.jpg")
+            onMain { desk.receive(Inbox.Shared(listOf("# $name 朝\n\n本文", "# $name 昼"), listOf(gone, photo))) }
             until("the last note") { onMain { !desk.busy && desk.note.path == "$name 昼.md" } }
+            assertEquals(tr("{0}: {1}", "$name 欠.jpg", tr("Couldn’t read the file.")), onMain { desk.news?.text })
             val link = onMain { desk.attachmentFolder }.let { if (it.isEmpty()) "$name.jpg" else "$it/$name.jpg" }
             assertEquals("# $name 朝\n\n本文\n\n![[$link]]\n", File(vault, "$name 朝.md").readText())
             assertEquals("# $name 昼\n", File(vault, "$name 昼.md").readText())

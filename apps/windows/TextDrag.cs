@@ -108,7 +108,7 @@ public sealed partial class Workspace
         {
             try
             {
-                string text = (await data.GetTextAsync()).ReplaceLineEndings("\n");
+                string text = LineBreaks((await data.GetTextAsync()).ReplaceLineEndings("\n"));
                 if (CanEdit && tick == serial) PlaceText(text, from, at);
             }
             finally { deferral.Complete(); }

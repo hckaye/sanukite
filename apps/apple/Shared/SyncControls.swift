@@ -64,7 +64,7 @@ struct SyncControls: View {
             }
             #endif
             if desk.syncPhase == .active {
-                Button(tr("Sync Now")) { desk.sync() }.disabled(blocked)
+                Button(tr("Sync Now")) { desk.sync(asked: true) }.disabled(blocked)
                 if desk.provider == "official" { HistoryCleanupButton(desk: desk, id: id) }
             }
             if loading { ProgressView(tr("Checking status…")) }

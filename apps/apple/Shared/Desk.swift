@@ -182,8 +182,9 @@ extension EditorLink {
     @Published private(set) var syncFailure: String?
     @Published var problem = "" {
         didSet {
-            // A notice that leads to the drafts tells of all of them.
-            if draftsWait { draftsHeld = false }
+            // A notice that leads to the drafts tells of all of them. Another problem that takes its place only
+            // stands before it.
+            if draftsWait { draftsHeld = !problem.isEmpty }
             draftsWait = false
             folderWaits = false
             if !problem.isEmpty && problem != oldValue { announce(problem) }
@@ -194,6 +195,8 @@ extension EditorLink {
     @Published var draftsWait = false
     /// The problem is about the folder that did not open, so its line offers to try again.
     @Published private(set) var folderWaits = false
+    /// What was said about syncs that did not work.
+    private(set) var syncTrouble = SyncTrouble()
     /// How the problem was put that is over once the note is saved.
     private var saveTroubles: [String] = []
     /// The last save of the open note did not work, and its text is still only here.
@@ -456,6 +459,8 @@ extension EditorLink {
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
     @Published private(set) var syncing = false
     private var syncAgain = false
+    /// Somebody asked for the next sync and waits for an answer.
+    private var syncAsked = false
     let defaults: UserDefaults
     private let restore: @Sendable (Data, Bool) throws -> Core
     init(defaults: UserDefaults = .standard,
@@ -628,7 +633,7 @@ extension EditorLink {
         panel = .library
     }
     func syncNow() {
-        if syncPhase == .active { sync() }
+        if syncPhase == .active { sync(asked: true) }
         else if core.selectedFolder && syncPhase == .unlinked { sync(); refreshLibrary() }
         else if !busy { present(.sync) }
     }
@@ -753,6 +758,8 @@ extension EditorLink {
         lastApproval = nil
         connection = core.external ? "Synced Folder" : "On This Device"
         syncFailure = nil
+        syncTrouble = SyncTrouble()
+        syncAsked = false
         draftsHeld = false
         problem = ""
         news = nil
@@ -823,7 +830,7 @@ extension EditorLink {
         let path = path ?? note.path
         let text = path == note.path ? source : nil
         leaveSource {
-            self.problem = ""
+            self.dropProblem()
             self.pdf = nil
             self.panel = .pdf
             let session = self.panelSession, core = self.core, typography = EditorPreferences().typography
@@ -1397,6 +1404,10 @@ extension EditorLink {
         guard problem.isEmpty else { draftsHeld = true; return }
         problem = tr("There is text that was not saved.")
         draftsWait = true
+    }
+    /// Something begins anew, so what went wrong before is over. Text that was not saved is not.
+    private func dropProblem() {
+        if !draftsWait && !saveTroubles.contains(problem) { problem = "" }
     }
     /// Looks once more when the notice is gone that stood before.
     private func seekDrafts() {
@@ -2561,7 +2572,7 @@ extension EditorLink {
         guard valid else { problem = tr("Invalid invitation link."); return }
         pairingPin = ""
         invite = code
-        problem = ""
+        dropProblem()
     }
     func pair() {
         let code = invite.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2695,7 +2706,7 @@ extension EditorLink {
             self.defaults.removeObject(forKey: "provider." + name)
             self.defaults.removeObject(forKey: "destination." + name)
             self.connection = "On This Device"
-            self.syncFailure = nil
+            self.syncWorked()
             try await Task.detached {
                 try Secret.put(name, nil)
                 if official { try Secret.put("official-vault-" + name, nil) }
@@ -2944,7 +2955,20 @@ extension EditorLink {
             }
         }.value
     }
-    func sync() {
+    /// A sync worked, or there is none any more. What was said about the ones before is over.
+    func syncWorked() {
+        syncFailure = nil
+        let told = syncTrouble.told
+        syncTrouble = SyncTrouble()
+        if told.contains(problem) { problem = "" }
+    }
+    /// Keeps why a sync did not work for the state above the text and the panel. True where a notice tells it too.
+    func syncFailed(_ error: Error, asked: Bool = false) -> Bool {
+        connection = error is TemporaryFailure ? "Waiting to Send" : "Needs Attention"
+        syncFailure = error.localizedDescription
+        return syncTrouble.tells(error, asked: asked)
+    }
+    func sync(asked: Bool = false) {
         #if os(iOS)
         // A wake for app refresh must use only the explicitly enabled vaults.
         guard UIApplication.shared.applicationState != .background else { return }
@@ -2954,8 +2978,10 @@ extension EditorLink {
             return
         }
         guard syncPhase == .active else { return }
+        if asked { syncAsked = true }
         if syncing { syncAgain = true; return }
-        let current = core
+        let current = core, answers = syncAsked
+        syncAsked = false
         syncing = true
         connection = "Syncing"
         perform {
@@ -2965,7 +2991,7 @@ extension EditorLink {
             }
             do {
                 let result = try await self.authenticated(SyncResult.self, "sync", current)
-                self.syncFailure = nil
+                self.syncWorked()
                 if result.review { self.requireReview(); return }
                 if result.conflicts > 0 || result.drafts > 0 { self.connection = "Needs Attention" }
                 else if result.pending > 0 { self.connection = "Waiting to Send" }
@@ -2974,8 +3000,7 @@ extension EditorLink {
             } catch is CancellationError {
                 return
             } catch {
-                self.connection = error is TemporaryFailure ? "Waiting to Send" : "Needs Attention"
-                self.syncFailure = error.localizedDescription
+                guard self.syncFailed(error, asked: answers) else { return }
                 throw error
             }
             try await self.reloadCurrent()

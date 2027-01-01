@@ -4080,6 +4080,73 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testAnotherProblemOnlyStandsBeforeTextThatWasNotSaved() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let core = Core(root: root, external: false)
+        let note = try await core.get(Note.self, "save", ["path": "旅.md", "text": "本文", "version": ""])
+        try await core.run("draft", ["path": "旅.md", "text": "手元の文章", "version": note.version])
+        let desk = Desk(defaults: defaults)
+        desk.core = core
+        desk.ready = true
+        desk.problem = tr("There is text that was not saved.")
+        desk.draftsWait = true
+        for other in ["一つ目", "二つ目"] {
+            desk.problem = other
+            XCTAssertFalse(desk.draftsWait)
+        }
+        desk.problem = ""
+        let deadline = ContinuousClock.now + .seconds(15)
+        while desk.problem.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(desk.problem, tr("There is text that was not saved."))
+        XCTAssertTrue(desk.draftsWait)
+        // Who closes it has read it.
+        desk.problem = ""
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(desk.problem, "")
+    }
+
+    @MainActor
+    func testALostConnectionMakesNoNoticeAndAnotherFailureOfTheSyncOne() {
+        let desk = Desk()
+        // As `perform` does it with an error.
+        func fail(_ error: Error, asked: Bool = false) {
+            if desk.syncFailed(error, asked: asked) { desk.problem = error.localizedDescription }
+        }
+        fail(TemporaryFailure("遠い"))
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.syncFailure, "遠い")
+        XCTAssertEqual(desk.connection, "Waiting to Send")
+        XCTAssertTrue(desk.syncTrouble.passes)
+        fail(Failure("満杯"))
+        XCTAssertEqual(desk.problem, "満杯")
+        XCTAssertEqual(desk.connection, "Needs Attention")
+        XCTAssertFalse(desk.syncTrouble.passes)
+        // Closed once, it does not come back with the next save, also when the connection was lost in between.
+        desk.problem = ""
+        fail(TemporaryFailure("遠い"))
+        fail(Failure("満杯"))
+        XCTAssertEqual(desk.problem, "")
+        // A sync that somebody asked for answers.
+        fail(TemporaryFailure("遠い"), asked: true)
+        XCTAssertEqual(desk.problem, "遠い")
+        desk.syncWorked()
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertNil(desk.syncFailure)
+        // After a sync that worked, a failure is a new one. Another notice is not about the sync and stays.
+        fail(Failure("満杯"))
+        XCTAssertEqual(desk.problem, "満杯")
+        desk.problem = "ほかのこと"
+        desk.syncWorked()
+        XCTAssertEqual(desk.problem, "ほかのこと")
+    }
+
+    @MainActor
     func testEveryShareBecomesANoteAndNamesWhatCannotBeAttached() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let inbox = root.appendingPathComponent("共有", isDirectory: true), vault = root.appendingPathComponent("保管庫", isDirectory: true)

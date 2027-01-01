@@ -1459,7 +1459,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     fun complete(candidate: Candidate): Boolean {
         if (showing == Mode.READ || hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery) return false
         settle()
-        val link = completedLink(text, selectionStart, candidate.insert) ?: return false
+        val link = completedLink(text, selectionStart, candidate.insert, rowAt(selectionStart)) ?: return false
         requestFocus()
         text.replace(link.start, link.end, link.value)
         setSelection((link.start + link.value.length).coerceAtMost(length()))
@@ -1572,9 +1572,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** After Esc, Tab moves the focus. A keyboard alone could not reach the bars around the text otherwise. */
     private var tabLeaves = false
     private fun continueList(): Boolean {
-        if (!desk.preferences.smartLists || !isEnabled || selectionStart < 0 ||
-            composing || showing == Mode.READ || desk.panel != Panel.CLOSED) return false
-        return enterAsks(text, minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd)) && format("enter")
+        if (!isEnabled || selectionStart < 0 || composing || showing == Mode.READ || desk.panel != Panel.CLOSED) return false
+        return enterAsks(text, minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd),
+            desk.preferences.smartLists, ::rowAt) && format("enter")
     }
     /** Runs one of the commands of the core on the lines of the selection. False where the key keeps its own meaning. */
     fun format(action: String): Boolean {
@@ -1601,9 +1601,11 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         setSelection(getOffsetForPosition(x, y).coerceIn(0, length()))
         replace(link)
     }
+    private fun tableAt(at: Int) = if (desk.annotationsReady) desk.structure.inTable(at) else inTable(text, at)
+    /** Whether a place is in a row, also in one without a bar at its start. */
+    private fun rowAt(at: Int) = inRow(text, at) || tableAt(at)
     /** Whether the rows and the columns around the caret can be changed. */
-    val inTable get() = showing != Mode.READ && selectionEnd >= 0 &&
-        if (desk.annotationsReady) desk.structure.inTable(selectionEnd) else inTable(text, selectionEnd)
+    val inTable get() = showing != Mode.READ && selectionEnd >= 0 && tableAt(selectionEnd)
     private fun addTableCommands(menu: Menu) {
         for (edit in TableEdit.entries) menu.add(R.id.table_commands, edit.ordinal + 1, 50 + edit.ordinal, tr(edit.label))
     }
@@ -1632,7 +1634,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (showing == Mode.READ || !isEnabled) return
         val start = minOf(selectionStart, selectionEnd)
         val end = maxOf(selectionStart, selectionEnd)
-        val selected = linkWords(text, start, end)
+        val selected = linkWords(text, start, end, rowAt(start))
         val linked = start >= 2 && end + 2 <= length() && TextUtils.substring(text, start - 2, start) == "[[" &&
             TextUtils.substring(text, end, end + 2) == "]]"
         requestFocus()

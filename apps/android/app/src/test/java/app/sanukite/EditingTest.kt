@@ -305,6 +305,15 @@ class EditingTest {
         assertTrue("The last line has no end", enterAsks("| a", 2, 3))
         assertFalse(enterAsks("| a", 0, 0))
         assertEquals(listOf(false, true, true, false), listOf(0, 7, 12, text.length).map { inRow(text, it) })
+        val quoted = "> > | a | b |"
+        assertTrue("In a quote", inRow(quoted, 9) && enterAsks(quoted, 6, 7))
+        assertFalse("Words in a quote", inRow("> a | b", 3))
+        // Only the parsed text tells a row without a bar at its start.
+        val bare = "a | b"
+        assertEquals(listOf(true, true, false), listOf(0 to 1, 1 to 1, 0 to 0).map { (from, to) -> enterAsks(bare, from, to) { true } })
+        assertFalse(enterAsks(bare, 0, 1) || enterAsks(bare, 1, 1))
+        assertEquals("Lists that do not go on leave the cells whole", listOf(true, false),
+            listOf(6 to 7, 7 to 7).map { (from, to) -> enterAsks(quoted, from, to, lists = false) })
     }
 
     @Test fun aLinkInARowKeepsItsCellTogether() {
@@ -320,6 +329,9 @@ class EditingTest {
         assertEquals("旅\\|京都", words("| 旅|京都 |", "旅|京都"))
         assertEquals("旅\\|京都", words("| 旅\\|京都 |", "旅\\|京都"))
         assertEquals("旅|京都", words("旅|京都", "旅|京都"))
+        assertEquals("旅\\|京都", words("> | 旅|京都 |", "旅|京都"))
+        assertEquals("旅\\|京都", linkWords("旅|京都 | 宿", 0, 4, row = true))
+        assertEquals("[[旅\\|古都]]", completedLink("[[き|古都]] | 宿", 3, "旅", row = true)?.value)
     }
 
     @Test fun wordsAndCharactersAreCountedWithoutMarksAndLineBreaks() {

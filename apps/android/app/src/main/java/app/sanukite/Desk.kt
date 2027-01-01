@@ -1241,7 +1241,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (typed == null) { dismissMatching(); return }
         // The core ranks notes, aliases and headings of any note identically on every OS.
         // A very long note uses its saved copy for its own headings.
-        val found = try { io { it.linkCandidates(typed, path, text.takeIf { body -> body.length <= 200_000 }, inRow(text, offset)) } }
+        val row = inRow(text, offset) || structure.inTable(offset)
+        val found = try { io { it.linkCandidates(typed, path, text.takeIf { body -> body.length <= 200_000 }, row) } }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { emptyList() }.ifEmpty { listOfNotNull(newLink(typed)) }
         if (revision != rev) return

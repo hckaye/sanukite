@@ -152,6 +152,10 @@ private struct VaultSnapshot {
     func restyle(_ change: LookChange?)
     /// Gives the keyboard away, where the text has it.
     func letGo()
+    /// The keyboard writes into this text, and what is selected there was selected by the person.
+    var hasKeyboard: Bool { get }
+    /// Puts the search bar of the system away that would stand over a sheet.
+    func endFind()
 }
 extension EditorLink {
     var spot: PageSpot? { nil }
@@ -160,6 +164,8 @@ extension EditorLink {
     func follow(_ spot: PageSpot) {}
     func restyle(_ change: LookChange?) {}
     func letGo() {}
+    var hasKeyboard: Bool { false }
+    func endFind() {}
 }
 
 @MainActor final class Desk: ObservableObject {
@@ -230,6 +236,8 @@ extension EditorLink {
                 if oldValue == nil {
                     #if os(iOS)
                     if !editorFocused { focused = nil }
+                    sourceEditor?.endFind()
+                    reader?.endFind()
                     #endif
                     keepFocus()
                 }
@@ -323,7 +331,14 @@ extension EditorLink {
     @Published var deletion: PendingDeletion?
     /// A new name or place that the person is asked for, outside the list of notes.
     @Published var fileAction: FileAction? {
-        didSet { if oldValue == nil && fileAction != nil { keepFocus() } }
+        didSet {
+            guard oldValue == nil && fileAction != nil else { return }
+            keepFocus()
+            #if os(iOS)
+            sourceEditor?.endFind()
+            reader?.endFind()
+            #endif
+        }
     }
     /// The note whose text had the keyboard when something came over it.
     private var focused: Int?
@@ -404,6 +419,8 @@ extension EditorLink {
     var composing = false
     #if os(iOS)
     @Published var editorFocused = false
+    /// The search bar of the system is open. It stands where the bar below the text is.
+    @Published var finding = false
     #endif
     private(set) weak var sourceEditor: EditorLink?
     /// What a click on a web address does. The tests look at the address instead.
@@ -443,6 +460,8 @@ extension EditorLink {
     private var listing: Task<Void, Never>?
     private(set) var tree = VaultTree()
     @Published private(set) var treeRows: [VaultEntry] = []
+    /// The list of the open vault was read once.
+    @Published private(set) var listed = false
     /// Remembered for each vault.
     @Published private(set) var sort = VaultSort.name
     /// The list has the attachments among the notes. Remembered for each vault too.
@@ -727,6 +746,7 @@ extension EditorLink {
         refreshJob?.cancel()
         tree = VaultTree()
         treeRows = []
+        listed = false
         collapsed = []
         bookmarks = []
         waiting = 0
@@ -1748,7 +1768,7 @@ extension EditorLink {
     }
     /// A caret that moves without an edit leaves the link that the candidates are for.
     func caretMoved() {
-        if selection.length > 0 || counts?.selected == true { recount() }
+        countAgain()
         guard !matching.isEmpty else { return }
         Task {
             // An edit moves the caret first and reports its change right after.
@@ -1841,6 +1861,7 @@ extension EditorLink {
                         if folded != collapsed { collapsed = folded }
                         if collapsed != closed.intersection(inventory.folders) || showsAttachments != all || treeRows != before { drawRows() }
                         else if let rows { treeRows = rows }
+                        if !listed { listed = true }
                         search()
                         if !note.version.isEmpty, !inventory.contains(note.path) { try? await reloadCurrent() }
                     }

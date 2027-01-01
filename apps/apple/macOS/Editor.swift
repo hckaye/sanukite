@@ -216,10 +216,10 @@ struct Editor: NSViewRepresentable {
             desk.tickTask()
             return true
         }
+        if !preview { editor.focusMoved = { [weak coordinator = context.coordinator] in coordinator?.keyboardMoved() } }
         if !preview && reading == nil {
             editor.press = { [weak coordinator = context.coordinator] in coordinator?.press(at: $0, command: $1) ?? false }
             editor.aim = { [weak coordinator = context.coordinator] in coordinator?.aim(at: $0) }
-            editor.focusMoved = { [weak coordinator = context.coordinator] in coordinator?.turnMarks() }
             editor.opening = { [weak coordinator = context.coordinator] in coordinator?.opening(at: $0) }
             editor.receive = { [weak desk = self.desk] sources, place in desk?.attach(sources, at: place) }
         }
@@ -646,6 +646,11 @@ struct Editor: NSViewRepresentable {
         }
         func letGo() {
             if let view, view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
+        }
+        var hasKeyboard: Bool { view.map { $0.window?.firstResponder === $0 } ?? false }
+        func keyboardMoved() {
+            if desk.editor === self { desk.countAgain() }
+            turnMarks()
         }
         func activate(at index: Int, command: Bool) -> Bool {
             guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,

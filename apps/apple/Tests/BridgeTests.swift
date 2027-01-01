@@ -1,4 +1,5 @@
 import AuthenticationServices
+import CoreText
 import ImageIO
 import PDFKit
 import SwiftUI
@@ -2294,6 +2295,52 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testTheCountIsAboutASelectionOnlyWhileTheTextHasTheKeyboard() async throws {
+        let desk = Desk(), editor = InsertRecorder()
+        desk.editor = editor
+        desk.source = "朝の船と海"
+        desk.selection = NSRange(location: 0, length: 1)
+        func counted(_ wanted: Bool) async throws -> TextCounts? {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while desk.counts?.selected != wanted && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            return desk.counts
+        }
+        desk.recount()
+        let whole = try await counted(false)
+        XCTAssertEqual(whole?.characters, 5)
+        editor.hasKeyboard = true
+        desk.countAgain()
+        let part = try await counted(true)
+        XCTAssertEqual(part?.characters, 1)
+        editor.hasKeyboard = false
+        desk.countAgain()
+        let again = try await counted(false)
+        XCTAssertEqual(again?.characters, 5)
+    }
+
+    @MainActor
+    func testTheHeaderAndTheRowAboveTheKeyboardSayWhatTheyAre() {
+        // A vault of this device shows nothing, and every other state has a symbol that the system knows.
+        for quiet in ["On This Device", "Checking…"] { XCTAssertNil(SyncSign(quiet)) }
+        for state in ["Synced Folder", "Synced", "Syncing", "Waiting to Send", "Needs Attention", "Sign In Again"] {
+            XCTAssertNotNil(SyncSign(state).flatMap { UIImage(systemName: $0.image) }, state)
+        }
+        XCTAssertEqual(SyncSign("Needs Attention")?.asks, true)
+        XCTAssertEqual(SyncSign("Synced")?.asks, false)
+        XCTAssertEqual(WritingTool.allCases.prefix(11).map(\.name), ["Undo", "Redo", "Insert Link", "Insert Task", "Attach", "Indent", "Outdent",
+                                                                    "Heading 1", "Heading 2", "Heading 3", "Plain Text"])
+        for tool in WritingTool.allCases {
+            XCTAssertNotNil(AppLanguage.japanese[tool.name], tool.name)
+            XCTAssertNotNil(UIImage(systemName: tool.symbol), tool.name)
+        }
+        XCTAssertTrue(KeyboardWatch.isOpen(CGRect(x: 0, y: 500, width: 400, height: 370), height: 870))
+        XCTAssertFalse(KeyboardWatch.isOpen(CGRect(x: 0, y: 800, width: 400, height: 69), height: 870))
+        XCTAssertFalse(KeyboardWatch.isOpen(CGRect(x: 0, y: 870, width: 400, height: 370), height: 870))
+        XCTAssertEqual(Heading(title: "題", level: 3, start: 0).indent, 24)
+        XCTAssertEqual(NoteProperty(name: "tags", kind: "list", value: "調査\n海", editable: true).shown, "調査, 海")
+    }
+
+    @MainActor
     func testLinksInThePropertiesLookLikeLinks() async throws {
         let source = "---\nurl: https://example.org\nlinks:\n  - \"[[旅|夏の旅]]\"\n  - 海\n---\n\n本文"
         let markdown = try await parsed(source), text = source as NSString, storage = NSTextStorage(string: source)
@@ -2570,6 +2617,11 @@ final class BridgeTests: XCTestCase {
         XCTAssertFalse(room.outlineCovers(besideSidebar: false))
         room.window.width = 760
         XCTAssertEqual(room.widestSidebar, 340)
+        XCTAssertFalse(room.isSlim)
+        room.window.width = 600
+        XCTAssertTrue(room.isSlim)
+        // The tools of the header leave one after the other, and the commands still have them.
+        XCTAssertEqual([0, 420, 560, 1200].map { SideRoom.tools(in: $0) }, [4, 0, 1, 4])
 
         let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -5637,6 +5689,7 @@ private final class InsertRecorder: EditorLink {
     func redo() {}
     private(set) var focused = 0
     func focus() { focused += 1 }
+    var hasKeyboard = false
     private(set) var released = 0
     func letGo() { released += 1 }
     func find(replace: Bool) {}

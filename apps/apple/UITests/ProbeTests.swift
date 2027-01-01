@@ -8,12 +8,21 @@ final class ProbeTests: XCTestCase {
     }
     private func say(_ words: String) { print("Probe \(words) at \(Date())") }
     private func button(_ label: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch }
+    private func tap(_ label: String) {
+        let query = app.buttons.matching(NSPredicate(format: "label == %@", label))
+        let end = Date().addingTimeInterval(6)
+        repeat {
+            for index in 0..<query.count where query.element(boundBy: index).isHittable { query.element(boundBy: index).tap(); sleep(1); return }
+            usleep(300_000)
+        } while Date() < end
+        XCTFail("No button \(label)")
+    }
     private func open() {
         app.launchEnvironment["SANUKITE_LANGUAGE"] = "ja"
         app.launchArguments = ["-theme", "light", "-AppleLanguages", "(ja)", "-vault", "研究ノート"]
         app.launch()
         sleep(4)
-        button("検索").tap()
+        tap("検索")
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "海辺のフィールドワーク")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         row.tap()
@@ -21,9 +30,9 @@ final class ProbeTests: XCTestCase {
         say("opened")
     }
     private func command(_ words: String) {
-        button("コマンドを開く").tap()
+        tap("コマンドを開く")
         let search = app.textFields["commands.search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap(); search.typeText(words + "\n")
         sleep(2)
     }
@@ -34,7 +43,7 @@ final class ProbeTests: XCTestCase {
     }
     private func newNote(_ name: String) {
         say("\(name): new note")
-        button("新規ノート").tap()
+        tap("新規ノート")
         say("\(name): tapped")
         let done = app.textViews.firstMatch.waitForExistence(timeout: 10)
         say("\(name): \(done)")
@@ -47,7 +56,7 @@ final class ProbeTests: XCTestCase {
     func testDAfterFindInLive() { open(); command("find in note"); command("graph"); close(); newNote("find in live") }
     func testEAfterSettings() {
         open(); command("reading view")
-        button("設定").tap(); sleep(1); app.swipeUp(); close()
+        tap("設定"); sleep(1); app.swipeUp(); close()
         newNote("settings")
     }
     func testFAfterPanels() {

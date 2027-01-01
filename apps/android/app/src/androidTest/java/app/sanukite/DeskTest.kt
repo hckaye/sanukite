@@ -290,6 +290,27 @@ class DeskTest {
         }
     }
 
+    @Test fun aDailyNotesFolderThatIsGoneIsNamedAndLeadsToItsSetting() {
+        val folder = "日誌-" + UUID.randomUUID()
+        started { desk ->
+            val name = onMain { desk.vaultName }
+            val db = Bridge(instrumentation.targetContext, name)
+            val before = db.noteOptions()
+            val place = File(instrumentation.targetContext.filesDir, "vaults/$name/$folder").apply { mkdirs() }
+            try {
+                db.noteOptions(before.copy(dailyFolder = folder))
+                assertTrue(place.delete())
+                onMain { desk.openDailyNote() }
+                until("the word about the folder") { onMain { !desk.busy && desk.problem.isNotEmpty() } }
+                assertEquals(tr("The daily notes folder “{0}” was not found.", folder) to tr("Choose a folder…"),
+                    onMain { desk.problem to desk.failure.action })
+                onMain { desk.failure.run() }
+                assertEquals(Panel.SETTINGS, onMain { desk.panel })
+                onMain { desk.problem = ""; desk.closePanel() }
+            } finally { db.noteOptions(before) }
+        }
+    }
+
     @Test fun aVaultLeavesTheListButKeepsItsFiles() {
         val name = "片付け-" + UUID.randomUUID().toString().take(8)
         started { desk ->

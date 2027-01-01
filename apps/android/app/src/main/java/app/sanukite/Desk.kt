@@ -1951,7 +1951,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             "time" to now.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)))
     }
     fun openDailyNote() = transition(leaving = true) {
-        val daily = io { it.obj("dailyNote", *noteTime()).note() }
+        val daily = try { io { it.obj("dailyNote", *noteTime()).note() } }
+            catch (e: IllegalStateException) {
+                if (e is CancellationException) throw e
+                val folder = io { db -> db.noteOptions().dailyFolder.takeUnless { db.vault.resolve(it).isDirectory } } ?: throw e
+                failure = Notice(tr("The daily notes folder “{0}” was not found.", folder), tr("Choose a folder…")) {
+                    showSetting("Daily notes folder")
+                }
+                return@transition
+            }
         if (daily.path == note.path && daily.version == note.version) closePanel()
         else openCreated(daily, editBlank = daily.text.isEmpty())
     }

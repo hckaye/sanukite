@@ -463,6 +463,8 @@ public sealed partial class Workspace
             await CheckEditorCommands(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
                 await RenderFixture(folder);
+            // The look at the folder that a new name asks for would come in the middle of what follows.
+            monitor.Stop();
             await vault.Save(current! with { Text = "外部" });
             await CheckExternal();
             Check(Source() == "外部", "External update");

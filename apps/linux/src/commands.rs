@@ -1,128 +1,254 @@
 use super::*;
 use base64::Engine;
 
-const COMMANDS: &[(&str, &str, &str)] = &[
+/// The name of a command in the program, what it is called and the keys it comes with. Every client
+/// has the same list in the same order.
+pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("new", "New note", "<Ctrl>n"),
+    ("new-tab", "New tab", "<Ctrl>t"),
     ("new-folder", "New folder", "<Ctrl><Shift>n"),
-    ("daily-note", "Open today's note", ""),
+    ("open", "Open note", "<Ctrl>o"),
+    ("search", "Search notes", "<Ctrl><Shift>f"),
+    ("daily-note", "Open today’s note", ""),
     ("bookmarks", "Bookmarks", ""),
     ("bookmark", "Add bookmark", ""),
     ("template", "Insert template…", ""),
     ("properties", "Properties", "<Ctrl>semicolon"),
-    ("next-tab", "Next tab", "<Ctrl>Tab"),
-    ("previous-tab", "Previous tab", "<Ctrl><Shift>Tab"),
-    ("search", "Search", "<Ctrl>o"),
-    ("search-selection", "Search vault", "<Ctrl><Shift>f"),
     ("tags", "Tags", ""),
-    ("graph", "Graph view", ""),
+    ("graph", "Graph", ""),
     ("mentions", "Unlinked mentions", ""),
     ("find", "Find in note", "<Ctrl>f"),
-    ("replace", "Find and replace", "<Ctrl>h"),
+    ("replace", "Replace", "<Ctrl>h"),
     ("find-next", "Next match", "F3"),
     ("find-previous", "Previous match", "<Shift>F3"),
     ("bold", "Bold", "<Ctrl>b"),
     ("italic", "Italic", "<Ctrl>i"),
     ("strike", "Strikethrough", "<Ctrl><Shift>x"),
-    ("inline-code", "Inline code", ""),
+    ("inline-code", "Inline code", "<Ctrl><Shift>c"),
+    ("text", "Plain text", "<Ctrl><Alt>0"),
+    ("heading1", "Heading 1", "<Ctrl><Alt>1"),
+    ("heading2", "Heading 2", "<Ctrl><Alt>2"),
+    ("heading3", "Heading 3", "<Ctrl><Alt>3"),
+    ("numbers", "Numbered list", "<Ctrl><Shift>7"),
+    ("bullets", "Bulleted list", "<Ctrl><Shift>8"),
+    ("tasks", "Insert task", "<Ctrl><Shift>9"),
+    ("quote", "Quote", ""),
+    ("codeblock", "Code block", ""),
+    ("table", "Table", ""),
+    ("rule", "Horizontal line", ""),
+    ("weblink", "Web link", "<Ctrl><Shift>k"),
+    ("link", "Insert link", "<Ctrl>k"),
+    ("attach", "Attach file…", ""),
+    ("toggle-task", "Toggle task", "<Ctrl>l"),
     ("save", "Save", "<Ctrl>s"),
+    ("rename", "Rename…", "F2"),
+    ("move", "Move to…", ""),
+    ("duplicate", "Duplicate", ""),
+    ("copy-link", "Copy link", ""),
+    ("copy-path", "Copy path", ""),
+    ("reveal", "Show in file manager", ""),
+    ("export-pdf", "Export as PDF…", ""),
+    ("delete", "Delete…", ""),
+    ("next-tab", "Next tab", "<Ctrl>Tab"),
+    ("previous-tab", "Previous tab", "<Ctrl><Shift>Tab"),
+    ("tab-left", "Move tab left", "<Ctrl><Shift>Page_Up"),
+    ("tab-right", "Move tab right", "<Ctrl><Shift>Page_Down"),
+    ("pin-tab", "Pin tab", ""),
+    ("close-others", "Close other tabs", ""),
+    ("tabs", "All open tabs", ""),
     ("close-tab", "Close tab", "<Ctrl>w"),
     ("reopen-tab", "Reopen closed tab", "<Ctrl><Shift>t"),
-    ("vault", "Open folder", "<Ctrl><Shift>o"),
-    ("export-pdf", "Export as PDF…", ""),
-    ("export-vault", "Export vault…", ""),
-    ("rename", "Rename or move a note", "F2"),
-    ("delete", "Delete", ""),
-    ("attach", "Attach file", ""),
-    ("apps", "Open HTML app or source", ""),
-    ("link", "Insert link", "<Ctrl>k"),
-    ("task", "Insert task", ""),
-    ("toggle-task", "Toggle task   Ctrl+Enter", ""),
     ("back", "Back", "<Alt>Left"),
     ("forward", "Forward", "<Alt>Right"),
-    ("focus", "Focus mode", "F11"),
-    ("mode", "Toggle reading view", "<Ctrl>e"),
-    ("source", "Edit source", ""),
     ("live", "Live preview", ""),
-    ("split", "Split preview", "<Ctrl><Shift>e"),
+    ("source", "Source", ""),
+    ("split", "Split view", "<Ctrl><Shift>e"),
     ("read", "Reading view", ""),
+    ("mode", "Toggle reading view", "<Ctrl>e"),
+    ("focus", "Focus mode", "F11"),
     ("rail", "Sidebar", "<Ctrl><Shift>b"),
-    ("details", "Outline", ""),
-    ("refresh", "Refresh index", "F5"),
-    ("recovery", "Drafts and history", ""),
-    ("missing", "Restore deleted or moved notes", ""),
+    ("details", "Outline and links", ""),
+    ("collapse", "Collapse all", ""),
+    ("expand", "Expand all", ""),
+    ("larger", "Larger text", "<Ctrl>plus"),
+    ("smaller", "Smaller text", "<Ctrl>minus"),
+    ("default-size", "Default text size", "<Ctrl>0"),
+    ("vault", "Switch vault…", "<Ctrl><Shift>o"),
+    ("open-folder", "Open folder…", ""),
+    ("new-vault", "New vault…", ""),
+    ("export-vault", "Export vault…", ""),
+    ("apps", "HTML apps and source", ""),
     ("sync", "Sync and conflicts", ""),
-    ("agent", "AI assistant", "<Ctrl>grave"),
-    ("changes", "Review changes", ""),
-    ("undo", "Undo approval", ""),
-    ("list", "Convert Japanese bullets to Markdown", ""),
-    ("task-list", "List incomplete tasks", ""),
-    ("extensions", "JavaScript extensions", ""),
+    ("recovery", "Drafts and history", ""),
+    ("missing", "Restore deleted notes", ""),
+    ("changes", "Suggested changes", ""),
+    ("undo", "Approval history", ""),
+    ("task-list", "Open tasks in selection", ""),
+    ("list", "Convert bullets to a Markdown list", ""),
+    ("line-up", "Move line up", "<Alt>Up"),
+    ("line-down", "Move line down", "<Alt>Down"),
+    ("row-above", "Insert row above", ""),
+    ("row-below", "Insert row below", ""),
+    ("row-delete", "Delete row", ""),
+    ("column-before", "Insert column before", ""),
+    ("column-after", "Insert column after", ""),
+    ("column-delete", "Delete column", ""),
+    ("align-left", "Align left", ""),
+    ("align-center", "Align center", ""),
+    ("align-right", "Align right", ""),
+    ("extensions", "Plugins", ""),
+    ("agent", "AI panel", "<Ctrl>grave"),
+    ("ai-settings", "AI settings", ""),
     ("settings", "Settings", "<Ctrl>comma"),
+    ("shortcuts", "Keyboard shortcuts", "<Ctrl>slash"),
+    ("help", "Manual", "F1"),
+    ("about", "About Sanukite", ""),
+    ("refresh", "Refresh index", "F5"),
+    ("close", "Quit", "<Ctrl>q"),
     ("commands", "Commands", "<Ctrl>p"),
 ];
 
-/// The keys of a command as the rest of the window writes them: Ctrl+Shift+O for
-/// `<Ctrl><Shift>o` and Alt+← for `<Alt>Left`, which are the forms GTK takes them in.
-fn key_label(keys: &str) -> String {
-    let Some(end) = keys.rfind('>') else {
-        return keys.to_owned();
-    };
-    let (modifiers, key) = keys.split_at(end + 1);
-    let key = match key {
-        "grave" => "`".to_owned(),
-        "comma" => ",".to_owned(),
-        "semicolon" => ";".to_owned(),
-        "Left" => "←".to_owned(),
-        "Right" => "→".to_owned(),
-        key if key.chars().count() == 1 => key.to_uppercase(),
-        key => key.to_owned(),
-    };
-    format!("{}{key}", modifiers.replace('<', "").replace('>', "+"))
+/// What other programs call some of them, for whoever looks for that.
+const ALSO: &[(&str, &str)] = &[
+    ("open", "quick switcher クイックスイッチャー"),
+    ("graph", "open graph view グラフビュー"),
+    ("mode", "edit preview 編集 プレビュー"),
+    ("rail", "toggle left sidebar 左"),
+    (
+        "details",
+        "toggle right sidebar backlinks 右 サイドバー バックリンク",
+    ),
+    ("focus", "zen distraction 全画面"),
+    ("recovery", "file recovery versions ファイル復元 版"),
+    ("missing", "trash ゴミ箱 ごみ箱"),
+    ("table", "insert table 表を挿入"),
+    ("quote", "insert quote blockquote 引用を挿入"),
+    ("codeblock", "insert code block コードを挿入"),
+    ("rule", "insert line divider 区切り線を挿入"),
+    ("weblink", "insert web link url リンクを挿入"),
+    ("attach", "insert picture image file 画像を挿入"),
+    ("numbers", "insert numbered list 番号リスト"),
+    ("bullets", "insert bulleted list リストを挿入"),
+    ("toggle-task", "checkbox チェックボックス"),
+    ("find", "search current file ファイル内検索"),
+    ("search", "search in all files 全文検索"),
+    ("commands", "command palette コマンドパレット"),
+    ("settings", "preferences options 環境設定"),
+    (
+        "sync",
+        "set up sync 同期を設定 sync status 同期の状態 conflicts 競合",
+    ),
+    ("help", "help ヘルプ 使い方"),
+];
+
+/// The commands that wait for what is under way. The others can go on beside it.
+fn takes_turns(name: &str) -> bool {
+    !matches!(
+        name,
+        "search"
+            | "tags"
+            | "mentions"
+            | "properties"
+            | "vault"
+            | "collapse"
+            | "expand"
+            | "rail"
+            | "details"
+            | "focus"
+            | "larger"
+            | "smaller"
+            | "default-size"
+            | "stop"
+            | "reset"
+            | "agent"
+            | "apps"
+            | "sync"
+            | "help"
+            | "about"
+            | "commands"
+            | "find-next"
+            | "find-previous"
+    )
+}
+
+/// How well a row of a picker fits what was typed: its whole name, the start of it or a part.
+fn fit(shown: &str, whole: &str) -> u8 {
+    let name = shown.split("    ").next().unwrap_or_default().trim();
+    match name.find(whole) {
+        _ if whole.is_empty() => 0,
+        Some(0) if name.len() == whole.len() => 3,
+        Some(0) => 2,
+        Some(_) => 1,
+        None => 0,
+    }
 }
 
 impl Ui {
-    pub fn install_commands(&self, app: &gtk::Application) {
-        // GTK otherwise uses Ctrl+Tab to move focus between groups of controls.
-        let tabs = gtk::EventControllerKey::new();
-        tabs.set_propagation_phase(gtk::PropagationPhase::Capture);
+    pub fn install_commands(&self) {
+        self.wire_text_size();
+        // The menu of views marks the one that is shown.
+        let view = gio::SimpleAction::new_stateful(
+            "view",
+            Some(glib::VariantTy::STRING),
+            &self.mode.get().action().to_variant(),
+        );
         let ui = self.clone();
-        tabs.connect_key_pressed(move |_, key, _, modifiers| {
-            let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
-            if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
-                && modifiers - gdk::ModifierType::SHIFT_MASK == gdk::ModifierType::CONTROL_MASK
-            {
-                ui.dispatch(if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
-                    "previous-tab"
-                } else {
-                    "next-tab"
-                });
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
+        view.connect_activate(move |_, target| {
+            let modes = [Mode::Live, Mode::Source, Mode::Split, Mode::Read];
+            let wanted = target.and_then(|name| name.str());
+            if let Some(mode) = modes.iter().find(|m| Some(m.action()) == wanted) {
+                ui.dispatch(mode.action());
             }
         });
-        self.win.add_controller(tabs);
-        for &(name, _, keys) in COMMANDS {
-            if keys.is_empty()
-                && Mode::for_action(name).is_none()
-                && !matches!(
-                    name,
-                    "inline-code" | "daily-note" | "bookmarks" | "template"
-                )
-            {
-                continue;
+        self.win.add_action(&view);
+        let sort = gio::SimpleAction::new_stateful(
+            "sort",
+            Some(glib::VariantTy::STRING),
+            &"name".to_variant(),
+        );
+        let ui = self.clone();
+        sort.connect_activate(move |action, value| {
+            let Some(value) = value.and_then(|v| v.get::<String>()) else {
+                return;
+            };
+            action.set_state(&value.to_variant());
+            ui.config.borrow_mut().sort = value;
+            ui.spawn(|ui| async move {
+                ui.remember()?;
+                ui.refresh().await
+            });
+        });
+        self.win.add_action(&sort);
+        let attachments = gio::SimpleAction::new_stateful("attachments", None, &false.to_variant());
+        let ui = self.clone();
+        attachments.connect_activate(move |_, _| {
+            let shown = ui.config.borrow().show_attachments;
+            ui.show_attachments(!shown);
+        });
+        self.win.add_action(&attachments);
+        let emoji = gio::SimpleAction::new("emoji", None);
+        let ui = self.clone();
+        emoji.connect_activate(move |_, _| {
+            if ui.can_edit() {
+                ui.edit.grab_focus();
+                ui.edit.emit_by_name::<()>("insert-emoji", &[]);
             }
+        });
+        self.win.add_action(&emoji);
+        for &(name, ..) in COMMANDS {
             let action = gio::SimpleAction::new(name, None);
             let ui = self.clone();
             action.connect_activate(move |_, _| ui.dispatch(name));
             self.win.add_action(&action);
-            if !keys.is_empty() {
-                app.set_accels_for_action(&format!("win.{name}"), &[keys]);
-            }
         }
+        self.wire_keys();
     }
     pub fn dispatch(&self, name: &'static str) {
         if self.composing.get() {
+            return;
+        }
+        if self.busy.get() && takes_turns(name) {
+            self.choose_later(name);
             return;
         }
         match name {
@@ -131,16 +257,32 @@ impl Ui {
             "save" => {
                 if !self.busy.get() {
                     self.spawn(|ui| async move {
-                        ui.save().await?;
-                        ui.remember()
+                        if ui.save_or_tell(true).await {
+                            ui.remember()?;
+                        }
+                        Ok(())
                     });
                 }
             }
-            "search" => self.show_search(None),
-            "search-selection" => self.search_selection(),
+            "close" => self.lock_editor(false, |ui| async move {
+                let again = ui.restart.take();
+                if ui.save_to_close().await? {
+                    // The tabs are forgotten when they cannot be written. The window still closes.
+                    let _ = ui.remember();
+                    ui.command("close").await?;
+                    if again {
+                        std::process::Command::new(std::env::current_exe()?)
+                            .arg(ui.root())
+                            .spawn()?;
+                    }
+                }
+                Ok(())
+            }),
+            "open" if !self.busy.get() => self.spawn(|ui| async move { ui.open_note().await }),
+            "search" => self.search_selection(),
             "tags" => self.spawn(|ui| async move { ui.browse_tags().await }),
             "mentions" if self.page.borrow().version.is_empty() => {
-                self.report(t("Save the note first."))
+                self.inform(t("Save the note first."))
             }
             "mentions" => {
                 self.summary.set_visible(true);
@@ -152,15 +294,61 @@ impl Ui {
                 self.mentions.expander.grab_focus();
             }
             "properties" => self.properties(),
-            "link" if self.text.has_selection() => self.toggle_format("[["),
+            "vault" => {
+                self.rail.set_visible(true);
+                self.show_vaults();
+            }
+            "collapse" | "expand" => self.entry_action(name, String::new(), true),
+            // The keys of the window come before those of the list.
+            "rename" if self.in_list() && self.selected_path().is_some() => {
+                let path = self.selected_path().unwrap_or_default();
+                let folder = self.directories.borrow().contains(&path);
+                if folder || explorer::can_change(&path) {
+                    self.entry_action("rename", path, folder);
+                }
+            }
+            // The tree has these for every note. Here they are for the open one.
+            "move" | "duplicate" | "copy-link" | "copy-path" | "reveal" => {
+                let path = self.page.borrow().path.clone();
+                if self.page.borrow().version.is_empty() {
+                    self.inform(t("Save the note first."));
+                    return;
+                }
+                let action = match name {
+                    "copy-link" => "link",
+                    "copy-path" => "copy",
+                    _ => name,
+                };
+                self.entry_action(action, path, false);
+            }
+            "link" if self.text().has_selection() => self.wrap_link(),
             "link" => self.insert("[["),
             "find" | "replace" => self.show_find(name == "replace"),
             "find-next" | "find-previous" => self.find_next(name == "find-next"),
-            "bold" => self.toggle_format("**"),
-            "italic" => self.toggle_format("*"),
-            "strike" => self.toggle_format("~~"),
-            "inline-code" => self.toggle_format("`"),
-            "task" => self.insert("- [ ] "),
+            "bold" | "italic" | "strike" | "text" | "heading1" | "heading2" | "heading3"
+            | "numbers" | "bullets" | "tasks" | "quote" | "codeblock" | "table" | "rule"
+            | "weblink" => {
+                self.format(name);
+            }
+            // Keys that are pressed in the list of notes are not meant for the text.
+            "line-up" | "line-down" if self.in_list() => {}
+            "row-above" | "row-below" | "row-delete" | "column-before" | "column-after"
+            | "column-delete" | "align-left" | "align-center" | "align-right" | "line-up"
+            | "line-down" => {
+                if !self.format(name) && self.in_table() {
+                    match name {
+                        "row-delete" => self.inform(t("The heading row cannot be deleted.")),
+                        "column-delete" => self.inform(t("The last column cannot be deleted.")),
+                        _ => {}
+                    }
+                }
+            }
+            "inline-code" => {
+                self.format("code");
+            }
+            "larger" => self.resize_text(1),
+            "smaller" => self.resize_text(-1),
+            "default-size" => self.resize_text(0),
             "toggle-task" => self.activate_line(false),
             "mode" | "source" | "live" | "split" | "read" if !self.busy.get() => {
                 let next = Mode::for_action(name).unwrap_or_else(|| {
@@ -173,8 +361,8 @@ impl Ui {
                 self.set_mode(next);
                 self.focus_document();
             }
-            "rail" => self.rail.set_visible(!self.rail.is_visible()),
-            "details" => self.summary.set_visible(!self.summary.is_visible()),
+            "rail" => self.show_panel(&self.rail, !self.rail.is_visible()),
+            "details" => self.show_panel(&self.summary, !self.summary.is_visible()),
             "focus" => {
                 if let Some((a, b, c)) = self.focus_layout.take() {
                     self.rail.set_visible(a);
@@ -186,9 +374,9 @@ impl Ui {
                         self.summary.is_visible(),
                         self.chat.is_visible(),
                     )));
-                    self.rail.set_visible(false);
-                    self.summary.set_visible(false);
-                    self.chat.set_visible(false);
+                    self.show_panel(&self.rail, false);
+                    self.show_panel(&self.summary, false);
+                    self.show_panel(&self.chat, false);
                 }
             }
             "stop" => self.spawn(|ui| async move { ui.stop_agent().await }),
@@ -200,60 +388,39 @@ impl Ui {
             "agent" => self.spawn(|ui| async move { ui.toggle_agent().await }),
             "apps" => self.spawn(|ui| async move { ui.choose_sheet().await }),
             "sync" => self.spawn(|ui| async move { ui.sync_menu().await }),
+            "ai-settings" if !self.busy.get() => {
+                self.spawn(|ui| async move { ui.preferences_dialog("ai").await })
+            }
             "settings" if !self.busy.get() => {
-                self.spawn(|ui| async move { ui.preferences_dialog().await })
+                self.spawn(|ui| async move { ui.preferences_dialog("appearance").await })
             }
             // Opening the queue should not commit an unrelated, unfinished edit.
+            "help" => self.open_manual(),
+            "shortcuts" if !self.busy.get() => {
+                self.spawn(|ui| async move { ui.preferences_dialog("keys").await })
+            }
+            "about" => self.spawn(|ui| async move { ui.show_about().await }),
             "changes" | "undo" => self.lock_editor(false, move |ui| async move {
                 ui.review_changes(name == "undo", None).await
             }),
-            "recovery" if self.dirty.get() && !self.busy.get() => self.spawn(|ui| async move {
-                let copy = ui.contents();
-                let page = ui.page.borrow().clone();
-                if !ui
-                    .confirm(
-                        t("Unsaved note"),
-                        t("Save changes as a separate note?"),
-                        t("Save as"),
-                    )
-                    .await
-                {
-                    return Ok(());
-                }
-                let saved = ui
-                    .call(
-                        "saveNew",
-                        json!({"path":Page::blank().path,"finished":true,"text":copy}),
-                    )
-                    .await?;
-                // The text is a note now. A draft of it would hold back the sync of the old note.
-                let drafts = ui.call("drafts", json!({})).await?;
-                for draft in drafts.as_array().into_iter().flatten() {
-                    if draft["path"] == page.path
-                        && draft["version"] == page.version
-                        && draft["text"] == copy
-                    {
-                        ui.call("discard", json!({"id":draft["id"]})).await?;
-                    }
-                }
-                if ui.contents() == copy && !ui.composing.get() {
-                    ui.load(serde_json::from_value(saved)?, 0);
-                }
-                ui.refresh().await
-            }),
             "commands" => self.spawn(|ui| async move {
+                let keys = ui.key_names();
                 if let Some(i) = ui
                     .pick(
                         t("Commands"),
                         COMMANDS
                             .iter()
-                            .map(|&(id, name, key)| {
-                                let title = if id == "bookmark" {
-                                    ui.bookmark_label(&ui.page.borrow().path)
-                                } else {
-                                    t(name)
+                            .map(|&(id, name, _)| {
+                                let path = &ui.page.borrow().path;
+                                let title = match id {
+                                    "bookmark" => ui.bookmark_label(path),
+                                    "pin-tab" => ui.pin_label(path),
+                                    _ => t(name),
                                 };
-                                format!("{title}    {}", key_label(key))
+                                match keys.get(id) {
+                                    Some(keys) => format!("{title}    {keys}"),
+                                    None => title.to_owned(),
+                                }
                             })
                             .collect(),
                     )
@@ -264,6 +431,29 @@ impl Ui {
                 Ok(())
             }),
             _ => self.transition(move |ui| async move { ui.command(name).await }),
+        }
+    }
+    /// A key that is pressed while a note opens or is saved waits for its turn. A window over this
+    /// one has the keyboard, so what is chosen below it is not meant.
+    fn choose_later(&self, name: &'static str) {
+        let covered = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|window| window.downcast::<gtk::Window>().ok())
+            .any(|window| window != self.win && window.is_modal() && window.is_visible());
+        let mut chosen = self.chosen.borrow_mut();
+        if !covered && chosen.len() < 8 {
+            chosen.push_back((name, std::time::Instant::now()));
+        }
+    }
+    fn go_on(&self) {
+        while !self.busy.get() {
+            let Some((name, at)) = self.chosen.borrow_mut().pop_front() else {
+                return;
+            };
+            // After a long wait nobody expects it any more.
+            if at.elapsed() < std::time::Duration::from_secs(5) {
+                self.dispatch(name);
+            }
         }
     }
     pub fn transition<F>(&self, action: impl FnOnce(Ui) -> F + 'static)
@@ -279,20 +469,39 @@ impl Ui {
         if self.composing.get() || self.busy.replace(true) {
             return;
         }
+        let place = self.place();
         self.edit.set_editable(false);
         self.spawn(move |ui| async move {
             let result = async {
-                if save_first && !ui.page.borrow().path.is_empty() {
-                    ui.save().await?;
-                    ui.remember()?
+                if !save_first || ui.page.borrow().path.is_empty() {
+                    return action(ui.clone()).await;
                 }
-                action(ui.clone()).await
+                let Err(error) = ui.save().await else {
+                    ui.remember()?;
+                    return action(ui.clone()).await;
+                };
+                // A text that has no place now holds nobody. It waits as a draft.
+                let Some(kept) = ui.keep_draft().await else {
+                    ui.tell_unsaved(&error);
+                    ui.mark_open();
+                    return Ok(());
+                };
+                ui.dirty.set(false);
+                let _ = ui.remember();
+                let result = action(ui.clone()).await;
+                ui.after_draft(kept, &error).await?;
+                result
             }
             .await;
             ui.busy.set(false);
+            if result.is_err() {
+                // A click on a row of the list marks it before its note is there.
+                ui.mark_open();
+            }
             ui.set_editable(ui.mode.get() != Mode::Read);
             if !ui.close.get() {
-                ui.focus_document();
+                ui.return_to(place);
+                ui.go_on();
             }
             result
         });
@@ -303,6 +512,7 @@ impl Ui {
             self.open_sheet(path);
             return;
         }
+        self.close_over();
         self.transition(move |ui| async move { ui.navigate(&path, &query, None).await });
     }
     pub async fn follow(&self, target: String) -> Result<()> {
@@ -342,7 +552,7 @@ impl Ui {
                 return Ok(());
             }
             1 => Some(0),
-            _ => self.pick(t("Link target"), paths.clone()).await,
+            _ => self.pick(t("Link target"), explorer::titles(&paths)).await,
         };
         if let Some(i) = path
             && self.generation.get() == origin
@@ -373,6 +583,7 @@ impl Ui {
             .modal(true)
             .default_width(510)
             .build();
+        self.asked.set(self.asked.get() + 1);
         let body = dialog.content_area();
         body.set_spacing(12);
         body.set_margin_top(16);
@@ -404,7 +615,27 @@ impl Ui {
         if !other.is_empty() {
             dialog.add_button(other, gtk::ResponseType::No);
         }
-        dialog.add_button(ok, gtk::ResponseType::Accept);
+        let accept = dialog.add_button(ok, gtk::ResponseType::Accept);
+        accept.add_css_class(if [t("Delete"), t("Erase")].contains(&ok) {
+            "destructive-action"
+        } else {
+            "suggested-action"
+        });
+        // A text to read takes no caret. Enter does what the question is about, unless that is final.
+        if widget.is::<gtk::Label>() || widget.has_css_class("to-answer") {
+            let first = if ok == t("Erase") {
+                dialog.widget_for_response(gtk::ResponseType::Cancel)
+            } else {
+                Some(accept)
+            };
+            gtk::prelude::GtkWindowExt::set_focus(&dialog, first.as_ref());
+        } else if widget.has_css_class("to-read") {
+            // The keyboard starts on the button that changes nothing.
+            let cancel = dialog.widget_for_response(gtk::ResponseType::Cancel);
+            gtk::prelude::GtkWindowExt::set_focus(&dialog, cancel.as_ref());
+        } else if let Some(first) = focus::first_control(widget.upcast_ref()) {
+            gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&first));
+        }
         let result = dialog.run_future().await;
         dialog.close();
         result
@@ -441,7 +672,7 @@ impl Ui {
         options: Vec<String>,
     ) -> Option<usize> {
         if options.is_empty() {
-            self.report(t("No matching items."));
+            self.inform(t("No results"));
             return None;
         }
         let dialog = gtk::Dialog::builder()
@@ -451,41 +682,60 @@ impl Ui {
             .default_width(530)
             .default_height(360)
             .build();
+        self.asked.set(self.asked.get() + 1);
         dialog.add_button(t("Close"), gtk::ResponseType::Cancel);
         let body = dialog.content_area();
         let query = named(gtk::SearchEntry::new(), &tr!("Search {0}", title));
+        query.set_placeholder_text(Some(t("Search")));
+        body.set_spacing(8);
+        body.add_css_class("picker");
         body.append(&query);
         let menu = named(gtk::ListBox::new(), title);
         for entry in &options {
-            let label = caption(entry);
-            label.set_margin_start(18);
-            label.set_margin_top(7);
-            label.set_margin_bottom(7);
-            label.set_tooltip_text(Some(entry));
-            menu.append(&label);
-            // The keyboard is on the row around the label.
-            if let Some(row) = label.parent() {
+            // What follows a gap, like the keys of a command or a count, stands at the other edge.
+            let (name, detail) = entry.split_once("    ").unwrap_or((entry, ""));
+            let line = open::line(name, detail.trim(), entry);
+            menu.append(&line);
+            // The keyboard is on the row around the text.
+            if let Some(row) = line.parent() {
                 speak_as(&row, entry);
             }
         }
-        let filter = query.clone();
         let commands = title == t("Commands");
+        // As they are compared: what a row says, and what a command is called elsewhere.
+        let known: Rc<Vec<(String, String)>> = Rc::new(
+            options
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let shown = open::key(entry);
+                    let other = match COMMANDS.get(index).filter(|_| commands) {
+                        Some((id, title, _)) => {
+                            let also = ALSO.iter().find(|(name, _)| name == id);
+                            let also = also.map_or("", |(_, words)| words);
+                            open::key(&format!("{shown} {title} {} {also}", id.replace('-', "")))
+                        }
+                        None => String::new(),
+                    };
+                    (shown, other)
+                })
+                .collect(),
+        );
+        let (filter, rows) = (query.clone(), known.clone());
         menu.set_filter_func(move |row| {
-            let index = row.index() as usize;
-            let needle = filter.text().to_lowercase();
-            options[index].to_lowercase().contains(&needle)
-                || commands
-                    && COMMANDS.get(index).is_some_and(|(id, title, _)| {
-                        title.to_lowercase().contains(&needle)
-                            || id.replace('-', "").contains(&needle)
-                    })
+            let (shown, other) = &rows[row.index() as usize];
+            let words = open::words(&filter.text());
+            open::has_all(shown, &words) || open::has_all(other, &words)
         });
         let search = menu.downgrade();
-        query.connect_search_changed(move |_| {
+        query.connect_search_changed(move |query| {
             if let Some(list) = search.upgrade() {
                 list.invalidate_filter();
+                let whole = open::key(query.text().trim());
+                open::choose_best(&list, |index| fit(&known[index as usize].0, &whole));
             }
         });
+        open::steer(&query, &menu);
         let answer = Rc::new(Cell::new(None));
         let value = answer.clone();
         let target = dialog.downgrade();
@@ -496,27 +746,15 @@ impl Ui {
             }
         });
         dismiss_filter(&dialog, &query);
-        let list = menu.downgrade();
-        query.connect_activate(move |_| {
-            if let Some(list) = list.upgrade()
-                && let Some(row) = list.first_child().and_downcast::<gtk::ListBoxRow>()
-            {
-                let mut next = Some(row);
-                while let Some(r) = next {
-                    if r.is_child_visible() {
-                        r.activate();
-                        break;
-                    };
-                    next = r.next_sibling().and_downcast();
-                }
-            }
-        });
-        body.append(&scroll(&menu));
+        let choices = scroll(&menu);
+        choices.add_css_class("boxed");
+        body.append(&choices);
+        open::choose_first(&menu);
         dialog.run_future().await;
         dialog.close();
         answer.get()
     }
-    async fn choose(&self, folder: bool) -> Option<PathBuf> {
+    pub async fn choose(&self, folder: bool) -> Option<PathBuf> {
         self.choose_path(folder, t("Open"), t("Open")).await
     }
     async fn choose_path(&self, folder: bool, title: &str, accept: &str) -> Option<PathBuf> {
@@ -699,9 +937,8 @@ impl Ui {
         let path = self.page.borrow().path.clone();
         match name {
             "graph" => self.show_graph().await?,
-            "new" => {
-                self.set_mode(self.edit_mode.get());
-                self.load(Page::blank(), 0);
+            "new" | "new-tab" => {
+                self.open_blank();
             }
             "daily-note" => {
                 let now = glib::DateTime::now_local()?;
@@ -726,8 +963,10 @@ impl Ui {
                 let paths: Vec<String> =
                     serde_json::from_value(self.call("bookmarks", json!({})).await?)?;
                 if paths.is_empty() {
-                    self.report(t("No bookmarks."));
-                } else if let Some(index) = self.pick(t("Bookmarks"), paths.clone()).await {
+                    self.inform(t("No bookmarks."));
+                } else if let Some(index) =
+                    self.pick(t("Bookmarks"), explorer::titles(&paths)).await
+                {
                     self.navigate(&paths[index], "", None).await?;
                 }
             }
@@ -738,15 +977,37 @@ impl Ui {
                 );
                 let templates: Vec<String> =
                     serde_json::from_value(self.call("templateList", json!({})).await?)?;
-                if templates.is_empty() {
-                    self.report(t("No templates."));
-                } else if let Some(index) = self.pick(t("Insert template"), templates.clone()).await
+                let options = self.call("noteOptions", json!({})).await?;
+                let usual = |path: &String| {
+                    path.split_once('/').is_some_and(|(folder, _)| {
+                        folder.eq_ignore_ascii_case("Templates") || folder == "テンプレート"
+                    })
+                };
+                if options["templateFolder"] == ""
+                    && (templates.is_empty() || !templates.iter().all(usual))
+                {
+                    // Without a folder every note would stand here.
+                    self.inform_with(
+                        t("No template folder is set."),
+                        t("Choose a folder…"),
+                        |ui| ui.spawn(|ui| async move { ui.preferences_dialog("daily").await }),
+                    );
+                } else if templates.is_empty() {
+                    self.inform(t("No templates."));
+                } else if let Some(index) = self
+                    .pick(t("Insert template"), explorer::titles(&templates))
+                    .await
                 {
                     let now = glib::DateTime::now_local()?;
-                    let title = Path::new(&path)
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy();
+                    // A note without a name has none to give, though its file will.
+                    let title = if self.page.borrow().version.is_empty() {
+                        Default::default()
+                    } else {
+                        Path::new(&path)
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                    };
                     let template = self
                         .call(
                             "templateText",
@@ -771,13 +1032,14 @@ impl Ui {
                     t("A source file has unsaved changes.")
                 );
                 self.stop_agent().await?;
-                self.flush_options()?;
+                let _ = self.flush_options();
                 self.close.set(true);
                 self.win.close();
             }
             "export-pdf" => self.export_pdf(None).await?,
             "export-vault" => self.export_vault().await?,
-            "vault" | "synced-folder" => {
+            "new-vault" => self.new_vault().await?,
+            "open-folder" | "synced-folder" => {
                 if let Some(path) = self.choose(true).await {
                     self.open_root(path, name == "synced-folder").await?;
                 }
@@ -787,49 +1049,54 @@ impl Ui {
             "new-folder" => self.edit_entry(name, "", true, None).await?,
             "rename" | "delete" => self.edit_entry(name, &path, false, None).await?,
             "close-tab" => self.close_tab(&path, true).await?,
+            "pin-tab" | "close-others" if self.page.borrow().version.is_empty() => {
+                self.inform(t("Save the note first."))
+            }
+            "pin-tab" => self.pin_tab(&path)?,
+            "close-others" => self.close_others(&path).await?,
+            "tabs" => {
+                let tabs = self.config.borrow().tabs.clone();
+                let names = tabs
+                    .iter()
+                    .map(|tab| explorer::note_title(tab).to_owned())
+                    .collect();
+                if let Some(i) = self.pick(t("All open tabs"), names).await {
+                    self.navigate(&tabs[i], "", None).await?;
+                }
+            }
+            "tab-left" | "tab-right" => self.move_tab(name == "tab-right")?,
             "reopen-tab" => self.reopen_tab().await?,
             "next-tab" | "previous-tab" => self.switch_tab(name == "next-tab").await?,
             "attach" if self.mode.get() == Mode::Read => {
-                self.report(t("Switch to edit mode to attach a file."))
+                self.inform(t("Switch to edit mode to attach a file."))
             }
-            "attach" => {
-                if let Some(file) = self.choose(false).await {
-                    let filename = file
-                        .file_name()
-                        .context(t("Missing file name."))?
-                        .to_string_lossy()
-                        .to_string();
-                    let body = gio::spawn_blocking(move || -> Result<String> {
-                        ensure!(
-                            file.metadata()?.len() <= 50 * 1024 * 1024,
-                            t("Files must be 50 MiB or smaller.")
-                        );
-                        Ok(base64::engine::general_purpose::STANDARD.encode(std::fs::read(file)?))
-                    })
-                    .await
-                    .map_err(|_| anyhow::anyhow!(t("Could not read the attachment.")))??;
-                    let dest = self.config.borrow().attachment_path(&path, &filename);
-                    self.call("attach", json!({"path":dest,"base64":body}))
-                        .await?;
-                    self.replace_selection(&format!("![[{dest}]]"));
-                }
-            }
+            "attach" => self.attach_chosen().await?,
             "recovery" => self.recovery().await?,
             "missing" => {
+                let wanted = json!({"includeAttachments":true});
                 let paths: Vec<String> =
-                    serde_json::from_value(self.call("missingNotes", json!({})).await?)?;
-                if let Some(i) = self
-                    .pick(t("Restore deleted or moved notes"), paths.clone())
+                    serde_json::from_value(self.call("missingNotes", wanted).await?)?;
+                if paths.is_empty() {
+                    self.inform(t(
+                        "No deleted notes. The notes that you delete can be restored here.",
+                    ));
+                } else if let Some(i) = self
+                    .pick(t("Restore deleted notes"), explorer::titles(&paths))
                     .await
                 {
                     let path = &paths[i];
                     let preview = self.call("missingNote", json!({"path":path})).await?;
                     let body = gtk::Box::new(Vertical, 10);
-                    body.append(&viewer(
-                        t("Local copy"),
-                        preview["text"].as_str().unwrap(),
-                        false,
-                    ));
+                    body.add_css_class("to-answer");
+                    // An attachment has no text to show and none to save in a new note.
+                    let text = preview["text"].as_str();
+                    match text {
+                        Some(text) => body.append(&viewer(t("Local copy"), text, false)),
+                        None => {
+                            let size = preview["size"].as_u64().unwrap_or_default();
+                            body.append(&message(&glib::format_size(size)));
+                        }
+                    }
                     let erase = gtk::Button::with_label(t("Erase for good…"));
                     erase.add_css_class("destructive-action");
                     erase.set_halign(gtk::Align::End);
@@ -845,7 +1112,12 @@ impl Ui {
                     });
                     body.append(&erase);
                     let answer = self
-                        .ask(path, &body, t("Restore in place"), t("Save as new note"))
+                        .ask(
+                            path,
+                            &body,
+                            t("Restore to original location"),
+                            text.map_or("", |_| t("Save as new note")),
+                        )
                         .await;
                     if erasing.get() {
                         return self.erase_missing(path, &preview["version"]).await;
@@ -854,9 +1126,15 @@ impl Ui {
                         gtk::ResponseType::Accept => self.call("restoreMissing",
                             json!({"path":path,"version":preview["version"]})).await?,
                         gtk::ResponseType::No => self.call("saveNew",
-                            json!({"path":Page::blank().path,"finished":true,"text":preview["text"]})).await?,
+                            json!({"path":self.blank().path,"finished":true,"text":preview["text"]})).await?,
                         _ => return Ok(()),
                     };
+                    // The word that it was deleted is no longer true.
+                    self.notice.hide();
+                    if text.is_none() {
+                        self.reload_entries(Some(path.clone()));
+                        return Ok(());
+                    }
                     self.load(serde_json::from_value(saved)?, 0);
                     self.spawn(|ui| async move { ui.refresh().await });
                     self.spawn(|ui| async move { ui.synchronize().await });
@@ -896,80 +1174,6 @@ impl Ui {
         Ok(())
     }
 
-    pub async fn recovery(&self) -> Result<()> {
-        let page = self.page.borrow().clone();
-        let drafts = self.call("drafts", json!({})).await?;
-        let drafts = drafts.as_array().unwrap();
-        let mut before = None;
-        let (kind, value) = loop {
-            let (mut options, more) = self.earlier(&page.path, before.as_ref()).await?;
-            // Drafts and the synced versions belong to the first page.
-            if before.is_none() {
-                options.splice(0..0, drafts.iter().map(|d| ("drafts", d.clone())));
-            }
-            let mut titles: Vec<String> = options
-                .iter()
-                .map(|(k, d)| {
-                    format!(
-                        "{}   {}   {:.32}",
-                        if *k == "drafts" {
-                            t("Drafts")
-                        } else {
-                            t("History")
-                        },
-                        d["path"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .or_else(|| until(d))
-                            .unwrap_or_else(|| page.path.clone()),
-                        d["text"].as_str().unwrap().replace('\n', " ")
-                    )
-                })
-                .collect();
-            if more {
-                titles.push(t("Show older versions").into());
-            }
-            let synced = before.is_none()
-                && self.config.borrow().peer.as_deref() == Some(managed::OFFICIAL)
-                && !page.path.is_empty();
-            if synced {
-                titles.push(tr!("Sanukite Sync · Version history for {0}", page.path));
-            }
-            let Some(i) = self.pick(t("Drafts and history"), titles).await else {
-                return Ok(());
-            };
-            if i < options.len() {
-                break options.swap_remove(i);
-            }
-            if more && i == options.len() {
-                before = options.last().map(|(_, d)| d["id"].clone());
-                continue;
-            }
-            let Some(revision) = self.managed_revision(&page.path).await? else {
-                return Ok(());
-            };
-            break ("official", revision);
-        };
-        let body = viewer(t("Content"), value["text"].as_str().unwrap(), false);
-        if self
-            .ask(t("Create a separate note"), &body, t("Restore"), "")
-            .await
-            == gtk::ResponseType::Accept
-        {
-            let saved = self
-                .call(
-                    "saveNew",
-                    json!({"path":Page::blank().path,"finished":true,"text":value["text"]}),
-                )
-                .await?;
-            if kind == "drafts" {
-                self.call("discard", json!({"id":value["id"]})).await?;
-            }
-            self.load(serde_json::from_value(saved)?, 0);
-            self.spawn(|ui| async move { ui.refresh().await });
-        }
-        Ok(())
-    }
     /// One page of the versions kept on this device, and whether an older page can follow.
     pub async fn earlier(
         &self,
@@ -985,11 +1189,11 @@ impl Ui {
     }
     async fn extensions(&self) -> Result<()> {
         let plugins = self.config.borrow().extensions.clone();
-        let mut items = vec![t("Add extension folder").into()];
+        let mut items = vec![t("Add plugin folder…").into()];
         for p in &plugins {
             items.push(p["id"].as_str().unwrap().to_string())
         }
-        let Some(i) = self.pick(t("Extensions"), items).await else {
+        let Some(i) = self.pick(t("Plugins"), items).await else {
             return Ok(());
         };
         if i == 0 {
@@ -999,7 +1203,7 @@ impl Ui {
             let info = self.call("install", json!({"directory":directory})).await?;
             if self
                 .confirm(
-                    t("Extension permissions for this vault"),
+                    t("Plugin permissions for this vault"),
                     &format!(
                         "{}\n{}\n{}",
                         directory.display(),
@@ -1048,12 +1252,12 @@ impl Ui {
     ) -> Result<()> {
         let page = self.page.borrow().clone();
         let (a, b) = self
-            .text
+            .text()
             .selection_bounds()
             .context(t("Select some text."))?;
         let to_byte = |i: &gtk::TextIter| {
-            self.text
-                .text(&self.text.start_iter(), i, true)
+            self.text()
+                .text(&self.text().start_iter(), i, true)
                 .as_bytes()
                 .len()
         };
@@ -1075,7 +1279,7 @@ impl Ui {
             let panel = gtk::Box::new(Vertical, 8);
             panel.append(&message(&tr!("{0} · Read-only", source)));
             if items.is_empty() {
-                panel.append(&message(t("No matching items.")));
+                panel.append(&message(t("No results")));
             } else {
                 let rows = items.iter().take(100).map(|row| {
                     (
@@ -1086,9 +1290,9 @@ impl Ui {
                 panel.append(&text_list(t("Results"), rows, 320));
             }
             let title = if plugin.is_none() && command == "taskList" {
-                t("Incomplete tasks")
+                t("Open tasks in selection")
             } else {
-                t("Extension results")
+                t("Plugin results")
             };
             let dialog = self.dialog(
                 &tr!("{0} · {1} results", title, items.len().min(100)),
@@ -1120,9 +1324,17 @@ pub(crate) fn text_list<'a>(
     items: impl Iterator<Item = (&'a str, String)>,
     height: i32,
 ) -> gtk::ScrolledWindow {
+    text_rows(name, items, height).0
+}
+pub(crate) fn text_rows<'a>(
+    name: &str,
+    items: impl Iterator<Item = (&'a str, String)>,
+    height: i32,
+) -> (gtk::ScrolledWindow, gtk::ListBox) {
     let list = named(gtk::ListBox::new(), name);
     list.set_selection_mode(gtk::SelectionMode::None);
     list.set_show_separators(true);
+    open::pass_with_tab(&list);
     for (title, description) in items {
         let row = gtk::Box::new(Vertical, 3);
         row.add_css_class("result-row");
@@ -1141,7 +1353,7 @@ pub(crate) fn text_list<'a>(
     }
     let view = scroll(&list);
     view.set_height_request(height);
-    view
+    (view, list)
 }
 pub(crate) fn message(text: &str) -> gtk::Label {
     gtk::Label::builder()
@@ -1152,6 +1364,19 @@ pub(crate) fn message(text: &str) -> gtk::Label {
         .selectable(true)
         .max_width_chars(62)
         .build()
+}
+/// What stands in the place of a list that is empty.
+pub(crate) fn nothing(text: &str) -> gtk::Label {
+    // Japanese may break anywhere, so each sentence gets a line.
+    let label = message(&text.replacen('。', "。\n", 1));
+    label.set_selectable(false);
+    label.add_css_class("dim-label");
+    label.set_justify(gtk::Justification::Center);
+    label.set_halign(gtk::Align::Center);
+    label.set_valign(gtk::Align::Center);
+    label.set_vexpand(true);
+    label.set_max_width_chars(48);
+    label
 }
 /// When a version of the history was replaced. Versions of earlier releases have no time.
 pub fn until(version: &Value) -> Option<String> {
@@ -1165,6 +1390,7 @@ pub(crate) fn differences(rows: &[Value]) -> gtk::ScrolledWindow {
         .wrap_mode(gtk::WrapMode::WordChar)
         .editable(false)
         .build();
+    pad(&view);
     let buffer = view.buffer();
     for (kind, colour) in [
         ("local", "rgba(214, 120, 30, 0.24)"),
@@ -1199,14 +1425,34 @@ pub(crate) fn differences(rows: &[Value]) -> gtk::ScrolledWindow {
     out
 }
 
+fn pad(view: &gtk::TextView) {
+    view.set_top_margin(8);
+    view.set_bottom_margin(8);
+    view.set_left_margin(10);
+    view.set_right_margin(10);
+}
+
 pub(crate) fn viewer(name: &str, text: &str, edit: bool) -> gtk::ScrolledWindow {
     let v = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .editable(edit)
         .build();
+    pad(&v);
     v.buffer().set_text(text);
     speak_as(&v, name);
     let out = scroll(&v);
     out.set_height_request(164);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn the_whole_name_of_a_command_fits_best() {
+        let rows = ["ai 設定", "設定    ctrl+,", "設定を検索", "同期"];
+        assert_eq!(rows.map(|row| fit(row, "設定")), [1, 3, 2, 0]);
+        assert_eq!(fit("設定", ""), 0);
+    }
 }

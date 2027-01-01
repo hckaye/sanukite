@@ -48,7 +48,7 @@ impl Ui {
         };
         let count = number("count")?;
         if count == 0 {
-            self.report(t("No earlier versions."));
+            self.inform(t("No earlier versions."));
             return Ok(());
         }
         let bytes = number("bytes")?;
@@ -83,7 +83,7 @@ impl Ui {
         let count = deleted["count"]
             .as_u64()
             .context(t("Could not read version history."))?;
-        self.report(&tr!("Deleted versions: {0}", count));
+        self.inform(&tr!("Deleted versions: {0}", count));
         Ok(())
     }
 
@@ -101,7 +101,7 @@ impl Ui {
                 .await?;
             let page = result.as_array().context(t("Cannot load sync history."))?;
             if page.is_empty() {
-                self.report(t("No earlier versions."));
+                self.inform(t("No earlier versions."));
                 return Ok(None);
             }
             let mut rows: Vec<String> = page
@@ -246,8 +246,9 @@ impl Ui {
             let mut step = self
                 .call("oidcDeviceBegin", json!({"settings":settings}))
                 .await?;
-            let texture = crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320)
-                .context(t("Cannot display QR code."))?;
+            let (texture, _) =
+                crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320, None, 1)
+                    .context(t("Cannot display QR code."))?;
             form.prepend(&named(
                 gtk::Picture::for_paintable(&texture),
                 t("Sign-in QR code"),
@@ -310,7 +311,7 @@ impl Ui {
             if sales {
                 choices.extend([("month", t("Monthly")), ("year", t("Annual"))]);
             }
-            choices.push(("restore", t("Restore purchase")));
+            choices.push(("restore", t("Restore purchases")));
         }
         if p["source"] == "stripe" {
             choices.push(("manage", t("Manage subscription")))
@@ -359,7 +360,7 @@ impl Ui {
                 if linked {
                     self.disconnect().await?;
                 }
-                self.report(t("Deletion requested."));
+                self.inform(t("Deletion requested."));
                 Ok(false)
             }
             "manage" => {
@@ -379,7 +380,7 @@ impl Ui {
                     payment_browser(&checkout["url"])?;
                 }
                 if self
-                    .ask(t("Confirm purchase"), &reference, t("Verify"), "")
+                    .ask(t("Verify purchase"), &reference, t("Verify"), "")
                     .await
                     != gtk::ResponseType::Accept
                 {

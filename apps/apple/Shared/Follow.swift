@@ -47,7 +47,7 @@ extension Desk {
     func toggleTask(at offset: Int) -> Bool {
         guard ready, !busy, !composing, annotationsReady, let sourceEditor,
               let (range, value) = structure.taskAt(offset, in: source as NSString) else { return false }
-        let page = reading
+        let page = pageIsCurrent ? reading : nil
         guard sourceEditor.tick(range, value) else { return false }
         keepReading(page?.replacing(range, with: value))
         return true

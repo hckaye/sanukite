@@ -55,6 +55,12 @@ struct CommandFilter {
         let ranked = items.enumerated().compactMap { index, item in rank(item).map { (score: $0, index: index, item: item) } }
         return ranked.sorted { ($0.score, $0.index) < ($1.score, $1.index) }.map(\.item)
     }
+    /// The commands that fit. Those of a table come last, so that "delete" finds the note first.
+    func commands(_ items: [CommandItem]) -> [CommandItem] {
+        guard !isEmpty else { return [] }
+        let found = sorted(items) { rank($0.title, $0.id) }
+        return found.filter { !$0.ofTable } + found.filter(\.ofTable)
+    }
 }
 
 struct CommandPalette: View {
@@ -81,11 +87,6 @@ struct CommandPalette: View {
         #endif
     }
 
-    private func matches(_ items: [CommandItem], filter: CommandFilter) -> [CommandItem] {
-        guard !filter.isEmpty else { return [] }
-        return filter.sorted(items) { filter.rank($0.title, $0.id) }
-    }
-
     private var autofocus: Bool {
         #if os(macOS)
         true
@@ -97,7 +98,7 @@ struct CommandPalette: View {
     var body: some View {
         let all = items
         let filter = CommandFilter(query)
-        let results = matches(all, filter: filter)
+        let results = filter.commands(all)
         VStack(spacing: 0) {
             ResultSearch(title: tr("Search Commands"), query: $query,
                          paths: results.filter(\.enabled).map(\.id), selected: $selection,
@@ -110,7 +111,7 @@ struct CommandPalette: View {
             ScrollViewReader { proxy in
                 Form {
                     if filter.isEmpty {
-                        sections(all)
+                        sections(all.filter { !$0.ofTable || desk.inTable })
                     } else {
                         ForEach(results) { row($0, chosen: $0.id == selection) }
                     }

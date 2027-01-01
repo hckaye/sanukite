@@ -21,6 +21,9 @@ struct CommandItem: Identifiable {
     let id, title: String
     let part: Part
     let enabled: Bool
+    /// It is about the table with the caret. Such commands come behind the others, and elsewhere only when somebody
+    /// looks for them.
+    var ofTable = false
     let perform: () -> Void
 }
 
@@ -47,8 +50,8 @@ struct CommandItem: Identifiable {
         addApp(openSettings)
     }
     private mutating func add(_ part: CommandItem.Part, _ key: String, title: String? = nil, enabled: Bool = true,
-                              _ action: @escaping () -> Void) {
-        items.append(CommandItem(id: key, title: title ?? tr(key), part: part, enabled: enabled, perform: action))
+                              ofTable: Bool = false, _ action: @escaping () -> Void) {
+        items.append(CommandItem(id: key, title: title ?? tr(key), part: part, enabled: enabled, ofTable: ofTable, perform: action))
     }
 
     private mutating func addNotes() {
@@ -112,9 +115,9 @@ struct CommandItem: Identifiable {
         }
     }
     private mutating func addTable() {
-        let desk = self.desk, inside = desk.inTable
+        let desk = self.desk
         for step in TableStep.allCases {
-            add(.writing, step.name, enabled: inside) {
+            add(.writing, step.name, enabled: desk.offers(step), ofTable: true) {
                 desk.closePanel()
                 desk.format(step.rawValue)
                 desk.editor?.focus()

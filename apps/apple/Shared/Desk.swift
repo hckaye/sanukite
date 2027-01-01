@@ -140,6 +140,8 @@ private struct VaultSnapshot {
     func follow(_ spot: PageSpot)
     /// Gives the lines that an edit changed their looks, or all of the page without one.
     func restyle(_ change: LookChange?)
+    /// Gives the keyboard away, where the text has it.
+    func letGo()
 }
 extension EditorLink {
     var spot: PageSpot? { nil }
@@ -147,6 +149,7 @@ extension EditorLink {
     func take(_ change: TextMove) -> Bool { false }
     func follow(_ spot: PageSpot) {}
     func restyle(_ change: LookChange?) {}
+    func letGo() {}
 }
 
 @MainActor final class Desk: ObservableObject {
@@ -231,7 +234,11 @@ extension EditorLink {
     /// The list of the changes opens on those that were approved.
     private(set) var approvalsFirst = false
     @Published var mode = Editing.live {
-        didSet { if mode != .read { written = mode } }
+        didSet {
+            if mode != .read { written = mode }
+            // The reading view alone begins with the text as it is now.
+            else if reading != nil && !pageIsCurrent { reading = nil }
+        }
     }
     /// The view that the note was written in last, for the way back from the reading view.
     private var written = Editing.live
@@ -258,6 +265,8 @@ extension EditorLink {
     @Published var document = 0
     /// Another note comes to the screen because a person asked for it, and the keyboard comes with it.
     private(set) var takesKeyboard = true
+    /// The note took the place of one that vanished. What is typed on must not land in it.
+    private(set) var leavesKeyboard = false
     private(set) var textGeneration = 0
     @Published var paint = 0
     let formulas = FormulaBook()
@@ -272,7 +281,8 @@ extension EditorLink {
     /// The text that they belong to.
     private var parsedText = ""
     @Published var reading: EmbeddedReading?
-    /// The change of the text that the reading view has already, although the looks of it are still on their way.
+    /// The change of the text that the reading view has already. Beside the text, an older page stays until the next
+    /// one is ready, so that other notes do not come and go with every pause in the typing.
     private var readRevision = -1
     @Published private(set) var searchPosition = SearchPosition(query: "")
     @Published private(set) var searching = false
@@ -309,6 +319,8 @@ extension EditorLink {
     private var heard: Set<String> = []
     private var heardMore = false
     private var hearing: Task<Void, Never>?
+    /// The open note whose file is gone, until it is known what became of it.
+    private(set) var missed: (path: String, look: UUID)?
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
     /// The line where the typed name begins. The candidates open next to it.
@@ -856,6 +868,7 @@ extension EditorLink {
     }
     func show(_ value: Note, at pos: Position? = nil, keepPanel: Bool = false, heading: String? = nil, byHand: Bool = true) {
         takesKeyboard = byHand
+        leavesKeyboard = false
         if value.path != note.path && value.version != note.version { folding = [:] }
         // A blank note takes text at once, whatever the last note was shown in.
         if value.version.isEmpty && value.text.isEmpty && mode == .read { mode = writing.view == .source ? .source : .live }
@@ -1121,6 +1134,7 @@ extension EditorLink {
         selection = NSRange(location: min(offset, source.utf16.count), length: 0)
         if unfold(around: offset) { paint += 1 }
         takesKeyboard = true
+        leavesKeyboard = false
         // The page goes to the caret from here, unless it can be seen already.
         scroll = 0
         spot = nil
@@ -1132,20 +1146,26 @@ extension EditorLink {
     func changed() {
         idle?.cancel()
         analysis?.cancel()
-        if reading != nil { reading = nil }
+        if reading != nil && !showsBeside { reading = nil }
         part.forget()
         revision += 1
         if !dirty { dirty = true }
         if status != "Editing" { status = "Editing" }
     }
-    /// A task was ticked. The reading view keeps its place, and shows it at once.
+    /// A page with the text as it is now: a new one, or the same one with another tick, which keeps its place.
     func keepReading(_ page: EmbeddedReading?) {
         guard let page else { return }
         reading = page
         readRevision = revision
     }
-    /// The reading view waits for the looks of the text that it shows.
-    var keepsReading: Bool { readRevision == revision && !looksReady && (mode == .read || isSplit) }
+    /// The reading view has the text as it is now.
+    var pageIsCurrent: Bool { readRevision == revision }
+    /// The reading view stands beside text that somebody writes in.
+    private var showsBeside: Bool { isSplit && mode != .read }
+    /// The reading view waits for the looks of the text.
+    var keepsReading: Bool {
+        showsBeside ? composing || !annotationsReady : mode == .read && pageIsCurrent && !looksReady
+    }
     func snapshot(_ text: String, marked: Bool) {
         composing = marked
         source = text
@@ -1157,6 +1177,8 @@ extension EditorLink {
         idle = Task {
             do {
                 try await Task.sleep(for: .milliseconds(delay))
+                // The note may be on its way to another place.
+                while missed?.path == note.path { try await Task.sleep(for: .milliseconds(100)) }
                 guard revision == rev else { return }
                 checkpoint(finished: false)
                 // A new note whose first line rests gets its name without another key.
@@ -1394,6 +1416,7 @@ extension EditorLink {
         var request: [String: Any] = ["query": query, "path": note.path, "limit": 8]
         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
         if text.utf16.count <= 200_000 { request["text"] = text }
+        if Markdown.isRow(caret, in: text as NSString) { request["table"] = true }
         guard let found = try? await core.get([LinkCandidate].self, "linkCandidates", request) else { return ([], query) }
         if found.isEmpty, let new = LinkCandidate(newNote: query) { return ([new], query) }
         return (found, query)
@@ -1413,6 +1436,8 @@ extension EditorLink {
                 if let place = sought { unfold(around: place) }
                 sought = nil
                 paint += 1
+                // Without a link there is no other note that the page would wait for.
+                if reading != nil, !pageIsCurrent, embedRequest == nil { reading = nil }
                 checkLinks()
                 recount()
                 if let heading { followHeading(heading, remember: false); return }
@@ -2497,19 +2522,95 @@ extension EditorLink {
             latest = nil
         }
         guard current.root == core.root, note.path == path, note.version == version, latest?.version != version else { return }
+        guard let found = latest else {
+            missNote(after: resolving ? .zero : .seconds(2))
+            return
+        }
         if dirty {
             status = "Modified elsewhere"
             return
         }
         guard rev == revision, !busy || resolving, !composing else { return }
-        if let latest {
-            renew(latest, keepPanel: true)
+        renew(found, keepPanel: true)
+    }
+    /// The file of the open note is gone. That can be for a moment only, as while another program writes it anew, so
+    /// the page stays as it is until a second look.
+    private func missNote(after pause: Duration) {
+        let lost = note, current = core, look = UUID()
+        guard missed?.path != lost.path else { return }
+        missed = (lost.path, look)
+        Task {
+            defer { if missed?.look == look { missed = nil } }
+            @MainActor func isOpen() -> Bool {
+                current.root == core.root && note.path == lost.path && note.version == lost.version
+            }
+            try? await Task.sleep(for: pause)
+            do {
+                while isOpen() {
+                    while isOpen(), busy || composing || saving != nil { try await Task.sleep(for: .milliseconds(200)) }
+                    guard isOpen() else { return }
+                    // What was typed since belongs to the text that the file had.
+                    let found = try await current.get(String?.self, "moved",
+                                                      ["path": lost.path, "version": lost.version, "text": lost.text])
+                    guard isOpen() else { return }
+                    if busy || composing || saving != nil { continue }
+                    missed = nil
+                    if found == lost.path { try await reloadCurrent() }
+                    // A note that has a tab was there before, so the lost one did not become it.
+                    else if let found, !tabs.contains(found) { follow(to: found) }
+                    else { try await closeMissed(lost) }
+                    return
+                }
+            } catch is CancellationError { } catch {
+                if isOpen() { problem = error.localizedDescription }
+            }
+        }
+    }
+    /// Another program gave the open note another name or place. The same text goes on there.
+    private func follow(to path: String) {
+        let old = VaultEntry(path: note.path, kind: .note), new = VaultEntry(path: path, kind: .note)
+        relocate(old.path, to: path)
+        let moved = old.title == new.title
+        inform(tr("“{0}” is now “{1}”.", moved ? old.shown : old.title, moved ? new.shown : new.title))
+        refreshLibrary(index: false)
+        if dirty { checkpoint(finished: false) }
+    }
+    /// Nobody knows where the open note is, so the one beside it takes its place. The keyboard does not go along.
+    private func closeMissed(_ lost: Note) async throws {
+        guard !dirty else {
+            status = "Modified elsewhere"
             return
         }
-        let next = try? await nextTab(beside: path)
-        guard current.root == core.root, note.path == path, rev == revision, !dirty, !composing else { return }
+        let rev = revision, vault = core.root, next = try? await nextTab(beside: lost.path)
+        guard vault == core.root, note.path == lost.path, rev == revision, !dirty, !composing, !busy else { return }
+        if mode != .read { sourceEditor?.letGo() }
+        // The keyboard can leave a last word behind.
+        guard rev == revision else { return }
+        let place = position, tab = tabs.firstIndex(of: lost.path), fixed = pinned.contains(lost.path)
         closeDeleted(opening: next, keepPanel: true, byHand: false)
-        inform(tr("“{0}” was deleted.", VaultEntry(path: path, kind: .note).title))
+        leavesKeyboard = true
+        offerUndo(tr("“{0}” was deleted.", VaultEntry(path: lost.path, kind: .note).title), leaving: true) {
+            try await self.bringBack(lost, at: place, tab: tab, pinned: fixed)
+        }
+    }
+    /// Writes a note again that another program took away, and opens it where it was.
+    private func bringBack(_ lost: Note, at place: Position, tab: Int?, pinned fixed: Bool) async throws {
+        let kept = try? await core.get(Note.self, "missingNote", ["path": lost.path])
+        let back: Note
+        if kept?.version == lost.version {
+            back = try await core.get(Note.self, "restoreMissing", ["path": lost.path, "version": lost.version])
+        } else {
+            // The core has no copy of a text that only other programs wrote.
+            back = try await core.get(Note.self, "save", ["path": lost.path, "version": "", "text": lost.text])
+        }
+        if let tab, !tabs.contains(back.path) {
+            tabs.insert(back.path, at: min(tab, tabs.count))
+            if fixed { pinned.insert(back.path) }
+            saveTabs()
+        }
+        tabPositions[back.path] = place
+        openInTab(back)
+        relist(back.path)
     }
     /// Another program did something in the folder: these files, or more than the system could name.
     func folderChanged(_ files: [String]?) {

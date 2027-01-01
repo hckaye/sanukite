@@ -41,7 +41,7 @@ macOS・Linux では `sh apps/android/build-native.sh` と `sh gradlew` を使�
 
 ### 使い方
 
-使い方は [Android 版の使い方](android.md) にまとめた。アプリの「ヘルプ」→「使い方」も同じページを開く。画面の例は [ノートを長押ししたときのメニュー](images/android-file-menu.png) と [設定画面](images/android-settings.png)（どちらも以前の版）。
+使い方は [Android 版の使い方](android.md) にまとめた。アプリの「ヘルプ」→「使い方」も同じページを開く。画面の例は [ノートを長押ししたときのメニュー](images/android-file-menu.png) と [設定画面](images/android-settings.png)（メニューは以前の版）。
 
 書式の付け外しとリストの継続は[共通コア](bridge.md)の `edit` が決めるので、どの OS でも同じ結果になる。変換中の文字があるときにボタンやキーを使うと、その文字を確定してから実行する。
 

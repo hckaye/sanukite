@@ -6,9 +6,9 @@ Sanukite は Markdown ファイルをフォルダーごと開いて使うノー�
 
 [開発の引き継ぎ](HANDOFF.md) ｜ [検証結果と未達項目](docs/verification.md) ｜ [操作比較の手順](docs/ux-study.md) ｜ [開発計画](PLAN.md) ｜ [ビルドと CI](docs/ci.md) ｜ [ライセンス](LICENSE)
 
-![Windows 編集画面。左にノート一覧、中央に Markdown、右に見出しとバックリンク](docs/images/windows-preview.png)
+![編集画面。左にノート一覧、中央に書いたその場で整う Markdown、右に見出しとバックリンク](docs/images/linux-preview.png)
 
-[同じノートの閲覧画面](docs/images/windows-reading.png) ｜ [検索結果から本文に移動した画面](docs/images/windows-search.png)　いずれも WinUI アプリが試験用のノートを表示した画面です。
+Linux 版の画面です。[Windows の編集画面](docs/images/windows-preview.png) ｜ [閲覧画面](docs/images/windows-reading.png) ｜ [検索](docs/images/windows-search.png) ｜ [Android](docs/images/android-preview.png) ｜ [iPhone](docs/images/iphone-preview.png) ｜ [Mac](docs/images/mac-preview.png)　どれも試験用のノートです。[ほかの画面](https://github.com/hckaye/sanukite/tree/screens)も、CI で撮ったものを見られます。
 
 ## 基本操作
 

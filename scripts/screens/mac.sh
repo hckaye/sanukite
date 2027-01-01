@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Take pictures of the Mac app that the job built. The app keeps its state in the home folder and
 # the keys go to whatever is in front, so this runs on a disposable runner only.
+# The screen of a runner has 1024 x 768 points, so the window has 980 x 700 and the Dock hides.
 # Usage: mac.sh <Sanukite.app> <folder for the pictures> <look>
 # A look is first-launch, or a language and a theme, as ja-dark.
 set -euo pipefail
@@ -26,7 +27,7 @@ on run argv
         set frontmost of proc to true
         delay 0.3
         if request is "size" then
-            set position of window 1 of proc to {40, 40}
+            set position of window 1 of proc to {20, 40}
             set size of window 1 of proc to {(item 3 of argv) as integer, (item 4 of argv) as integer}
         else if request is "type" then
             keystroke (item 3 of argv)
@@ -34,18 +35,22 @@ on run argv
             key code ((item 3 of argv) as integer)
         else if request is "command" then
             keystroke (item 3 of argv) using command down
+        else if request is "sidebar" then
+            keystroke "s" using {command down, control down}
         end if
         delay 0.8
     end tell
 end run
 OSA
 }
+defaults write com.apple.dock autohide -bool true
+killall Dock || true
 number=0
 picture() {
     kill -0 "$pid" 2>/dev/null || { echo "The app ended before $1"; exit 1; }
     sleep 0.6
     number=$((number + 1))
-    screencapture -x -R40,40,1220,800 "$(printf '%s/%s-%02d-%s.png' "$out" "$name" "$number" "$1")"
+    screencapture -x -R20,40,980,700 "$(printf '%s/%s-%02d-%s.png' "$out" "$name" "$number" "$1")"
 }
 # A step that fails leaves the pictures of the others.
 try() { "$@" > /dev/null || echo "$name: could not run $*"; }
@@ -68,7 +73,7 @@ start() {
     SANUKITE_LANGUAGE="$2" "$app" -vault 研究ノート -theme "$3" > "$out/$name.log" 2>&1 &
     pid=$!
     sleep 7
-    try script size 1220 800
+    try script size 980 700
 }
 tour() {
     picture start
@@ -78,6 +83,7 @@ tour() {
     try script command v
     sleep 1
     picture search
+    # Return opens the first result.
     try script code 36
     sleep 1.5
     picture live
@@ -93,8 +99,8 @@ tour() {
     picture commands
     try script code 53
     local panel
-    for panel in 'graph view' tags bookmarks properties 'outline and links' 'drafts and history' \
-        'change history' 'manage vaults' 'sync settings' 'daily notes and templates'; do
+    for panel in graph tags bookmarks properties 'outline and links' 'drafts and history' \
+        'suggested changes' 'switch vault' 'sync and conflicts'; do
         run "${panel// /-}" "$panel"
     done
     try script command ,
@@ -106,8 +112,14 @@ tour() {
     picture new-note
     try script type '[['
     picture link-suggestions
-    try script size 760 560
+    try script code 53
+    # The smallest window, with a note and then with the sidebar over it.
+    try script command '['
+    try script size 560 400
+    sleep 1
     picture narrow
+    try script sidebar
+    picture narrow-sidebar
 }
 look="$3"
 if [[ "$look" == first-launch ]]; then

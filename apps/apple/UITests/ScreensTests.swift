@@ -31,12 +31,25 @@ final class ScreensTests: XCTestCase {
         let close = word("閉じる", "Close")
 
         picture("start")
-        if tap(word("ノートを開く", "Open Note")) || tap(word("検索", "Search")) {
-            picture("open-note")
-            type("海辺のフィールドワーク")
+        // An upright iPad keeps its sidebar away until somebody asks for it.
+        if UIDevice.current.userInterfaceIdiom == .pad, tap(word("サイドバー", "Sidebar")) {
+            picture("sidebar")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            pause(1)
+        }
+        // The list of notes is a sheet on both, and the button for it is in the bar below the text.
+        let sheet = app.navigationBars[word("ノートを開く", "Open Note")]
+        for label in [word("検索", "Search"), word("ノートを開く", "Open Note")] where !sheet.exists {
+            if tap(label) { _ = sheet.waitForExistence(timeout: 8) }
+        }
+        picture("open-note")
+        if sheet.exists {
+            if let field = visible(app.textFields.matching(NSPredicate(format: "placeholderValue == %@", word("ノートを検索", "Search Notes")))) {
+                write("海辺のフィールドワーク", in: field)
+            }
+            pause(1)
             picture("search")
-            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "海辺のフィールドワーク")).firstMatch
-            if row.waitForExistence(timeout: 3), row.isHittable { row.tap() }
+            if let row = visible(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "海辺のフィールドワーク"))) { row.tap() }
             pause(2)
         }
         shut(close)
@@ -102,9 +115,21 @@ final class ScreensTests: XCTestCase {
         do { try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: file)) }
         catch { XCTFail("Could not write \(file): \(error)") }
     }
+    /// The first element of several that somebody could touch. A sidebar that is away and the page below a sheet can
+    /// have elements of the same name.
+    private func visible(_ query: XCUIElementQuery, timeout: TimeInterval = 5) -> XCUIElement? {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            for index in 0..<query.count {
+                let element = query.element(boundBy: index)
+                if element.exists, element.isHittable { return element }
+            }
+            pause(0.3)
+        } while Date() < end
+        return nil
+    }
     @discardableResult private func tap(_ label: String) -> Bool {
-        let button = app.buttons[label].firstMatch
-        guard button.waitForExistence(timeout: 4), button.isHittable else {
+        guard let button = visible(app.buttons.matching(NSPredicate(format: "label == %@", label))) else {
             print("No button \(label)")
             return false
         }
@@ -112,20 +137,27 @@ final class ScreensTests: XCTestCase {
         pause(1)
         return true
     }
-    private func type(_ text: String) {
-        let field = app.textFields.firstMatch
-        guard field.waitForExistence(timeout: 4) else { return }
-        field.tap()
-        field.typeText(text)
-        pause(1)
+    /// A slow simulator loses letters, so what arrived is looked at.
+    private func write(_ text: String, in field: XCUIElement) {
+        for _ in 0..<3 {
+            field.tap()
+            if let old = field.value as? String, !old.isEmpty, old != field.placeholderValue {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+            }
+            field.typeText(text)
+            let end = Date().addingTimeInterval(3)
+            while (field.value as? String) != text && Date() < end { pause(0.2) }
+            if (field.value as? String) == text { return }
+        }
+        print("The field has \(field.value ?? "nothing") in place of \(text)")
     }
     /// Runs a command by its English name, which finds it in either language.
     private func command(_ words: String, _ name: String?) {
         guard tap("コマンドを開く") || tap("Open Commands") else { return }
         let search = app.textFields["commands.search"]
         guard search.waitForExistence(timeout: 4) else { return }
-        search.tap()
-        search.typeText(words + "\n")
+        write(words, in: search)
+        search.typeText("\n")
         pause(1.5)
         if let name { picture(name) }
     }

@@ -1015,7 +1015,15 @@ public sealed partial class Workspace
     // Least: the room for the formulas of each column, in a table that has any.
     private readonly List<(ScrollViewer Area, Grid Grid, double[] Wanted, double[]? Least, double Left)> previewTables = [];
     private bool previewSized;
-    private double PreviewWidth => Preview.ActualWidth > 0 ? Math.Max(80, Preview.ActualWidth - 8) : 480;
+    // The room for the page. The text control itself can be as narrow as what stands on it now.
+    private double PreviewWidth
+    {
+        get
+        {
+            double room = Math.Min(((ScrollViewer)PreviewBox.Child).ViewportWidth, Preview.MaxWidth);
+            return room > 0 ? Math.Max(80, room - 8) : 480;
+        }
+    }
     private void FitPreview()
     {
         double width = PreviewWidth;
@@ -1183,6 +1191,10 @@ public sealed partial class Workspace
                 if (args.NewSize.Width != args.PreviousSize.Width) { FitPreview(); FitPictures(); FitFormulas(); }
                 DrawAreas();
                 LoadNearSoon();
+            };
+            ((ScrollViewer)PreviewBox.Child).SizeChanged += (_, args) =>
+            {
+                if (args.NewSize.Width != args.PreviousSize.Width) { FitPreview(); FitPictures(); FitFormulas(); }
             };
         }
         // The line that is being read stays although the page is drawn again.

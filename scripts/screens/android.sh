@@ -27,6 +27,8 @@ look() {
     adb exec-out run-as app.sanukite tar -C files/screens -cf - . | tar -C "$out" -xf -
     grep -Eq '^OK \([1-9][0-9]* tests?\)' "$work/results"
 }
+# Another app of the emulator that does not answer would stand in front of every picture.
+adb shell settings put global hide_error_dialogs 1
 failed=0
 look first-launch 1080x2280 440 1.0 || failed=1
 look ja-light 1080x2280 440 1.0 || failed=1
@@ -34,6 +36,7 @@ look ja-dark 1080x2280 440 1.0 || failed=1
 look en-light 1080x2280 440 1.0 || failed=1
 look ja-light-large 720x1440 320 2.0 || failed=1
 look ja-light-tablet 1600x2560 320 1.0 || failed=1
+adb shell settings delete global hide_error_dialogs > /dev/null
 adb shell wm size reset
 adb shell wm density reset
 adb shell settings put system font_scale 1.0

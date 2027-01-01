@@ -165,9 +165,13 @@ extension Desk {
             if let place, !text.isEmpty {
                 // The save before this can have brought lines of another device.
                 let there = min(TextMove(from: before, to: self.source)?.place(place) ?? place, self.source.utf16.count)
-                self.editor?.replace(NoteEdit(range: NSRange(location: there, length: 0), replacement: text,
-                                              selection: NSRange(location: there + text.utf16.count, length: 0)))
-            } else if !text.isEmpty { self.editor?.insert(text, completion: false) }
+                self.insertLinks(text, at: NSRange(location: there, length: 0))
+            } else if !text.isEmpty {
+                self.insertLinks(text)
+                #if os(iOS)
+                self.editor?.focus()
+                #endif
+            }
             self.refreshLibrary(index: false)
             if !text.isEmpty { self.panel = nil }
             // More than three lines would cover the page.

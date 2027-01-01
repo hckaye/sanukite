@@ -15,6 +15,8 @@ private final class NoteTextView: NSTextView {
     var fold: ((Int) -> Bool)?
     /// A click on a drawn block, with or without Command. Whether it was taken.
     var press: ((NSPoint, Bool) -> Bool)?
+    /// Brings the caret to the drawn cell under the pointer, and keeps it there until the menu for it is made.
+    var aim: ((NSPoint?) -> Void)?
     /// Ticks the task at the caret. False where the key for it belongs to another command.
     var tick: (() -> Bool)?
     /// The keyboard came to the text or left it.
@@ -145,6 +147,12 @@ private final class NoteTextView: NSTextView {
            fold?(step) == true { return }
         super.keyDown(with: event)
     }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let pressed = event.type == .rightMouseDown || event.type == .leftMouseDown
+        if pressed { aim?(convert(event.locationInWindow, from: nil)) }
+        defer { if pressed { aim?(nil) } }
+        return super.menu(for: event)
+    }
     override func mouseDown(with event: NSEvent) {
         let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.clickCount == 1, keys.isEmpty, touch?(convert(event.locationInWindow, from: nil)) == true { return }
@@ -210,6 +218,7 @@ struct Editor: NSViewRepresentable {
         }
         if !preview && reading == nil {
             editor.press = { [weak coordinator = context.coordinator] in coordinator?.press(at: $0, command: $1) ?? false }
+            editor.aim = { [weak coordinator = context.coordinator] in coordinator?.aim(at: $0) }
             editor.focusMoved = { [weak coordinator = context.coordinator] in coordinator?.turnMarks() }
             editor.opening = { [weak coordinator = context.coordinator] in coordinator?.opening(at: $0) }
             editor.receive = { [weak desk = self.desk] sources, place in desk?.attach(sources, at: place) }
@@ -363,6 +372,9 @@ struct Editor: NSViewRepresentable {
         private var shownParts: [Bool] = []
         private var ticked: Int?
         private var spelling: Bool?
+        /// The cell that the next menu is about. Its source is under the pointer by then, and the text view would
+        /// choose another word of it.
+        private var aimed: Int?
         init(_ desk: Desk, preview: Bool) { self.desk = desk; self.preview = preview }
         /// Follows the settings of the page. Whether its lines have another width now.
         func arrange(_ view: NSTextView, _ preferences: EditorPreferences) -> Bool {
@@ -401,6 +413,7 @@ struct Editor: NSViewRepresentable {
         func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
             let own = NSUserInterfaceItemIdentifier("table")
             for item in menu.items where item.identifier == own { menu.removeItem(item) }
+            if let aimed { view.setSelectedRange(NSRange(location: aimed, length: 0)) }
             guard reading == nil, !preview, desk.editor === self, !view.hasMarkedText(), desk.inTable else { return menu }
             let steps = NSMenu(title: tr("Table"))
             steps.autoenablesItems = false
@@ -660,17 +673,37 @@ struct Editor: NSViewRepresentable {
         }
         /// Brings the caret into the source of a drawn block, which opens under the pointer.
         func press(at point: NSPoint, command: Bool) -> Bool {
-            guard mode == .live, let view, !applying, document == desk.document, desk.editor === self, desk.annotationsReady,
-                  !desk.composing, !view.hasMarkedText(), let hit = hold.page?.block(at: point) else { return false }
+            guard let hit = drawn(at: point) else { return false }
             if command {
                 if let index = hit.index { _ = activate(at: index, command: true) }
                 return hit.wraps
             }
+            land(hit)
+            return true
+        }
+        /// The same for a menu, which is about the cell under the pointer. Nil once the menu is made.
+        func aim(at point: NSPoint?) {
+            if let point {
+                aimed = nil
+                guard let hit = drawn(at: point), hit.table else { return }
+                land(hit)
+                aimed = hit.place
+            } else if let place = aimed {
+                aimed = nil
+                view?.setSelectedRange(NSRange(location: place, length: 0))
+            }
+        }
+        private func drawn(at point: NSPoint) -> BlockHit? {
+            guard mode == .live, let view, !applying, document == desk.document, desk.editor === self, desk.annotationsReady,
+                  !desk.composing, !view.hasMarkedText() else { return nil }
+            return hold.page?.block(at: point)
+        }
+        private func land(_ hit: BlockHit) {
+            guard let view else { return }
             view.window?.makeFirstResponder(view)
             view.setSelectedRange(NSRange(location: hit.place, length: 0))
             showMarks()
             hold.hold(hit.place, .below(hit.below), enough: 8)
-            return true
         }
         /// Where something is put in that is let go over a place: never into the source of something that is drawn, or
         /// between signs that are hidden.

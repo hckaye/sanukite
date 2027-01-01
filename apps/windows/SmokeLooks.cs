@@ -163,8 +163,11 @@ public sealed partial class Workspace
         composing = false;
         check(!doc.CanUndo() && !dirty && Source() == text, "Looks change neither the note nor its history");
 
+        Editor.Focus(FocusState.Programmatic);
+        bool typed = Editor.FocusState != FocusState.Unfocused;
         SelectMode("read");
         await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of quotes and code");
+        check(!typed || Reader.FocusState != FocusState.Unfocused, "The page that is read has the keyboard, and no button beside it");
         Preview.UpdateLayout();
         DrawAreas();
         string found = string.Join(", ", previewAreas.Select(area => $"{area.Kind} {area.Left}").Concat(previewMarked.Select(mark => mark.Pen))

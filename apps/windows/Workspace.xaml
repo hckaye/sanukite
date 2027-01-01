@@ -353,7 +353,8 @@
                         <Canvas x:Load="False" x:Name="InlineStyles"
                             AutomationProperties.AccessibilityView="Raw"/>
                         <Border x:Name="PreviewBox" x:Load="False" Grid.Column="1" Visibility="Collapsed" BorderBrush="{ThemeResource RuleBrush}" Padding="16,6,0,0">
-                            <ScrollViewer>
+                            <!-- It has the keyboard while the note is read, so that the arrows and the page keys move the page. -->
+                            <ScrollViewer x:Name="Reader" IsTabStop="True" UseSystemFocusVisuals="False" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}">
                                 <Grid>
                                     <Canvas x:Name="PreviewAreas" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
                                     <Canvas x:Name="ReadMarks" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>

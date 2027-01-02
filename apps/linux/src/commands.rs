@@ -671,6 +671,16 @@ impl Ui {
         title: &str,
         options: Vec<String>,
     ) -> Option<usize> {
+        self.pick_or_do(parent, title, options, None).await
+    }
+    /// The first rows can have a button that says what happens at once when one is chosen.
+    async fn pick_or_do(
+        &self,
+        parent: &impl IsA<gtk::Window>,
+        title: &str,
+        options: Vec<String>,
+        does: Option<(usize, &str)>,
+    ) -> Option<usize> {
         if options.is_empty() {
             self.inform(t("No results"));
             return None;
@@ -691,7 +701,7 @@ impl Ui {
         body.add_css_class("picker");
         body.append(&query);
         let menu = named(gtk::ListBox::new(), title);
-        for entry in &options {
+        for (index, entry) in options.iter().enumerate() {
             // What follows a gap, like the keys of a command or a count, stands at the other edge.
             let (name, detail) = entry.split_once("    ").unwrap_or((entry, ""));
             let line = open::line(name, detail.trim(), entry);
@@ -699,6 +709,14 @@ impl Ui {
             // The keyboard is on the row around the text.
             if let Some(row) = line.parent() {
                 speak_as(&row, entry);
+                if let Some((_, word)) = does.filter(|(count, _)| index < *count) {
+                    speak_as(&row, &format!("{entry}, {word}"));
+                    let act = gtk::Button::with_label(word);
+                    act.set_focusable(false);
+                    act.set_valign(gtk::Align::Center);
+                    act.connect_clicked(move |_| _ = row.activate());
+                    line.append(&act);
+                }
             }
         }
         let commands = title == t("Commands");
@@ -1073,17 +1091,25 @@ impl Ui {
             "attach" => self.attach_chosen().await?,
             "recovery" => self.recovery().await?,
             "missing" => {
+                let folders = self.call("deletedFolders", json!({})).await?;
+                let folders = folders.as_array().cloned().unwrap_or_default();
                 let wanted = json!({"includeAttachments":true});
-                let paths: Vec<String> =
+                let mut paths: Vec<String> =
                     serde_json::from_value(self.call("missingNotes", wanted).await?)?;
-                if paths.is_empty() {
+                // What went with a folder comes back with it.
+                paths.retain(|path| !folders.iter().any(|folder| holds(folder, path)));
+                let mut rows: Vec<_> = folders.iter().map(deleted_folder).collect();
+                rows.extend(explorer::titles(&paths));
+                let title = t("Restore deleted notes");
+                let does = Some((folders.len(), t("Restore")));
+                if rows.is_empty() {
                     self.inform(t(
                         "No deleted notes. The notes that you delete can be restored here.",
                     ));
-                } else if let Some(i) = self
-                    .pick(t("Restore deleted notes"), explorer::titles(&paths))
-                    .await
-                {
+                } else if let Some(i) = self.pick_or_do(&self.win, title, rows, does).await {
+                    let Some(i) = i.checked_sub(folders.len()) else {
+                        return self.restore_folder(&folders[i]["id"], &[], None).await;
+                    };
                     let path = &paths[i];
                     let preview = self.call("missingNote", json!({"path":path})).await?;
                     let body = gtk::Box::new(Vertical, 10);
@@ -1382,6 +1408,23 @@ pub(crate) fn nothing(text: &str) -> gtk::Label {
 pub fn until(version: &Value) -> Option<String> {
     let time = glib::DateTime::from_unix_local(version["until"].as_i64()?).ok()?;
     Some(tr!("Until {0}", time.format("%Y-%m-%d %H:%M").ok()?))
+}
+
+/// Whether this was in the folder when it was deleted.
+fn holds(folder: &Value, path: &str) -> bool {
+    let folder = folder["path"].as_str().unwrap_or_default();
+    Path::new(path).starts_with(folder)
+}
+/// The name of a deleted folder, how many files it had and when it went.
+fn deleted_folder(folder: &Value) -> String {
+    let files = match folder["files"].as_u64().unwrap_or_default() {
+        1 => t("1 file").to_owned(),
+        count => tr!("{0} files", count),
+    };
+    let time = glib::DateTime::from_unix_local(folder["deleted"].as_i64().unwrap_or_default());
+    let time = time.and_then(|time| time.format("%Y-%m-%d %H:%M"));
+    let path = folder["path"].as_str().unwrap_or_default();
+    format!("{path}    {files} · {}", time.unwrap_or_default())
 }
 
 /// The rows of a conflict. The marks say which side a line is from, and the colours repeat it.

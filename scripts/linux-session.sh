@@ -1087,8 +1087,11 @@ elif [ "$mode" = names ]; then
     xdotool type --delay 50 moved
     sleep 1
     last_button
-    await focused '^変更の提案$'
-    seen 'The proposals' 'first.md を選択' 変更の内容 差分
+    await focused 'moved.md'
+    sleep 1
+    pick ctrl+p '^コマンド$' 承認
+    await focused '^承認履歴$'
+    seen 'The approved changes' 'first.md を選択' 変更の内容 差分
     xdotool key Escape
     await focused '·  Sanukite'
     pick ctrl+p '^コマンド$' HTML

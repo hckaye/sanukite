@@ -739,7 +739,7 @@ const out = document.getElementById('out');
 })();
 </script>
 HTML
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui press AXButton 'HTML アプリとソース'
 await ui press AXButton 'Runner/index.html'
 await ui has AXStaticText 'スクリプト停止中'

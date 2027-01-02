@@ -360,7 +360,7 @@ extension PageView {
     // of files and the sensors are refused by the handler of the page too, where the system asks it.
     private static let guards = """
     (() => {
-      for (const name of ['clipboard', 'share'])
+      for (const name of ['clipboard', 'share', 'geolocation'])
         Object.defineProperty(Navigator.prototype, name, { value: undefined });
       const run = Document.prototype.execCommand, small = String.prototype.toLowerCase, apply = Reflect.apply;
       Object.defineProperty(Document.prototype, 'execCommand', { value: function (name, shows, value) {
@@ -376,6 +376,11 @@ extension PageView {
           if (!picks(this)) return apply(press, this, []);
         } });
       }
+      // One that is in no document has no window above it to hear of this.
+      const send = EventTarget.prototype.dispatchEvent, type = Object.getOwnPropertyDescriptor(Event.prototype, 'type').get;
+      Object.defineProperty(EventTarget.prototype, 'dispatchEvent', { value: function (event) {
+        return picks(this) && apply(type, event, []) === 'click' ? false : apply(send, this, [event]);
+      } });
       window.addEventListener('click', event => {
         if (!event.composedPath().some(picks)) return;
         event.preventDefault();

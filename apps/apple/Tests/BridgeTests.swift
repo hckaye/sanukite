@@ -3892,6 +3892,27 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testAClickOpensALinkUnlessTheCaretIsInIt() async throws {
+        let source = "[[海]] と [波](https://example.com) と #旅 と ![[a.png]] と https://example.org\n"
+        let markdown = try await parsed(source), text = source as NSString
+        func opened(_ part: String) -> String? {
+            markdown.opened(at: text.range(of: part).location, in: text).map { text.substring(with: $0) }
+        }
+        XCTAssertEqual(opened("海"), "[[海]]")
+        XCTAssertEqual(opened("波"), "[波](https://example.com)")
+        XCTAssertEqual(opened("旅"), "#旅")
+        XCTAssertEqual(opened("example.org"), "https://example.org")
+        XCTAssertNil(opened("a.png"))
+        XCTAssertNil(opened(" と"))
+        let link = NSRange(location: 4, length: 6)
+        for (selection, inside) in [(NSRange(location: 4, length: 0), false), (NSRange(location: 5, length: 0), true),
+                                    (NSRange(location: 9, length: 0), true), (NSRange(location: 10, length: 0), false),
+                                    (NSRange(location: 0, length: 4), false), (NSRange(location: 0, length: 5), true)] {
+            XCTAssertEqual(link.isTouched(by: selection), inside)
+        }
+    }
+
+    @MainActor
     func testAFolderLeavesTheListOfVaultsAndReturns() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

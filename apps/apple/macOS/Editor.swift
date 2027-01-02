@@ -13,6 +13,15 @@ private final class NoteTextView: NSTextView {
     var touch: ((NSPoint) -> Bool)?
     /// The keys of the reading view: to the next title that folds, to the one before, and 0 to fold it. Whether it was taken.
     var fold: ((Int) -> Bool)?
+    /// What a plain click at a place opens while somebody writes, and nil where it only brings the caret.
+    var link: ((NSPoint) -> (() -> Void)?)?
+    /// Whether the pointer is over something that a click opens.
+    var opens: ((NSPoint) -> Bool)?
+    /// Opens it in a new tab.
+    var openApart: ((NSPoint) -> Bool)?
+    /// A link opens a moment after the click, unless a second click comes.
+    private var awaited: Task<Void, Never>?
+    private var pointerArea: NSTrackingArea?
     /// A click on a drawn block, with or without Command. Whether it was taken.
     var press: ((NSPoint, Bool) -> Bool)?
     /// Brings the caret to the drawn cell under the pointer, and keeps it there until the menu for it is made.
@@ -154,22 +163,66 @@ private final class NoteTextView: NSTextView {
         return super.menu(for: event)
     }
     override func mouseDown(with event: NSEvent) {
+        awaited?.cancel()
         let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.clickCount == 1, keys.isEmpty, touch?(convert(event.locationInWindow, from: nil)) == true { return }
+        if event.clickCount == 1, keys.isEmpty, link?(convert(event.locationInWindow, from: nil)) != nil {
+            guard comesUp(event) else { super.mouseDown(with: event); return }
+            // The note can have changed while the button was down.
+            guard let open = link?(convert(event.locationInWindow, from: nil)) else { return }
+            awaited = Task {
+                try? await Task.sleep(for: .seconds(min(NSEvent.doubleClickInterval, 0.2)))
+                if !Task.isCancelled { open() }
+            }
+            return
+        }
         if event.clickCount == 1, keys.isEmpty || keys == .command,
            press?(convert(event.locationInWindow, from: nil), keys == .command) == true { return }
-        if event.clickCount == 1, let window, let text = textStorage?.mutableString {
-            let point = window.convertPoint(toScreen: event.locationInWindow)
-            let insertion = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
-            // An insertion point may be on either side of the glyph. Ignore
-            // clicks past the end of a line, even when the line ends in a link.
-            for index in [insertion, insertion - 1] where index >= 0 && index < text.length {
-                let range = text.rangeOfComposedCharacterSequence(at: index)
-                if firstRect(forCharacterRange: range, actualRange: nil).contains(point),
-                   activate?(range.location, event.modifierFlags.contains(.command)) == true { return }
+        if event.clickCount == 1, let index = letter(at: convert(event.locationInWindow, from: nil)),
+           activate?(index, event.modifierFlags.contains(.command)) == true { return }
+        super.mouseDown(with: event)
+    }
+    /// The middle button opens a link in a new tab, as Command does.
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2, openApart?(convert(event.locationInWindow, from: nil)) == true else {
+            super.otherMouseDown(with: event)
+            return
+        }
+    }
+    /// The letter under a place, or nil beside the text. An insertion point may be on either side of it, and the room
+    /// behind the end of a line belongs to no letter.
+    func letter(at point: NSPoint) -> Int? {
+        guard let window, let text = textStorage?.mutableString else { return nil }
+        let place = window.convertPoint(toScreen: convert(point, to: nil)), insertion = characterIndexForInsertion(at: point)
+        for index in [insertion, insertion - 1] where index >= 0 && index < text.length {
+            let range = text.rangeOfComposedCharacterSequence(at: index)
+            if firstRect(forCharacterRange: range, actualRange: nil).contains(place) { return range.location }
+        }
+        return nil
+    }
+    /// Waits for the button to come up. False where the pointer moved on, which selects text.
+    private func comesUp(_ event: NSEvent) -> Bool {
+        guard let window else { return false }
+        while let next = window.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+            if next.type == .leftMouseUp { return true }
+            let from = event.locationInWindow, to = next.locationInWindow
+            guard hypot(to.x - from.x, to.y - from.y) < 4 else {
+                window.postEvent(next, atStart: true)
+                return false
             }
         }
-        super.mouseDown(with: event)
+        return false
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard pointerArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        pointerArea = area
+    }
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        if opens?(convert(event.locationInWindow, from: nil)) == true { NSCursor.pointingHand.set() }
     }
 }
 
@@ -217,7 +270,10 @@ struct Editor: NSViewRepresentable {
             return true
         }
         if !preview { editor.focusMoved = { [weak coordinator = context.coordinator] in coordinator?.keyboardMoved() } }
+        editor.opens = { [weak coordinator = context.coordinator] in coordinator?.opens(at: $0) ?? false }
+        editor.openApart = { [weak coordinator = context.coordinator] in coordinator?.openApart(at: $0) ?? false }
         if !preview && reading == nil {
+            editor.link = { [weak coordinator = context.coordinator] in coordinator?.link(at: $0) }
             editor.press = { [weak coordinator = context.coordinator] in coordinator?.press(at: $0, command: $1) ?? false }
             editor.aim = { [weak coordinator = context.coordinator] in coordinator?.aim(at: $0) }
             editor.opening = { [weak coordinator = context.coordinator] in coordinator?.opening(at: $0) }
@@ -652,7 +708,37 @@ struct Editor: NSViewRepresentable {
             if desk.editor === self { desk.countAgain() }
             turnMarks()
         }
-        func activate(at index: Int, command: Bool) -> Bool {
+        /// What a plain click opens in live preview: a link, an address or a tag. Where the caret is in it already, the
+        /// click only brings the caret to another place.
+        func link(at point: NSPoint) -> (() -> Void)? {
+            guard mode == .live, desk.mode == .live, let index = linked(at: point), let view, let text = view.textStorage?.mutableString,
+                  let place = desk.structure.opened(at: index, in: text),
+                  !(revealed.shows(place) && place.isTouched(by: view.selectedRange())) else { return nil }
+            return { [weak self] in _ = self?.activate(at: index, command: false, clicked: true) }
+        }
+        /// Whether a click at a place opens something, perhaps with Command.
+        func opens(at point: NSPoint) -> Bool {
+            if mode == .live { return link(at: point) != nil }
+            guard mode == .read, let index = linked(at: point), let text = view?.textStorage?.mutableString else { return false }
+            let parsed = reading?.markdown ?? desk.structure
+            return parsed.opened(at: index, in: text) != nil
+        }
+        func openApart(at point: NSPoint) -> Bool {
+            guard opens(at: point), let index = linked(at: point) else { return false }
+            return activate(at: index, command: true)
+        }
+        /// The letter under a place where links open now.
+        private func linked(at point: NSPoint) -> Int? {
+            guard let view = view as? NoteTextView, !applying, !desk.busy, desk.panel == nil, document == desk.document,
+                  desk.annotationsReady, !desk.composing, !view.hasMarkedText() else { return nil }
+            if let hit = hold.page?.block(at: point) {
+                // A picture or a note shows its source.
+                guard hit.table else { return nil }
+                if hit.wraps { return hit.index }
+            }
+            return view.letter(at: point)
+        }
+        func activate(at index: Int, command: Bool, clicked: Bool = false) -> Bool {
             guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,
                   desk.annotationsReady, !view.hasMarkedText() else { return false }
             // The places of an older page are no longer those of the text.
@@ -661,11 +747,11 @@ struct Editor: NSViewRepresentable {
             if preview || desk.mode != .source, parsed.taskAt(index, in: text) != nil {
                 return desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)
             }
-            guard preview || desk.mode == .read || command else { return false }
+            guard preview || desk.mode == .read || command || clicked else { return false }
             if let tag = parsed.tag(at: index, in: text) { desk.searchTag(tag) }
             else if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
-                // Where one writes, Command only tells a click on a link from one that brings the caret.
-                desk.resolve(link.target, inNewTab: command && (preview || desk.mode == .read))
+                // In the source, Command only tells a click on a link from one that brings the caret.
+                desk.resolve(link.target, inNewTab: command && (preview || desk.mode != .source))
             }
             else if let link = parsed.webLink(at: index) { desk.open(link) }
             else { return false }

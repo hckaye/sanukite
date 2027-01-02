@@ -345,6 +345,8 @@ struct Editor: UIViewRepresentable {
         private var plain: [NSAttributedString.Key: Any]?
         /// The drawn block under the finger, as it was when the finger came down.
         private var pressed: BlockHit?
+        /// The caret as it was when the finger came down, and whether its line showed the signs then.
+        private var before = (caret: NSRange(location: 0, length: 0), shown: false)
         /// Where a tap on a block brought the caret. The text view then puts it where it saw the finger itself.
         private var landing: (place: Int, until: Date)?
         private var shownParts: [Bool] = []
@@ -414,6 +416,7 @@ struct Editor: UIViewRepresentable {
             }
             landing = nil
             pressed = nil
+            before = (view.selectedRange, view.isFirstResponder)
             if document == desk.document, desk.annotationsReady,
                mode == .read || (mode == .live && !preview && reading == nil && desk.editor === self) {
                 pressed = hold.page?.block(at: touch.location(in: view))
@@ -442,7 +445,21 @@ struct Editor: UIViewRepresentable {
             pressed = nil
             // A link in a drawn table opens, like the others. A picture or a note shows its source.
             let index = hit?.wraps == true ? hit?.index : character(at: tap.location(in: view))
-            if hit?.table != false, let index, follow(index) { return }
+            if hit?.table != false, let index {
+                let text = view.textStorage.mutableString, link = mode == .live ? desk.structure.opened(at: index, in: text) : nil
+                if let link {
+                    // Who writes in a link, or selects with Shift, wants the caret there.
+                    if tap.modifierFlags.contains(.shift) || (before.shown && link.isTouched(by: before.caret)) { return }
+                }
+                if follow(index, inNewTab: tap.modifierFlags.contains(.command)) {
+                    // The caret stays where it was, so that the same link opens again on the way back.
+                    if link != nil, NSMaxRange(before.caret) <= text.length {
+                        landing = (before.caret.location, Date().addingTimeInterval(0.35))
+                        if view.selectedRange != before.caret { view.selectedRange = before.caret }
+                    }
+                    return
+                }
+            }
             if mode == .read {
                 if let callout = callout(at: tap.location(in: view)) { turn(callout) }
             } else if let hit { land(hit) }
@@ -453,15 +470,15 @@ struct Editor: UIViewRepresentable {
             return view.offset(from: view.beginningOfDocument, to: character.start)
         }
         /// Opens the link at a place, or ticks its task.
-        private func follow(_ index: Int) -> Bool {
+        private func follow(_ index: Int, inNewTab: Bool) -> Bool {
             // The places of an older page are no longer those of the text.
             guard let view, reading == nil || desk.pageIsCurrent else { return false }
             let parsed = reading?.markdown ?? desk.structure
             if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
-                desk.resolve(link.target)
+                desk.resolve(link.target, inNewTab: inNewTab)
             } else if let link = parsed.webLink(at: index) {
                 desk.open(link)
-            } else if preview || desk.mode == .read, let tag = parsed.tag(at: index, in: view.textStorage.mutableString) {
+            } else if let tag = parsed.tag(at: index, in: view.textStorage.mutableString) {
                 desk.searchTag(tag)
             } else if parsed.taskAt(index, in: view.textStorage.mutableString) != nil {
                 _ = desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)

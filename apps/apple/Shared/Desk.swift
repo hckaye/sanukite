@@ -390,7 +390,11 @@ extension EditorLink {
     @Published var sourceNotice = ""
     @Published var sourceLeaving = false
     @Published var sourceLoad = 0
-    var pageHost = ""
+    /// Every display of a page has a web view of its own.
+    @Published var pageDisplay = UUID()
+    @Published var pageRun = PageRun()
+    weak var pageBridge: PageBridge?
+    var pageRest = PageRest()
     var sourceText = ""
     var sourceNext: (@MainActor () -> Void)?
     var sourceSaving = false
@@ -2439,7 +2443,8 @@ extension EditorLink {
     var hasUnfinishedEdits: Bool { dirty || composing || saving != nil }
     func reviewBatch(_ items: [Proposal], action: ReviewAction,
                      progress: @escaping @MainActor (String, String, Bool) -> Void) {
-        guard !busy, !items.isEmpty, let initial = panel, initial == .changes || initial == .preview else { return }
+        guard !busy, !items.isEmpty, let initial = panel,
+              initial == .changes || initial == .preview || initial == .app else { return }
         editor?.capture()
         let protected = hasUnfinishedEdits ? note.path : nil
         let current = core

@@ -724,7 +724,8 @@ struct Core {
             "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "tagCandidates",
             "bookmarks", "setBookmark", "templateList", "templateText",
             "image", "exportPdf", "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
-            "appClose", "folderContents", "deletedFolders", "missingNotes", "missingNote", "eraseWarning", "proposals", "appliedProposals"]
+            "appClose", "appGrant", "appRevoke", "appPick", "appMessage", "folderContents", "deletedFolders", "missingNotes",
+            "missingNote", "eraseWarning", "proposals", "appliedProposals"]
             .contains(operation) {
             // On iOS the reads do not first ask the presenters of the folder in other processes
             // to save.

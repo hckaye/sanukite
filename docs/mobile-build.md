@@ -6,12 +6,12 @@
 
 ### HTML アプリとソース
 
-保管庫の「HTML アプリとソース」やノート内のリンクから HTML を開く。「ソース」に切り替えると編集して保存できる。Android、iPhone、iPad、Mac のどれでもページの JavaScript は実行せず、外部と通信しない。
+保管庫の「HTML アプリとソース」やノート内のリンクから HTML を開く。「ソース」に切り替えると編集して保存できる。iPhone、iPad、Mac では、許可した版に限ってページの JavaScript を実行する。Android では実行しない。どれも外部と通信しない。
 
 - **Android**　システム WebView を JavaScript 無効で使う。ページからの要求にはすべてアプリが応答し、スナップショットにないファイルと外部の URL には 404 を返す。ネットワーク読み込みも WebView の設定で止めている。
-- **iPhone・iPad・Mac**　WKWebView に専用スキームでファイルを渡す。専用スキームと `data:` 以外の要求を止めるコンテンツルールを読み込めたときだけ表示する。
+- **iPhone・iPad・Mac**　WKWebView に専用スキームでファイルを渡す。専用スキームと `data:` 以外の要求を止めるコンテンツルールを読み込めたときだけ表示する。スクリプトを動かすときの設定は [スクリプトの隔離](apple.md#スクリプトの隔離)にまとめた。
 
-[制約と確認状況](vault-apps.md#実装の状況)。Android は API 36 のエミュレータで表示を確かめた。Apple 向けは CI でビルドし、iPhone と iPad のシミュレータで XCTest が通った。WKWebView への描画は試験していない。
+[制約と確認状況](vault-apps.md#実装の状況)。Android は API 36 のエミュレータで表示を確かめた。Apple 向けは CI でビルドし、Mac と、iPhone・iPad のシミュレータの XCTest で調べる。
 
 ### ノートを探す・戻る・復元する
 

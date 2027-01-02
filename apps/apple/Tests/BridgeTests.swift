@@ -5679,6 +5679,52 @@ final class BridgeTests: XCTestCase {
         XCTAssertNotEqual(Source.host(), Source.host())
     }
 
+    func testOnlyWellFormedMessagesOfThePageItselfReachTheApp() throws {
+        func sender(main: Bool = true, scheme: String = Source.scheme, host: String = "ab12", port: Int = 0) -> PageMessage.Sender {
+            PageMessage.Sender(mainFrame: main, scheme: scheme, host: host, port: port)
+        }
+        func read(_ body: Any, _ from: PageMessage.Sender? = nil) -> PageMessage? {
+            PageMessage(body, from: from ?? sender(), host: "ab12")
+        }
+        let edit: [String: Any] = ["seq": 3, "call": "proposeEdit", "id": "n", "version": "v", "text": "本文 🌸\u{2028}"]
+        let message = try XCTUnwrap(read(edit))
+        XCTAssertEqual(message.seq, 3)
+        XCTAssertEqual(message.request as? [String: String],
+                       ["call": "proposeEdit", "id": "n", "version": "v", "text": "本文 🌸\u{2028}"])
+        XCTAssertNotNil(read(["seq": 1, "call": "pickNote"]))
+        XCTAssertNotNil(read(["seq": 2, "call": "readNote", "id": "n"]))
+        // A frame, another page, an earlier display of the same page.
+        XCTAssertNil(read(edit, sender(main: false)))
+        XCTAssertNil(read(edit, sender(scheme: "https")))
+        XCTAssertNil(read(edit, sender(host: "cd34")))
+        XCTAssertNil(read(edit, sender(host: "")))
+        XCTAssertNil(read(edit, sender(port: 8080)))
+        XCTAssertNil(PageMessage(edit, from: sender(host: ""), host: ""))
+        // Another operation, a field too many or too few, or one of another kind.
+        for (name, value) in [("call", "approve"), ("root", "/"), ("id", 5), ("text", ["a"]), ("seq", "3"),
+                              ("seq", true), ("seq", Double.nan), ("version", NSNull())] as [(String, Any)] {
+            var changed = edit
+            changed[name] = value
+            XCTAssertNil(read(changed), name)
+        }
+        for name in edit.keys {
+            var changed = edit
+            changed[name] = nil
+            XCTAssertNil(read(changed), name)
+        }
+        XCTAssertNil(read("pickNote"))
+        XCTAssertNil(read([edit]))
+        var large = edit
+        large["text"] = String(repeating: "a", count: PageMessage.limit - 2)
+        XCTAssertNotNil(read(large))
+        large["text"] = String(repeating: "あ", count: PageMessage.limit / 3)
+        XCTAssertNil(read(large))
+
+        XCTAssertEqual(Source.author("app/読書/本棚/index.html/0f3a"), tr("HTML App") + " · 読書/本棚/index.html")
+        XCTAssertEqual(Source.author("app/0f3a"), "app/0f3a")
+        XCTAssertEqual(Source.author("mcp"), "mcp")
+    }
+
     @MainActor
     func testHtmlPagesOpenWithoutScriptsAndSourcesKeepTheirBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -5711,6 +5757,9 @@ final class BridgeTests: XCTestCase {
         let page = try XCTUnwrap(desk.page)
         XCTAssertEqual(page.start, "index.html")
         XCTAssertTrue(page.scripts)
+        // They wait for the permission of the person. PageScriptTests gives it.
+        XCTAssertTrue(page.canGrant)
+        XCTAssertFalse(page.granted || desk.pageRuns)
         XCTAssertEqual(page.sources.sorted(), ["読書/本棚/index.html", "読書/本棚/main.js", "読書/本棚/style.css"])
         XCTAssertFalse(desk.showsSource)
         // The host asks for every file under the policy that runs no script.

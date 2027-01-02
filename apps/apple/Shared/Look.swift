@@ -19,6 +19,8 @@ enum Look {
     /// The ground of some code between words, and of a block of it. It has the colour of the letters.
     static let code = CodeColors.pair(0x1F2322, 0xE6EBE9, opacity: (0.08, 0.12))
     static let codeBlock = CodeColors.pair(0x1F2322, 0xE6EBE9, opacity: (0.06, 0.07))
+    /// The same as it looks on the page. Lines that share a row of pixels show no seam in it.
+    static let listing = CodeColors.pair(0xF2F1EF, 0x282C2F, strong: (0xF0F0F0, 0x121212))
     /// The thin lines between parts, as in a table.
     static let rule = CodeColors.pair(0xECE9E4, 0x333B3F, strong: (0x000000, 0xFFFFFF))
     /// The edge of something empty that can be filled.

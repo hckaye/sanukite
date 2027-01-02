@@ -337,7 +337,7 @@ final class BlockFragment: NSTextLayoutFragment {
         context.clip(to: clip)
         context.setShouldAntialias(true)
         context.addPath(CGPath(roundedRect: whole, cornerWidth: corner, cornerHeight: corner, transform: nil))
-        context.setFillColor(Look.codeBlock.cgColor)
+        context.setFillColor((marks.kinds.isEmpty ? Look.listing : Look.codeBlock).cgColor)
         context.fillPath()
         context.restoreGState()
     }

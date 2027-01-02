@@ -1170,7 +1170,7 @@ if [ -n "$(find /usr/lib /lib -name 'libenchant-2.so.2' 2>/dev/null)" ] && [ -n 
     await marks
     # The menu begins with the suggestions, and the first one has the keyboard.
     xdotool key --delay 120 ctrl+Home ctrl+Right Right Right shift+F10
-    sleep 2
+    sleep 3
     xdotool key Return
     await grep -Fxq 'We arrived by sunrise.' editor/spelling.md
     await plain

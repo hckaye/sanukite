@@ -329,8 +329,13 @@ final class BlockFragment: NSTextLayoutFragment {
         // Corners that belong to another line are outside of this one.
         let whole = CGRect(x: seen.minX, y: seen.minY - (above ? corner : 0), width: seen.width,
                            height: seen.height + (above ? corner : 0) + (below ? corner : 0))
+        // Two lines share an edge between pixels. Each of these belongs to one of them, so that no seam shows.
+        let clip = CGRect(x: seen.minX - 1, y: seen.minY - (above ? 0 : 1), width: seen.width + 2,
+                          height: seen.height + (above ? 0 : 1) + (below ? 0 : 1))
         context.saveGState()
-        context.clip(to: seen)
+        context.setShouldAntialias(false)
+        context.clip(to: clip)
+        context.setShouldAntialias(true)
         context.addPath(CGPath(roundedRect: whole, cornerWidth: corner, cornerHeight: corner, transform: nil))
         context.setFillColor(Look.codeBlock.cgColor)
         context.fillPath()

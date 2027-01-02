@@ -133,7 +133,7 @@ class PageRunTest {
         ask("look(picked.id), 0")
         until("its text") { ask("window.read && read.text") == "# 記録\n" }
 
-        val display = onMain { desk.page!!.display }
+        val before = onMain { desk.page!!.display }
         // Whoever closes the list twice is not asked again, until they press the button.
         repeat(2) {
             ask("pick(), 0")
@@ -144,7 +144,7 @@ class PageRunTest {
         ask("window.kept = window.picked, sanukite.pickNote().catch(() => { window.tired = true; }), 0")
         until("the refusal without a list") { ask("String(window.tired)") == "true" }
         ask("sanukite.onEvent(one => { if (one.event === 'note') window.picked = one; }), 0")
-        onMain { desk.scripts.share(display!!) }
+        onMain { desk.scripts.share(before!!) }
         until("the list of the button") { onMain { desk.scripts.picking != null } }
         onMain { desk.scripts.choose("$name/記録.md") }
         until("the note of the button") { ask("window.picked && picked.name") == "記録" }

@@ -392,6 +392,20 @@ class EditingTest {
         assertEquals(1 to 3, countText("# a"))
     }
 
+    @Test fun twoClicksMarkTheWordUnderThePointer() {
+        assertEquals(4..8, wordAt("one three\nfive", 4))
+        assertEquals(4..8, wordAt("one three\nfive", 6))
+        assertEquals("Behind its last letter", 4..8, wordAt("one three\nfive", 9))
+        assertEquals(10..13, wordAt("one three\nfive", 10))
+        assertNull(wordAt("a  -  b", 3))
+        assertNull(wordAt("", 0))
+    }
+
+    @Test fun onlyLettersThatAreStillChosenHoldATapBack() {
+        assertTrue(converts("きょう") && converts("kyoう") && converts("한"))
+        assertFalse(converts("today") || converts("don’t") || converts("naïve") || converts(""))
+    }
+
     private fun keys(shortcut: Shortcut, table: KeyTable = KeyTable()) = table.of(shortcut).joinToString(" / ")
 
     @Test fun everyShortcutHasKeysOfItsOwn() {

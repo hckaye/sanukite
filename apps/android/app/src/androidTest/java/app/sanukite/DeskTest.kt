@@ -1074,6 +1074,55 @@ class DeskTest {
         send(MotionEvent.ACTION_UP, heights.size)
     }
 
+    @Test fun aTapOpensALinkUntilTheCaretIsInIt() {
+        val target = "行き先-" + UUID.randomUUID()
+        val text = "前の行\n\n[[$target|行き先]] の後\n\n終わり\n"
+        withNote(text) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val first = onMain { desk.note.path }
+            val other = File(file.parentFile, "$target.md")
+            val link = text.indexOf("[[")
+            val word = text.indexOf("行き先]]")
+            fun tap() {
+                val lines = editor.layout
+                val line = lines.getLineForOffset(word)
+                editor.finger(editor.totalPaddingLeft + lines.getPrimaryHorizontal(word + 1) + 2,
+                    listOf(editor.totalPaddingTop - editor.scrollY + (lines.getLineTop(line) + lines.getLineBottom(line)) / 2f))
+            }
+            fun signs(shown: Boolean) = until("the signs", 10) {
+                onMain { editor.isEnabled && desk.annotationsReady && editor.text.getSpans(link, link + 1, HiddenSpan::class.java).isEmpty() == shown }
+            }
+            try {
+                other.writeText("着いた\n")
+                onMain { desk.refreshLibrary(); desk.mode = Mode.LIVE; editor.requestFocus(); editor.setSelection(text.indexOf("終")) }
+                until("the list") { onMain { !desk.indexing && "$target.md" in desk.notePaths } }
+                signs(shown = false)
+                Thread.sleep(1000)
+                val caret = onMain { tap(); editor.selectionStart }
+                assertEquals("The caret stays", text.indexOf("終"), caret)
+                until("the other note") { onMain { !desk.busy && desk.note.path == "$target.md" && first !in desk.tabs } }
+                onMain { desk.back() }
+                until("the way back") { onMain { !desk.busy && desk.note.path == first && editor.text.toString() == text } }
+                signs(shown = false)
+                Thread.sleep(1000)
+                // The time between the two is that of a finger.
+                onMain { tap(); Thread.sleep(80); tap() }
+                Thread.sleep(1000)
+                assertEquals("Two taps open nothing", first, onMain { desk.note.path })
+                assertTrue(onMain { editor.selectionStart >= link && editor.selectionEnd <= text.indexOf(" の後") })
+                onMain { editor.setSelection(word + 1) }
+                signs(shown = true)
+                Thread.sleep(1000)
+                onMain { tap() }
+                Thread.sleep(1000)
+                assertEquals("A tap into the open source places the caret", first, onMain { desk.note.path })
+            } finally {
+                other.delete()
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
     @Test fun aFlickCarriesThePageOnUntilAFingerStopsIt() {
         val text = (1..600).joinToString("\n") { "行 $it" }
         withNote(text) { desk, editor, _ ->

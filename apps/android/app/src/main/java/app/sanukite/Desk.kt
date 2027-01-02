@@ -702,12 +702,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private fun notRead(path: String, reason: String) = tr("“{0}” couldn’t be opened. {1}", Entry(path).title, reason)
 
+    /** The notes in tabs at the time when a note was last shown, by its path. */
+    private val beside = HashMap<String, Set<String>>()
     /** Follows a note whose file is gone to where another program put it. Null when it was not found, and its own path when
      *  it is there. */
     private suspend fun pursue(path: String): String? {
         val last = known.look(path) as? Note
         val place = io { it.whereabouts(path, last) } ?: return null
         if (place == path) return path
+        // Both were there at the same time, so this is another note with the same text.
+        if (place in tabs && place in beside[path].orEmpty()) return null
         if (place in tabs) forgetTab(path)
         carryOver(path, place)
         return place
@@ -841,6 +845,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         hand()
         handed = null
         persist()
+        if (note.version.isNotEmpty()) beside[note.path] = tabs.toSet()
         analyze(heading)
         refresh()
         if (external && note.version.isNotEmpty()) reconcile(note.path)
@@ -1444,15 +1449,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("$vaultName.sort", value.id).apply()
         refreshLibrary(index = false)
     }
+    /** Someone asked for the index since it was last read. */
+    private var indexAsked = false
     fun refreshLibrary(index: Boolean = true) {
         inventoryRevision++
+        if (index) indexAsked = true
         if (listing?.isActive == true) return
         indexing = true
         listing = task {
             val owner = vault
             try {
                 delay(120)
-                var build = index
                 do {
                     val generation = inventoryRevision
                     val sort = order
@@ -1477,8 +1484,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                         collapse(collapsedFolders.intersect(dirs.toSet()))
                         search(query)
                     }
-                    if (build) io { it.run("index") }
-                    build = false
+                    if (indexAsked) {
+                        indexAsked = false
+                        io { it.run("index") }
+                    }
                 } while (generation != inventoryRevision)
                 countChanges()
                 vaultAge++
@@ -2366,6 +2375,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 tabPositions.remove(old)?.let { tabPositions[new] = it.copy(path = new) }
             }
         }
+        val seen = beside.map { (path, others) -> moved(path) to others.map(::moved).toSet() }
+        beside.clear()
+        beside.putAll(seen)
         saveTabs()
     }
     /** The file as it is now. The text of an attachment stays empty. */
@@ -2911,6 +2923,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         tabs.clear()
         texts.clear()
         known.clear()
+        beside.clear()
         behind.clear()
         earlier.clear()
         tabPositions.clear()

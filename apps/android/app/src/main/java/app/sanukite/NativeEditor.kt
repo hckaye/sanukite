@@ -817,8 +817,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     }
     override fun onTextContextMenuItem(id: Int): Boolean {
         val pastes = id == android.R.id.paste || id == android.R.id.pasteAsPlainText
+        // Android offers neither here, but does both when it is asked.
+        if (showing == Mode.READ && (pastes || id == android.R.id.cut)) return false
         val clip = if (pastes) context.getSystemService(ClipboardManager::class.java)?.primaryClip else null
-        val page = if (id == android.R.id.paste && showing != Mode.READ && isEnabled) pageOf(clip) else null
+        val page = if (id == android.R.id.paste && isEnabled) pageOf(clip) else null
         if (page != null) return pastePage(page, clip)
         if (Build.VERSION.SDK_INT < 31 && pastes && receive(clip, null)) return true
         if (id == android.R.id.copy && showing == Mode.READ && hasSelection()) {

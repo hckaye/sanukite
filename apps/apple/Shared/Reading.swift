@@ -136,7 +136,8 @@ enum CodeColors {
             storage.addAttribute(.quoted, value: QuoteBars(around + 1), range: lines)
             indent(lines) { $0.firstLineHeadIndent += CalloutMarks.inset; $0.headIndent += CalloutMarks.inset }
         case "block":
-            storage.addAttribute(.backgroundColor, value: embedded ? accent.withAlphaComponent(deepGround) : Look.codeBlock, range: range)
+            if embedded { storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(deepGround), range: range) }
+            else { storage.addAttribute(.listing, value: padding, range: storage.mutableString.paragraphRange(for: range)) }
             indent { $0.firstLineHeadIndent += padding; $0.headIndent += padding }
         case "continued":
             indent { $0.firstLineHeadIndent = $0.headIndent }

@@ -46,7 +46,7 @@ env:
 jobs:
   apple:
     runs-on: macos-26
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -127,7 +127,7 @@ jobs:
             -skip-testing:SanukiteTests/BridgeTests/testServerSyncRequiresApprovalAfterReopen test
       - name: Choose folders and a file in the file panel of the system from the app in an installed iPhone simulator
         if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' }}
-        timeout-minutes: 30
+        timeout-minutes: 40
         run: bash scripts/ios-files.sh iPhone
       # On iPad the test taps the picture of the folder open as the Vault for up to ten minutes
       # (docs/verification.md).

@@ -2,7 +2,7 @@
 
 Sanukite は Markdown ファイルをフォルダーごと開いて使うノートアプリです。アカウントは不要です。フォルダーを「保管庫」と呼び、同期先は保管庫ごとに選べます。編集とプレビューには各 OS のネイティブ部品を使います。
 
-**[検証版をダウンロード](https://github.com/hckaye/sanukite/releases)**　Windows、macOS、Linux、iOS／iPadOS、Android 向けに Release と Debug を用意しています。動作を試すには Release を選び、最初は新しい保管庫か既存フォルダーのコピーをお使いください。iPhone と iPad の実機用 IPA には署名が必要です。Mac で試す場合はシミュレータ用 ZIP を選べます。[各 OS での起動方法と署名の状態](docs/releases.md)
+**[検証版をダウンロード](https://github.com/hckaye/sanukite/releases)**　Windows、macOS、Linux、iOS／iPadOS 向けに Release と Debug を用意しています。Android 版は [preview.4](https://github.com/hckaye/sanukite/releases/tag/v0.1.0-preview.4) が最新です。動作を試すには Release を選び、最初は新しい保管庫か既存フォルダーのコピーをお使いください。iPhone と iPad の実機用 IPA には署名が必要です。Mac で試す場合はシミュレータ用 ZIP を選べます。[各 OS での起動方法と署名の状態](docs/releases.md)
 
 [開発の引き継ぎ](HANDOFF.md) ｜ [検証結果と未達項目](docs/verification.md) ｜ [操作比較の手順](docs/ux-study.md) ｜ [開発計画](PLAN.md) ｜ [ビルドと CI](docs/ci.md) ｜ [ライセンス](LICENSE)
 

@@ -26,7 +26,7 @@ Android の 2 つのアプリは内部のノートと設定を別々に保存し
 
 ## 配布ファイルの作成
 
-`apps/android/app/build.gradle.kts` の `versionCode` と `versionName` を次の版に上げ、`main` に入れてから始めます。ほかのファイルの版もここから決まります。
+`apps/android/app/build.gradle.kts` の `versionCode` と `versionName` を次の版に上げ、`docs/release-notes/v<版>.md` に説明を書いて、`main` に入れてから始めます。ほかのファイルの版もここから決まります。
 
 ### GitHub でまとめて作る
 
@@ -37,7 +37,7 @@ gh workflow run apple.yml --ref main -f only=all -f packages=true
 gh workflow run release.yml --ref main -f apple_run=<Apple clients の実行番号>
 ```
 
-Release packages は Windows、Linux、Android の配布ファイルを作り、それぞれを起動して試します。Linux は [Debian 12 のコンテナー](../scripts/linux-container.sh)でビルドし、できた deb を Debian 12 と Ubuntu 24.04 に入れます。Android は[公開中の版に上書きして起動](../scripts/android-upgrade.sh)します。最後に Apple の配布ファイルを合わせ、`SHA256SUMS` と一緒に GitHub の下書きに載せます。自動では公開しません。両方の試験の結果と、下書きのファイル名とダイジェストを確かめ、説明を書いてから公開します。
+Release packages は Windows、Linux、Android の配布ファイルを作り、それぞれを起動して試します。Linux は [Debian 12 のコンテナー](../scripts/linux-container.sh)でビルドし、できた deb を Debian 12 と Ubuntu 24.04 に入れます。Android は[公開中の版に上書きして起動](../scripts/android-upgrade.sh)します。最後に Apple の配布ファイルを合わせ、`SHA256SUMS` と説明と一緒に GitHub の下書きに載せます。同じ版の古い下書きがあっても、新しい下書きを別に作ります。公開したら、古いほうは削除します。自動では公開しません。両方の試験の結果と、下書きのファイル名とダイジェストを確かめてから公開します。
 
 Android を含めない版は、2 つ目に `-f android=false` を付けます。
 

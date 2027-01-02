@@ -53,6 +53,9 @@ impl Ui {
             let (x, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
             buffer.place_cursor(&attach::nearest(&view, x, y));
         }
+        if writes && self.menu_waits(place) {
+            return;
+        }
         let chosen = buffer.has_selection();
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
@@ -75,10 +78,17 @@ impl Ui {
         if reading {
             section(&[copy, all]);
         } else {
+            self.add_spelling(&menu, &actions);
             section(&[
                 ("cut", t("Cut"), "clipboard.cut", chosen && writes),
                 copy,
                 ("paste", t("Paste"), "clipboard.paste", writes),
+                (
+                    "paste-plain",
+                    t("Paste as plain text"),
+                    "win.paste-plain",
+                    writes,
+                ),
                 all,
             ]);
             let text = self.text();

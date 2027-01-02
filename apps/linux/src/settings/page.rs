@@ -86,6 +86,30 @@ impl Form {
         }
     }
 
+    /// What the setting of the last row does, below its title.
+    fn help(&self, words: &str) {
+        let sections = self.sections.borrow();
+        let rows = sections.last().and_then(|section| section.rows.last());
+        let Some(row) = rows.and_then(|(_, row)| row.downcast_ref::<gtk::Box>()) else {
+            return;
+        };
+        let (Some(title), Some(control)) = (row.first_child(), row.last_child()) else {
+            return;
+        };
+        let label = commands::message(words);
+        label.set_selectable(false);
+        label.set_max_width_chars(40);
+        label.add_css_class("explains");
+        let lines = gtk::Box::new(Vertical, 0);
+        row.remove(&title);
+        lines.append(&title);
+        lines.append(&label);
+        row.prepend(&lines);
+        describe(&control, words);
+        drop(sections);
+        self.also(words);
+    }
+
     /// A row with an arrow that takes the control back to its default while it differs.
     pub fn setting<T: IsA<gtk::Widget> + Clone>(
         self: &Rc<Self>,
@@ -529,6 +553,13 @@ impl Form {
             usual.continue_lists,
             |now, on| now.continue_lists = on,
         );
+        self.switch(
+            t("Paste web pages as Markdown"),
+            now.paste_markdown,
+            usual.paste_markdown,
+            |now, on| now.paste_markdown = on,
+        );
+        self.help(t("Headings, lists, links and tables keep their form."));
         self.switch(t("Wrap long lines"), now.wrap, usual.wrap, |now, on| {
             now.wrap = on
         });
@@ -548,6 +579,15 @@ impl Form {
             initial,
             move |form, index| form.prefer(|now| now.tab_width = widths[index]),
         );
+        self.switch(
+            t("Spell check"),
+            now.spell_check,
+            usual.spell_check,
+            |now, on| now.spell_check = on,
+        );
+        if let Some((_, row)) = self.sections.borrow().last().and_then(|s| s.rows.last()) {
+            self.ui.note_dictionaries(row);
+        }
         let delays = [300, 500, 1000, 2000];
         self.choice(
             t("Auto-save delay"),

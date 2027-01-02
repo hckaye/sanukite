@@ -28,9 +28,9 @@ const MAX_TOTAL: usize = 16 * 1024 * 1024;
 const MAX_SESSIONS: usize = 8;
 const MAX_NOTES: usize = 32;
 const MAX_PENDING: i64 = 20;
-// Stores decide separately whether downloaded scripts may run on phones and tablets.
-// A build without that decision serves static pages only and cannot be unlocked on the device.
-const SCRIPTS: bool = cfg!(not(any(target_os = "ios", target_os = "android")));
+// A build for a store that does not accept scripts sets this variable. It serves static pages only
+// and cannot be unlocked on the device.
+const SCRIPTS: bool = option_env!("SANUKITE_STATIC_APPS").is_none();
 
 const STATIC_POLICY: &str = "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self'; script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 // No worker of any kind: a page must not keep code running outside its own document.
@@ -44,11 +44,23 @@ const FEATURES: &str = "accelerometer=(), autoplay=(), bluetooth=(), camera=(), 
 // events by calling the receiver it installs; no native object is exposed to the page.
 const SHIM: &str = r#"(() => {
   if (window.sanukite) return;
+  // Android gives the page one end of a channel after the page began, and no object of its own.
+  let port = null;
+  const early = [];
+  const onPort = e => {
+    if (e.data !== 'sanukite' || e.ports.length !== 1) return;
+    window.removeEventListener('message', onPort);
+    e.stopImmediatePropagation();
+    port = e.ports[0];
+    port.onmessage = e => receive(JSON.parse(e.data));
+    for (const message of early.splice(0)) port.postMessage(message);
+  };
+  const channel = message => { if (port) port.postMessage(message); else early.push(message); };
   const send = message => {
     if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(message);
     else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sanukite)
       window.webkit.messageHandlers.sanukite.postMessage(message);
-    else throw new Error('Sanukite host is unavailable');
+    else channel(JSON.stringify(message));
   };
   const waiting = new Map();
   const listeners = new Set();
@@ -65,6 +77,7 @@ const SHIM: &str = r#"(() => {
     }
   };
   if (window.chrome && window.chrome.webview) window.chrome.webview.addEventListener('message', e => receive(e.data));
+  else if (!window.webkit) window.addEventListener('message', onPort);
   Object.defineProperty(window, '__sanukiteReceive', { value: receive });
   const call = (name, fields) => new Promise((resolve, reject) => {
     const seq = next++;
@@ -89,7 +102,7 @@ Files
 
 Display
 - The page is first displayed without scripts, so its HTML should say what it does.
-- JavaScript runs only where the application offers it (not on phones and tablets), after the person grants this exact set of files in the application. Any changed file ends the grant.
+- JavaScript runs only after the person grants this exact set of files in the application. Any changed file ends the grant.
 - A running page has no network, no worker, no popup or dialog, no download, no clipboard and no device feature. Every display gets a new origin, so localStorage, IndexedDB and cookies of an earlier display are gone. Keep data in a note.
 
 Notes (window.sanukite, present only while scripts run)
@@ -818,12 +831,35 @@ pub fn asset(r: &Value) -> Result<Value> {
         .context(crate::t("This file is not part of the app."))?;
     // A host that paused a granted app asks for the static policy again.
     let scripts = found.granted && r["static"] != true;
+    // A web view without a way to run something before the page gets it as a part of the page.
+    let bytes = if scripts && r["shim"] == true && matches!(file.kind.as_str(), "html" | "htm") {
+        with_shim(&file.bytes)
+    } else {
+        file.bytes.clone()
+    };
     Ok(json!({
         "type":media(&file.kind),
-        "base64":base64::engine::general_purpose::STANDARD.encode(&file.bytes),
+        "base64":base64::engine::general_purpose::STANDARD.encode(bytes),
         "policy":if scripts { SCRIPT_POLICY } else { STATIC_POLICY },
         "features":FEATURES
     }))
+}
+
+/// Puts the object for the notes before the first script of the page. What says that the page is
+/// HTML of today stays in front of it.
+fn with_shim(page: &[u8]) -> Vec<u8> {
+    static FIRST: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(r"(?is)^(\u{FEFF}|\s|<!--.*?-->)*<!doctype[^>]*>").unwrap()
+    });
+    let at = FIRST.find(page).map_or(0, |found| found.end());
+    [
+        &page[..at],
+        b"<script>",
+        SHIM.as_bytes(),
+        b"</script>",
+        &page[at..],
+    ]
+    .concat()
 }
 
 pub fn close(r: &Value) -> Result<Value> {

@@ -18,6 +18,7 @@ mod login;
 pub mod markdown;
 mod math;
 pub mod order;
+mod paste;
 mod pdf;
 mod sync;
 mod vault;
@@ -90,6 +91,7 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "officialDelete" => return cloud::Official::account(op, r),
         "oidcBegin" => return Ok(sanukite_providers::oidc_begin(&r["settings"])?),
         "oidcDeviceBegin" => return login::begin(&r["settings"]),
+        "pasteMarkdown" => return Ok(json!({"text": paste::markdown(field(r, "html")?)})),
         "math" => return math::pictures(r),
         "qr" => return Ok(json!({"png": login::picture(field(r, "text")?)?})),
         "oidcDevicePoll" => return Ok(sanukite_providers::device_poll(field(r, "pending")?)?),

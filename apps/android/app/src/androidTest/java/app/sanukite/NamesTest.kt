@@ -131,12 +131,12 @@ class NamesTest {
                 if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
                 automation.rootInActiveWindow?.let(::openMenu) == true
             }
-            look("NOTE MENU", tr("Open"), tr("Add bookmark"), tr("Duplicate"), tr("Copy path"), tr("Rename…"),
+            look("NOTE MENU", tr("Open"), tr("Open in new tab"), tr("Add bookmark"), tr("Duplicate"), tr("Copy path"), tr("Rename…"),
                 tr("Move to…"), tr("Delete…"))
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             onMain { desk.search("") }
             panel(Panel.OPEN, tr("Note name or alias"), "次の例")
-            panel(Panel.TABS, tr("New note"), tr("Close {0}", "$name/一覧"))
+            panel(Panel.TABS, tr("New tab"), tr("Close {0}", "$name/一覧"))
             panel(Panel.SETTINGS, tr("Language"), tr("Text font"), tr("Font size"), tr("Continue lists on Enter"))
             panel(Panel.OUTLINE, "見出しの例", "次の例")
             panel(Panel.SHORTCUTS, tr("Search shortcuts"), "Ctrl+N")

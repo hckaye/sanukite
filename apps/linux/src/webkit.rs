@@ -49,6 +49,8 @@ macro_rules! library {
     };
 }
 
+pub(crate) use library as signatures;
+
 library! {
     fn webkit_web_view_get_type() -> usize;
     fn webkit_web_view_load_uri(Raw, Text);

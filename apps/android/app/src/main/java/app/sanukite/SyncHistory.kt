@@ -7,8 +7,11 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -73,8 +76,11 @@ fun ColumnScope.MissingNotes(d: Desk) {
     var names by remember { mutableStateOf(emptyList<String>()) }
     var path by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<Note?>(null) }
-    // An attachment has no text to look at, but a size.
-    var size by remember { mutableLongStateOf(0) }
+    // What is no note has no text to look at, but a size.
+    var size by remember { mutableStateOf<Long?>(null) }
+    // A folder comes back in one step. Its files stand on a page of their own.
+    var folders by remember { mutableStateOf(emptyList<DeletedFolder>()) }
+    var folder by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var warning by remember(path) { mutableStateOf<String?>(null) }
     var erased by remember { mutableStateOf<String?>(null) }
@@ -85,7 +91,10 @@ fun ColumnScope.MissingNotes(d: Desk) {
         d.problem = ""
         try {
             val target = path
-            if (target == null) names = d.missingNotes() else {
+            if (target == null) {
+                folders = d.deletedFolders()
+                names = d.missingNotes()
+            } else {
                 val (found, length) = d.missingNote(target)
                 size = length
                 preview = found
@@ -94,23 +103,42 @@ fun ColumnScope.MissingNotes(d: Desk) {
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    val back = { path = null }
-    BackHandler(path != null, back)
-    PanelTitle(tr("Restore deleted notes"), d::closePanel, if (path == null) LocalStepBack.current else back)
+    val inside = folders.firstOrNull { it.id == folder }
+    val back = { if (path != null) path = null else folder = null }
+    val deeper = path != null || inside != null
+    BackHandler(deeper, back)
+    PanelTitle(tr("Restore deleted notes"), d::closePanel, if (deeper) back else LocalStepBack.current)
     if (path == null) erased?.let { Text(it) }
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (path == null) {
-        if (names.isEmpty() && d.problem.isEmpty())
+        val dates = remember(Messages.language) {
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Messages.locale)
+        }
+        val files = remember(names, folders) { names.byFolder(folders) }
+        if (names.isEmpty() && folders.isEmpty() && d.problem.isEmpty())
             EmptyPlace(tr("No deleted notes. The notes that you delete can be restored here."), Modifier.weight(1f).fillMaxWidth())
         else LazyColumn(Modifier.weight(1f)) {
-            items(names, key = { it }) { name -> Item(Entry(name).title, Entry(name).parent) { path = name } }
+            items(if (inside == null) folders else listOf(inside), key = { "folder " + it.id }) { gone ->
+                val entry = Entry(gone.path, folder = true)
+                val count = if (gone.files == 1) tr("1 file") else tr("{0} files", gone.files)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        Item(entry.title, count + " · " + dates.format(Date(gone.deleted * 1000)) +
+                            if (entry.parent.isEmpty()) "" else "\n" + entry.parent) { folder = gone.id }
+                    }
+                    TextButton({ d.restoreFolder(gone.id, list = true) }, enabled = !d.busy,
+                        modifier = Modifier.semantics { contentDescription = tr("{0}: {1}", entry.title, tr("Restore")) }) { Text(tr("Restore")) }
+                }
+            }
+            items(files[inside].orEmpty(), key = { it }) { name -> Item(Entry(name).title, Entry(name).parent) { path = name } }
         }
     } else {
         if (note != null) {
-            val file = isAttachment(note.path)
+            val bytes = size
+            val file = bytes != null
             Text(noteName(note.path), style = MaterialTheme.typography.titleMedium)
-            if (file) Text(Formatter.formatShortFileSize(LocalContext.current, size), style = MaterialTheme.typography.bodySmall,
+            if (bytes != null) Text(Formatter.formatShortFileSize(LocalContext.current, bytes), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button({ d.restoreMissing(note) }) { Text(tr("Restore to original location")) }
             if (!file) TextButton({ d.copyRecovery(note.text) }) { Text(tr("Restore as a new note")) }
@@ -138,7 +166,7 @@ fun ColumnScope.MissingNotes(d: Desk) {
                     }) { Text(tr("Erase"), color = MaterialTheme.colorScheme.error) } })
             }
         }
-        if (note != null && !isAttachment(note.path)) LazyColumn(Modifier.weight(1f)) {
+        if (note != null && size == null) LazyColumn(Modifier.weight(1f)) {
             item { SelectionContainer { Text(note.text.take(4096).ifEmpty { tr("(empty note)") }) } }
             if (note.text.length > 4096) item { Text(tr("Partial preview")) }
         }

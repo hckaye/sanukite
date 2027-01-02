@@ -28,6 +28,7 @@ import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
@@ -60,6 +61,8 @@ private val ATTACHED_TYPES = arrayOf("image/*", "audio/*", "video/*", "applicati
 private val WAITING = Any()
 /** Live preview keeps drawings out of sight only as long as it has no more than this [Placed.weight]. */
 private const val MOST_PLACED = 300
+/** What was copied from a page and has more letters than this is pasted as plain text. */
+private const val MOST_HTML = 8 * 1024 * 1024
 /** The part of the page above a place that someone jumps to. */
 private const val JUMP = .12f
 
@@ -213,16 +216,19 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
         clearFocus()
     }
-    /** The menus that Android shows at the caret and at a selection offer the commands for tables inside of one. */
-    private val tableMenu = object : ActionMode.Callback {
+    /** The menus that Android shows at the caret and at a selection offer to open a link, and the commands for tables inside of
+     *  one. */
+    private val moreCommands = object : ActionMode.Callback {
         override fun onCreateActionMode(mode: ActionMode, menu: Menu) = true
         override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+            menu.removeGroup(R.id.link_commands)
+            addLinkCommands(menu)
             menu.removeGroup(R.id.table_commands)
             if (inTable) addTableCommands(menu)
             return true
         }
         override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-            if (!runTable(item)) return false
+            if (!runLink(item) && !runTable(item)) return false
             mode.finish()
             return true
         }
@@ -244,13 +250,23 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 scrollY - pressedScroll, selectionStart to selectionEnd != pressedCaret)
             return false
         }
+        /** The second press of two marks a word or places the caret, and opens nothing. */
+        override fun onDoubleTap(event: MotionEvent): Boolean {
+            doubled = (pressedWay?.start ?: -1) >= 0
+            pressedWay = null
+            return false
+        }
         override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
             val parsed = structure ?: return false
+            val way = pressedWay
+            pressedWay = null
             // The keyboard may have settled its word since the finger came down.
             if (blockTaken || initial != desk.revision || !isAttachedToWindow || desk.busy ||
                 desk.panel != Panel.CLOSED || shown != desk.display ||
-                !desk.annotationsReady || parsed !== desk.structure || mode != showing ||
-                composing || hasSelection() || scrollY != y) return false
+                !desk.annotationsReady || parsed !== desk.structure || mode != showing || scrollY != y) return false
+            if (way != null) { open(way); return true }
+            if (composing || hasSelection()) return false
+            val newTab = event.metaState and KeyEvent.META_CTRL_ON != 0
             val lines = layout ?: return false
             val vertical = event.y.toInt() - totalPaddingTop + scrollY
             if (vertical !in 0 until lines.height) return false
@@ -262,17 +278,16 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             boxUnder(event, parsed)?.let { tick(it); return true }
             if (x !in lines.getLineLeft(line)..lines.getLineRight(line)) return false
             val offset = getOffsetForPosition(event.x, event.y)
-            if (mode != Mode.READ)
-                return event.metaState and KeyEvent.META_CTRL_ON != 0 && follow(parsed, offset)
+            if (mode != Mode.READ) return newTab && follow(parsed, offset, newTab = true)
             val drawn = embedded.firstOrNull { text.getSpanStart(it.span) in start until end && it.span.isAt(x, lines) }?.span
             val row = rows.firstOrNull { text.getSpanStart(it) in start until end }
             if (drawn is NoteEmbedSpan) {
                 val heading = drawn.note.link.target.substringAfter('#', "").ifBlank { null }
-                desk.go(drawn.note.path, heading = heading)
+                desk.visit(drawn.note.path, heading = heading, newTab = newTab)
             } else if (drawn is PictureSpan) desk.resolve(drawn.link.target)
             else if (row != null) {
-                openPiece(row.linkAt((x - lines.getLineLeft(line)).toInt(), vertical - lines.getLineTop(line)) ?: return false)
-            } else return follow(parsed, offset)
+                open(row.linkAt((x - lines.getLineLeft(line)).toInt(), vertical - lines.getLineTop(line))?.way() ?: return false, newTab)
+            } else return follow(parsed, offset, newTab)
             return true
         }
     })
@@ -338,15 +353,106 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val parsed = structure ?: return false
         return selectionStart.let { at -> listOf(at, at - 1).any { parsed.destinations.at(it) != null || parsed.addresses.at(it) != null } }
     }
-    /** Opens what a place of the text leads to: a note, a file or the browser. */
-    private fun follow(parsed: Structure, offset: Int): Boolean {
-        val link = parsed.destinations.at(offset)
-        if (link != null) desk.resolve(link.target)
-        else desk.openWeb((parsed.addresses.at(offset) ?: return false).target)
+    /** What a link leads to, and where it stands in the text. One in a drawn cell has no place of its own. */
+    private class Way(val target: String, val web: Boolean, val start: Int = -1, val end: Int = -1)
+    private fun wayAt(parsed: Structure, offset: Int): Way? =
+        parsed.destinations.at(offset)?.let { Way(it.target, web = false, it.start, it.end) }
+            ?: parsed.addresses.at(offset)?.let { Way(it.target, web = true, it.start, it.end) }
+    private fun CellPiece.way(): Way? = target?.let { Way(it, web = false) } ?: web?.let { Way(it, web = true) }
+    /** Opens a note, a file or the browser. */
+    private fun open(way: Way, newTab: Boolean = false) {
+        if (way.web) desk.openWeb(way.target) else desk.resolve(way.target, newTab)
+    }
+    /** The same with what a place of the text leads to. */
+    private fun follow(parsed: Structure, offset: Int, newTab: Boolean = false): Boolean {
+        open(wayAt(parsed, offset) ?: return false, newTab)
         return true
     }
-    private fun openPiece(link: CellPiece) {
-        if (link.target != null) desk.resolve(link.target) else link.web?.let(desk::openWeb)
+    /** The link whose words are under the pointer. Beside them there is none, so that the caret can go there. */
+    private fun wayUnder(event: MotionEvent): Way? {
+        val parsed = structure ?: return null
+        val lines = layout ?: return null
+        if (!isEnabled || !desk.annotationsReady || parsed !== desk.structure || bufferRevision != desk.revision) return null
+        val vertical = event.y.toInt() - totalPaddingTop + scrollY
+        if (vertical !in 0 until lines.height) return null
+        val line = lines.getLineForVertical(vertical)
+        val (first, last) = lines.getLineStart(line) to lines.getLineEnd(line)
+        val x = event.x - totalPaddingLeft + scrollX
+        // A drawing has its own words in the place of these.
+        if (paintMode == Mode.LIVE) blockUnder(event.x, event.y)?.let { return it.link?.way() }
+        rows.firstOrNull { text.getSpanStart(it) in first until last }?.let {
+            return it.linkAt((x - lines.getLineLeft(line)).toInt(), vertical - lines.getLineTop(line))?.way()
+        }
+        fun holds(way: Way): Boolean {
+            val from = if (way.start <= first) lines.getLineLeft(line) else lines.getPrimaryHorizontal(way.start)
+            val to = if (way.end >= last) lines.getLineRight(line) else lines.getPrimaryHorizontal(way.end)
+            return x >= min(from, to) && x < max(from, to)
+        }
+        val near = lines.getOffsetForHorizontal(line, x)
+        return listOf(near, near - 1).firstNotNullOfOrNull { at -> wayAt(parsed, at)?.takeIf(::holds) }
+    }
+    /** The link that a plain tap in live preview opens: one whose signs are hidden, and any while nobody writes. An address
+     *  without signs opens until the caret is in it. Pictures and notes that stand in the text keep their own taps. */
+    private fun wayToTap(event: MotionEvent): Way? {
+        if (paintMode != Mode.LIVE || hasSelection() || event.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON) != 0 ||
+            composing && converts(text.subSequence(BaseInputConnection.getComposingSpanStart(text), BaseInputConnection.getComposingSpanEnd(text))))
+            return null
+        val way = wayUnder(event) ?: return null
+        if (way.start < 0) return way
+        return way.takeIf {
+            when {
+                text[way.start] == '!' -> false
+                !isFocused || !writing -> true
+                text[way.start] in "[<" -> text.getSpans(way.start, way.start + 1, HiddenSpan::class.java).isNotEmpty()
+                else -> selectionEnd !in way.start..way.end
+            }
+        }
+    }
+    /** The link that the finger went down on, which a tap opens. */
+    private var pressedWay: Way? = null
+    /** The finger is on a link for the second time. */
+    private var doubled = false
+    private fun markWord() {
+        val word = (if (hasSelection()) null else wordAt(text, selectionStart)) ?: return
+        setSelection(word.first, word.last + 1)
+    }
+    /** The link that the middle button of a mouse went down on, which opens in a new tab. */
+    private var middleWay: Way? = null
+    private fun middleClick(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            middleWay = if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) wayUnder(event) else null
+            pressedX = event.x
+            pressedY = event.y
+            return middleWay != null
+        }
+        val way = middleWay ?: return false
+        val ends = event.actionMasked == MotionEvent.ACTION_UP
+        if (ends || event.actionMasked == MotionEvent.ACTION_CANCEL) middleWay = null
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        if (ends && abs(event.x - pressedX) <= slop && abs(event.y - pressedY) <= slop && desk.panel == Panel.CLOSED) open(way, newTab = true)
+        return true
+    }
+    /** A mouse shows a hand over what a click opens. */
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
+        val opens = paintMode == Mode.READ || event.metaState and KeyEvent.META_CTRL_ON != 0
+        val way = if (opens) wayUnder(event) else wayToTap(event)
+        return if (way != null) PointerIcon.getSystemIcon(context, PointerIcon.TYPE_HAND) else super.onResolvePointerIcon(event, pointerIndex)
+    }
+    /** The link that the caret or the selection is in. */
+    private fun wayHere(): Way? {
+        val parsed = structure?.takeIf { desk.annotationsReady && it === desk.structure } ?: return null
+        val (from, to) = minOf(selectionStart, selectionEnd) to maxOf(selectionStart, selectionEnd)
+        return listOf(from, to - 1, from - 1).firstNotNullOfOrNull { wayAt(parsed, it) }
+    }
+    private fun addLinkCommands(menu: Menu) {
+        val way = wayHere() ?: return
+        menu.add(R.id.link_commands, 1, 30, tr("Open link"))
+        if (!way.web && opensNote(way.target)) menu.add(R.id.link_commands, 2, 31, tr("Open in new tab"))
+    }
+    private fun runLink(item: MenuItem): Boolean {
+        if (item.groupId != R.id.link_commands) return false
+        wayHere()?.let { open(it, newTab = item.itemId == 2) }
+        return true
     }
     /** What [activate] was asked for before the text was read, and for which text and caret. */
     private class Wish(val revision: Long, val caret: Int, val links: Boolean)
@@ -443,13 +549,15 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (!tapped(event) || hasSelection()) return null
         return blockUnder(event.x, event.y)?.takeIf { it.placed === pressed }
     }
-    /** Opens what the drawing stands for. */
+    /** Opens what the drawing stands for in a new tab, as Ctrl asks for. */
     private fun openBlock(hit: Hit) {
         val link = hit.placed.block.item as? NoteLink
         val note = (hit.placed.look as? Pair<*, *>)?.first as? NoteText
-        if (hit.link != null) openPiece(hit.link)
-        else if (link != null && note != null) desk.go(note.path, heading = link.target.substringAfter('#', "").ifBlank { null })
-        else if (link != null) desk.resolve(link.target)
+        val way = hit.link?.way()
+        if (way != null) open(way, newTab = true)
+        else if (link != null && note != null)
+            desk.visit(note.path, heading = link.target.substringAfter('#', "").ifBlank { null }, newTab = true)
+        else if (link != null) desk.resolve(link.target, newTab = true)
     }
     /** Brings the caret into the source of a block. The line that was hit stays where it is on the page. */
     private fun enter(hit: Hit) {
@@ -465,6 +573,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         hold(Hold(hit.caret, Aim.Below((hit.below + further).coerceAtLeast(0))))
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (middleClick(event)) return true
         val leaves = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             finger = true
@@ -474,7 +583,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             leaveStop()
             pressedBox = drawnBoxUnder(event)
             pressedFold = if (paintMode == Mode.LIVE) foldUnder(event) else null
-            pressedBlock = if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) null else blockUnder(event.x, event.y)?.placed
+            val menu = event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)
+            pressedBlock = if (menu) null else blockUnder(event.x, event.y)?.placed
+            pressedWay = if (menu || pressedBox != null || pressedFold != null) null else wayToTap(event)
+            doubled = false
             pressedX = event.x
             pressedY = event.y
             pressedScroll = scrollY
@@ -513,7 +625,17 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             cancel.recycle()
             return true
         }
+        val leads = pressedWay != null && tapped(event)
         taps.onTouchEvent(event)
+        if (leads) {
+            // The caret does not go there and no keyboard opens. What [taps] hears opens the link once no second tap can follow.
+            settle()
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.onTouchEvent(cancel)
+            cancel.recycle()
+            return true
+        }
         val fold = pressedFold?.takeIf { foldUnder(event) == it && scrollY == pressedScroll }
         if (event.actionMasked == MotionEvent.ACTION_UP && (fold != null || pressedBox != null && drawnBoxUnder(event) == pressedBox) &&
             event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()) {
@@ -526,7 +648,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             if (fold != null) turn(fold)
             return true
         }
-        val hit = tappedBlock(event) ?: return super.onTouchEvent(event)
+        val hit = tappedBlock(event)
+        if (hit == null) {
+            val handled = super.onTouchEvent(event)
+            if (doubled && tapped(event)) markWord()
+            return handled
+        }
         if (event.metaState and KeyEvent.META_CTRL_ON != 0 && (hit.link != null || hit.placed.block.item is NoteLink)) {
             blockTaken = true
             val cancel = MotionEvent.obtain(event)
@@ -577,8 +704,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         textSize = 17f
         speakAs(if (writer == null) "Markdown body" else "Reading view", { activate() }) { showing == Mode.READ }
         if (writer == null) {
-            customSelectionActionModeCallback = tableMenu
-            customInsertionActionModeCallback = tableMenu
+            customSelectionActionModeCallback = moreCommands
+            customInsertionActionModeCallback = moreCommands
         }
         filters = arrayOf(InputFilter { text, start, end, before, from, to ->
             if (showing == Mode.READ && !loading && !ownChange) before.subSequence(from, to) else coveredAddresses(text, start, end)
@@ -689,8 +816,13 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         return true
     }
     override fun onTextContextMenuItem(id: Int): Boolean {
-        if (Build.VERSION.SDK_INT < 31 && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) &&
-            receive(context.getSystemService(ClipboardManager::class.java)?.primaryClip, null)) return true
+        val pastes = id == android.R.id.paste || id == android.R.id.pasteAsPlainText
+        // Android offers neither here, but does both when it is asked.
+        if (showing == Mode.READ && (pastes || id == android.R.id.cut)) return false
+        val clip = if (pastes) context.getSystemService(ClipboardManager::class.java)?.primaryClip else null
+        val page = if (id == android.R.id.paste && isEnabled) pageOf(clip) else null
+        if (page != null) return pastePage(page, clip)
+        if (Build.VERSION.SDK_INT < 31 && pastes && receive(clip, null)) return true
         if (id == android.R.id.copy && showing == Mode.READ && hasSelection()) {
             val (from, to) = minOf(selectionStart, selectionEnd) to maxOf(selectionStart, selectionEnd)
             context.copyText(tr("Reading view"), shownText(from, to))
@@ -699,6 +831,45 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             return true
         }
         return byApp { super.onTextContextMenuItem(id) }
+    }
+    /** The command, which also works while the text has no focus. */
+    fun pasteAsPlainText() {
+        settle()
+        requestFocus()
+        onTextContextMenuItem(android.R.id.pasteAsPlainText)
+    }
+    private fun pasteWords(): Boolean = byApp { super.onTextContextMenuItem(android.R.id.pasteAsPlainText) }
+    /** Pastes what was copied from a page or a document as Markdown. The core reads it beside the main thread, and the place is
+     *  looked at again by then. */
+    private fun pastePage(html: String, clip: ClipData?): Boolean {
+        val (from, to) = minOf(selectionStart, selectionEnd) to maxOf(selectionStart, selectionEnd)
+        // An address takes the place of a word as it always did.
+        val address = from in 0 until to && text.indexOf('\n', from).let { it < 0 || it >= to } && addressAlone(wordsOf(clip))
+        if (!desk.preferences.pastePages || html.length > MOST_HTML || address || onlyWords()) return pasteWords()
+        settle()
+        val path = desk.texts.shown
+        desk.readPage(html) { markdown ->
+            if (!isAttachedToWindow || path != desk.texts.shown || showing == Mode.READ) return@readPage
+            if (markdown == null || onlyWords()) pasteWords() else insert(markdown)
+        }
+        return true
+    }
+    /** Puts words in the place of the selection, in one step to undo, with the caret behind them. */
+    private fun insert(words: String) {
+        settle()
+        val start = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        val end = maxOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        val rest = length() - end
+        text.replace(start, end, words)
+        setSelection((length() - rest).coerceIn(0, length()))
+        snapshot(immediate = false)
+    }
+    /** The signs of Markdown would only be letters where the selection begins or ends: in the properties, in code and in a cell. */
+    private fun onlyWords(): Boolean {
+        val (from, to) = minOf(selectionStart, selectionEnd).coerceAtLeast(0) to maxOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        if (from < afterProperties(text.toString()) || rowAt(from) || rowAt(to)) return true
+        return if (desk.annotationsReady && bufferRevision == desk.revision) desk.structure.run { takesCode(text, from) || takesCode(text, to) }
+            else inFence(text, from) || inFence(text, to)
     }
     /** The words of a part of the reading view, without the marks and lines that it leaves out. */
     private fun shownText(from: Int, to: Int): String {
@@ -835,7 +1006,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 keepText()
                 if (!bringBack(desk.note.path)) {
                     setText(desk.source)
-                    owned.clear()
+                    // The text that was kept still has the ones from before.
+                    owned = mutableMapOf()
                 }
                 embedded = emptyList()
                 cardsWait = emptySet()
@@ -1206,7 +1378,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** Puts the text of a tab away before another one takes its place. */
     private fun keepText() {
         val path = desk.texts.shown
-        if (path !in desk.tabs) return
+        if (!desk.keepsSteps(path)) return
         clearMatch()
         val state = runCatching { onSaveInstanceState() }.getOrNull() ?: return
         // They are drawn anew when the tab comes back.
@@ -1910,7 +2082,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** A mouse opens this menu. Android asks for it before every other menu as well, and only then has no items of its own. */
     override fun onCreateContextMenu(menu: ContextMenu) {
         super.onCreateContextMenu(menu)
-        if (menu.size() == 0 || writer != null || !inTable) return
+        if (menu.size() == 0 || writer != null) return
+        addLinkCommands(menu)
+        for (i in 0 until menu.size()) menu.getItem(i).takeIf { it.groupId == R.id.link_commands }?.setOnMenuItemClickListener { runLink(it) }
+        if (!inTable) return
         val table = menu.addSubMenu(Menu.NONE, Menu.NONE, 50, tr("Table"))
         addTableCommands(table)
         for (i in 0 until table.size()) table.getItem(i).setOnMenuItemClickListener { runTable(it) }

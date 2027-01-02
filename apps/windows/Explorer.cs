@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -391,7 +392,7 @@ public sealed partial class Workspace
         if (row is { Editable: true })
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            Command(row.IsFolder ? Tr("Delete empty folder…") : Tr("Delete…"), "\uE74D", () => FromTree(() => DeleteEntry(row)), "Del");
+            Command(Tr("Delete…"), "\uE74D", () => FromTree(() => DeleteEntry(row)), "Del");
         }
         return menu;
     }
@@ -533,7 +534,6 @@ public sealed partial class Workspace
     private Task RenameEntry(Row row) => Navigate(async () =>
     {
         row = Settled(row);
-        if (row.Attachment && await FileVersion(row.Path) == null) return;
         var note = row.IsFolder || row.Attachment ? null : await EntryNote(row.Path);
         var links = row.Attachment || note is { Version.Length: > 0 } ? await vault.Call<string[]>("backlinks", new() { ["path"] = row.Path }) : null;
         var to = await AskName(Tr("Rename"), row.Path, row.IsFolder, Tr("Save"), row.Path, links);
@@ -559,38 +559,45 @@ public sealed partial class Workspace
         else await RenameNote(await EntryNote(row.Path), to);
     }
 
-    internal sealed record LinkChanges(Proposal[] Proposals, string[] Skipped);
-    private async Task MoveFolder(string path, string to)
+    // A note whose links were changed along with a move. The id takes the change back.
+    internal sealed record Relinked(string Id, string Path, string Version);
+    // The notes that were changed, those whose change waits for a decision, and those that stay as they are.
+    internal sealed record LinkChanges(Proposal[] Proposals, string[] Skipped, Relinked[] Updated)
+    {
+        public string[] Ids => [.. Updated.Select(note => note.Id), .. Proposals.Select(item => item.Id)];
+    }
+    // The links change with the move. Taken are the changes of a move that goes back, and they go with it.
+    // A folder has no version.
+    private static (string Op, JsonObject Fields) Move(string path, string to, string? version, string[]? taken) =>
+        (taken != null ? "undoMove" : version == null ? "moveFolder" : "rename", new()
+        {
+            ["path"] = path, ["to"] = to, ["version"] = version, ["folder"] = version == null,
+            ["links"] = taken == null ? "update" : new JsonArray([.. taken.Select(id => (JsonNode?)id)])
+        });
+    private async Task MoveFolder(string path, string to, string[]? taken = null)
     {
         if (sheet != null && Within(sheet.Path, path) && !await LeaveSheet()) return;
-        var links = await vault.Call<LinkChanges>("moveFolder", new() { ["path"] = path, ["to"] = to });
+        var (op, fields) = Move(path, to, null, taken);
+        var links = await vault.Call<LinkChanges>(op, fields);
         RemapPaths(path, to);
         if (current != null && Within(current.Path, path))
         {
             current = current with { Path = to + current.Path[path.Length..] };
             if (current.Version.Length > 0) session.Active = current.Path;
         }
-        await FinishMove(path, to, links, () => MoveFolder(to, path));
+        await FinishMove(path, to, links, taken != null ? null : ids => MoveFolder(to, path, ids));
     }
-    // What the core asks for before an attachment gets another name or goes. Without a version no copy
-    // of the file could be kept, so it is left to File Explorer.
-    private async Task<string?> FileVersion(string path)
+    // What the core asks for before an attachment gets another name or goes.
+    private async Task<string> FileVersion(string path) =>
+        (await vault.Call<AttachmentFile>("attachmentFile", new() { ["path"] = "./" + path, ["version"] = true })).Version ?? "";
+    private async Task MoveAttachment(string path, string to, string[]? taken = null)
     {
-        var found = await vault.Call<AttachmentFile>("attachmentFile", new() { ["path"] = "./" + path, ["version"] = true });
-        if (found.Version == null)
-            Message(Tr("Files over 50 MiB cannot be renamed, moved or deleted here."), InfoBarSeverity.Warning,
-                Tr("Show in File Explorer"), () => ShowInExplorer(new Row(path, "")));
-        return found.Version;
-    }
-    private async Task MoveAttachment(string path, string to)
-    {
-        if (await FileVersion(path) is not { } version) return;
-        var result = await vault.Call<RenameResult>("rename",
-            new() { ["path"] = path, ["to"] = to, ["version"] = version, ["suggestLinks"] = true });
+        var (op, fields) = Move(path, to, await FileVersion(path), taken);
+        var result = await vault.Call<RenameResult>(op, fields);
         RemapPaths(path, to);
-        await FinishMove(path, to, new(result.Proposals, result.Skipped), () => MoveAttachment(to, path));
+        await FinishMove(path, to, new(result.Proposals, result.Skipped, result.Updated), taken != null ? null : ids => MoveAttachment(to, path, ids));
     }
-    private async Task RenameNote(Note source, string to)
+    private async Task RenameNote(Note source, string to, string[]? taken = null)
     {
         LinkChanges? links = null;
         Note saved;
@@ -598,21 +605,25 @@ public sealed partial class Workspace
             saved = await vault.Save(source with { Path = to });
         else
         {
-            var result = await vault.Call<RenameResult>("rename",
-                new() { ["path"] = source.Path, ["to"] = to, ["version"] = source.Version, ["suggestLinks"] = true });
+            var (op, fields) = Move(source.Path, to, source.Version, taken);
+            var result = await vault.Call<RenameResult>(op, fields);
             saved = new(result.Path, result.Text, result.Version);
-            links = new(result.Proposals, result.Skipped);
+            links = new(result.Proposals, result.Skipped, result.Updated);
         }
         RemapPaths(source.Path, to);
         AddEntry(to);
         if (current?.Path == source.Path)
         {
-            current = saved;
             session.Active = saved.Path;
+            current = current with { Path = saved.Path };
+            // A link of the note to itself changes too, and then the page shows it.
+            if (links != null && saved.Text != current.Text) LoadNote(saved, Here, reveal: false);
+            else current = saved;
         }
-        await FinishMove(source.Path, to, links, async () => await RenameNote(await EntryNote(to), source.Path));
+        await FinishMove(source.Path, to, links, taken != null ? null : async ids => await RenameNote(await EntryNote(to), source.Path, ids));
     }
-    private async Task FinishMove(string from, string path, LinkChanges? changes, Func<Task> back)
+    // Back takes the move back together with these changes of links. A move that goes back has none.
+    private async Task FinishMove(string from, string path, LinkChanges? changes, Func<string[], Task>? back)
     {
         // The core has committed the move. Show it now and coalesce the full scan
         // with the filesystem notifications, outside the navigation lock.
@@ -625,28 +636,39 @@ public sealed partial class Workspace
         if (!IsSmoke) prefs.Persist();
         Schedule(syntax, 1);
         ScheduleSync();
-        if (changes?.Proposals is { Length: >0 } proposals) await Review(proposals);
         // A new note only got its name.
         if (changes == null) return;
-        // The links would then lead to a name that is gone again.
-        Func<Task> undo = async () =>
-        {
-            await back();
-            await Withdraw(changes.Proposals);
-        };
-        string parent = ParentPath(path), done = parent == ParentPath(from) ? Tr("Renamed to {0}.", NoteTitle(path))
-            : parent == "" ? Tr("Moved to the top of the vault.") : Tr("Moved to {0}.", parent);
-        if (changes.Skipped.Length == 0) OfferUndo(done, undo);
-        else OfferUndo(done + "\n" + Tr("Could not update links in: ") + string.Join(", ", changes.Skipped.Select(PlainPath)), undo, InfoBarSeverity.Warning);
-    }
-    // Suggestions that still wait, and that nobody needs any more.
-    private async Task Withdraw(Proposal[] proposals)
-    {
-        if (proposals.Length == 0) return;
-        var waiting = (await vault.Call<Proposal[]>("proposals")).Select(item => item.Id).ToHashSet();
-        foreach (var item in proposals)
-            if (waiting.Contains(item.Id)) await vault.Run("reject", new() { ["id"] = item.Id });
+        await ReadAgain();
         Guard(CountSuggestions);
+        string words = MoveWords(from, path, back == null ? 0 : changes.Updated.Length);
+        if (changes.Skipped.Length > 0) words += "\n" + Tr("Could not update links in: ") + string.Join(", ", changes.Skipped.Select(PlainPath));
+        var severity = changes.Skipped.Length == 0 ? InfoBarSeverity.Informational : InfoBarSeverity.Warning;
+        (string, Action)? waiting = changes.Proposals.Length == 0 ? null : (Tr("Suggested changes"), () => Guard(Changes));
+        if (back != null) OfferUndo(words, () => back(changes.Ids), severity, other: waiting);
+        else Message(words, severity, other: waiting);
+    }
+    private static string MoveWords(string from, string path, int linking)
+    {
+        string parent = ParentPath(path), name = NoteTitle(path), count = linking.ToString("N0");
+        bool renamed = parent == ParentPath(from);
+        return linking switch
+        {
+            0 when renamed => Tr("Renamed to {0}.", name),
+            0 => parent == "" ? Tr("Moved to the top of the vault.") : Tr("Moved to {0}.", parent),
+            1 => renamed ? Tr("Renamed “{0}” and updated links in 1 note.", name) : Tr("Moved “{0}” and updated links in 1 note.", name),
+            _ => renamed ? Tr("Renamed “{0}” and updated links in {1} notes.", name, count) : Tr("Moved “{0}” and updated links in {1} notes.", name, count)
+        };
+    }
+    // The links of the open note can have changed with the move. It is read as after a change by another
+    // program, so the caret, the page and the steps of Undo stay. Text that is not saved stays as it is.
+    private async Task ReadAgain()
+    {
+        if (current is not { Version.Length: > 0 } note || dirty || composing || blockedReason != null) return;
+        Note latest;
+        try { latest = await vault.Read(note.Path); }
+        // The check of the folder, which follows, tells what became of it.
+        catch (IOException) { return; }
+        if (ReferenceEquals(current, note) && latest.Version != note.Version) LoadNote(latest, Here, reveal: false);
     }
     // The path of a note as a person reads it. The top folder is the vault itself.
     private static string PlainPath(string path) => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? path[..^3] : path;
@@ -705,25 +727,20 @@ public sealed partial class Workspace
         Func<Task> back;
         if (row.IsFolder)
         {
-            if (!await Confirm(Tr("Delete empty folder"), Label(Tr("Delete “{0}”?", row.Path)), Tr("Delete"))) return;
-            await vault.Run("deleteFolder", new() { ["path"] = row.Path });
-            session.Collapsed.Remove(row.Path);
-            folders = [.. folders.Where(path => path != row.Path)];
-            back = async () =>
-            {
-                await vault.Run("createFolder", new() { ["path"] = row.Path });
-                Guard(Refresh);
-            };
+            if (await DeleteFolder(row.Path) is not { } restore) return;
+            back = restore;
         }
         else if (row.Attachment)
         {
-            if (await FileVersion(row.Path) is not { } version) return;
+            var version = await FileVersion(row.Path);
             if (!await Confirm(Tr("Delete attachment?"), Label(await DeletionQuestion(row.Path)), Tr("Delete"))) return;
             await vault.Run("delete", new() { ["path"] = row.Path, ["version"] = version });
             SetEntries(entries.Where(path => path != row.Path));
             back = async () =>
             {
-                await vault.Call<Missing>("restoreMissing", new() { ["path"] = row.Path, ["version"] = version });
+                // A large file has another version while it is away.
+                var gone = await vault.Call<Missing>("missingNote", new() { ["path"] = row.Path });
+                await vault.Call<Missing>("restoreMissing", new() { ["path"] = row.Path, ["version"] = gone.Version });
                 RevealFolder(ParentPath(row.Path), refresh: false);
                 ListNote(row.Path);
                 ScheduleSync();
@@ -759,6 +776,6 @@ public sealed partial class Workspace
         // The row goes at once, and the vault is read again behind it.
         RefreshTree();
         Guard(Refresh);
-        OfferUndo(Tr("Deleted {0}.", NoteTitle(row.Path)), back);
+        OfferUndo(Tr("Deleted “{0}”.", NoteTitle(row.Path)), back);
     });
 }

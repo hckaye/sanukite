@@ -34,6 +34,8 @@ pub(crate) struct Preferences {
     wrap: bool,
     readable: bool,
     pub continue_lists: bool,
+    pub paste_markdown: bool,
+    spell_check: bool,
     pub sidebar_widths: [i32; 2],
     pub keys: Keys,
     /// What the desktop said last, for the first frame of the next start.
@@ -57,6 +59,8 @@ impl Default for Preferences {
             wrap: true,
             readable: false,
             continue_lists: true,
+            paste_markdown: true,
+            spell_check: false,
             sidebar_widths: [246, 220],
             keys: Keys::new(),
             desktop: Default::default(),
@@ -229,6 +233,7 @@ impl Ui {
             self.palette.set(palette);
             self.colors.load_from_data(&palette.css());
             self.color_matches();
+            self.show_spelling(prefs.spell_check);
             for name in ["task", "ref", "name"] {
                 if let Some(tag) = self.text().tag_table().lookup(name) {
                     tag.set_foreground(Some(palette.jade));

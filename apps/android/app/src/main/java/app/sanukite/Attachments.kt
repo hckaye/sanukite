@@ -87,6 +87,17 @@ internal fun files(clip: ClipData?): List<Uri> {
     return items.mapNotNull { it.uri }.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
 }
 
+/** The words of a clip. */
+internal fun wordsOf(clip: ClipData?): String =
+    clip?.let { List(it.itemCount, it::getItemAt) }.orEmpty().firstNotNullOfOrNull { it.text }?.toString().orEmpty()
+/** What was copied from a page or a document, as HTML. A picture that is there as well is what such a program makes of its
+ *  words, and a picture alone goes into the vault. */
+internal fun pageOf(clip: ClipData?): String? {
+    val items = clip?.let { List(it.itemCount, it::getItemAt) }.orEmpty()
+    val html = items.firstNotNullOfOrNull { item -> item.htmlText?.takeIf { it.isNotBlank() } } ?: return null
+    return html.takeIf { files(clip).isEmpty() }
+}
+
 /** The ways to choose a file. [photo] is null on a device without a camera. */
 internal class Pickers(val file: () -> Unit, val picture: () -> Unit, val photo: (() -> Unit)?)
 

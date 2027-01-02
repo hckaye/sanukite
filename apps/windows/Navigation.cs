@@ -755,7 +755,7 @@ public sealed partial class Workspace
     }
     private Task RenameTo(string to) => current == null ? Task.CompletedTask : RenameNote(current, to);
 
-    internal sealed record RenameResult(string Path, string Text, string Version, Proposal[] Proposals, string[] Skipped);
+    internal sealed record RenameResult(string Path, string Text, string Version, Proposal[] Proposals, string[] Skipped, Relinked[] Updated);
 
     private Task Delete() => current == null ? Task.CompletedTask : DeleteEntry(new Row(current.Path, ""));
 }

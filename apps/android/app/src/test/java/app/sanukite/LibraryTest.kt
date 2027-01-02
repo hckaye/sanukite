@@ -41,6 +41,39 @@ class LibraryTest {
         assertEquals("[[./日誌/朝]]", linkTo("日誌/朝.md"))
     }
 
+    @Test fun aMoveSaysWhatBecameOfTheLinks() {
+        assertEquals("Renamed to 昼.", movedNotice("日誌/朝.md", "日誌/昼.md", false, 0))
+        assertEquals("Renamed “昼” and updated links in 1 note.", movedNotice("日誌/朝.md", "日誌/昼.md", false, 1))
+        assertEquals("Renamed “記録” and updated links in 12 notes.", movedNotice("日誌", "記録", true, 12))
+        assertEquals("Moved “朝” and updated links in 2 notes.", movedNotice("日誌/朝.md", "朝.md", false, 2))
+        assertEquals("Moved “海.mp4” and updated links in 1 note.", movedNotice("海.mp4", "動画/海.mp4", false, 1))
+        assertEquals("Moved to the top of the vault.", movedNotice("日誌/朝.md", "朝.md", false, 0))
+        assertEquals("Moved to 保管.", movedNotice("日誌", "保管/日誌", true, 0))
+    }
+
+    @Test fun onlyALinkToAnotherNoteOffersANewTab() {
+        assertEquals(listOf("朝", "日誌/朝#昼", "v1.2"),
+            listOf("朝", "日誌/朝#昼", "v1.2", "#昼", "海.png", "動画/海.mp4", "アプリ/index.html").filter(::opensNote))
+    }
+
+    @Test fun aFolderSaysWhatGoesWithIt() {
+        val back = " You can bring it back with “Restore deleted notes”."
+        assertEquals("3 notes, 2 other files and 1 folder inside go with it.$back", FolderContents(3, 2, 1).warning())
+        assertEquals("1 note and 2 folders inside go with it.$back", FolderContents(1, 0, 2).warning())
+        assertEquals("1 other file inside goes with it.$back", FolderContents(0, 1, 0).warning())
+        assertEquals("4 notes inside go with it.$back", FolderContents(4, 0, 0).warning())
+        assertEquals(true to "", FolderContents(0, 0, 0).run { empty to warning() })
+    }
+
+    @Test fun aDeletedFileStandsOnceUnderTheFolderThatBringsItBack() {
+        val (late, early) = DeletedFolder("2", "旅", 2, 20) to DeletedFolder("1", "旅", 1, 10)
+        val inner = DeletedFolder("0", "旅/写真", 1, 5)
+        val files = listOf("旅/計画.md", "旅/写真/海.png", "旅行.md", "旅/表.xlsx").byFolder(listOf(late, early, inner))
+        assertEquals(mapOf(late to listOf("旅/計画.md", "旅/表.xlsx"), inner to listOf("旅/写真/海.png"), null to listOf("旅行.md")), files)
+        assertEquals("A file that is no note keeps its ending", "表.xlsx", Entry("旅/表.xlsx").title)
+        assertEquals("計画", Entry("旅/計画.md").title)
+    }
+
     @Test fun aFolderMoveOnlyChangesDescendantPaths() {
         assertEquals("B/C/朝.md", movedPath("A/C/朝.md", "A", "B", true))
         assertEquals("A plans/朝.md", movedPath("A plans/朝.md", "A", "B", true))

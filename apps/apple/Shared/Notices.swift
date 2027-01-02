@@ -6,6 +6,8 @@ struct News: Identifiable {
     let id = UUID()
     let text: String
     let undo: (@MainActor () -> Void)?
+    /// Leads to the changes that wait for a decision.
+    var review: (@MainActor () -> Void)?
 }
 
 /// Hands a message to the screen reader, which does not look at the line where it appears.
@@ -25,8 +27,9 @@ extension Desk {
         #endif
     }
     /// With `untilSeen`, the time of the message begins when somebody comes back to the window.
-    func inform(_ text: String, undo: (@MainActor () -> Void)? = nil, untilSeen: Bool = false) {
-        let item = News(text: text, undo: undo)
+    func inform(_ text: String, undo: (@MainActor () -> Void)? = nil, review: (@MainActor () -> Void)? = nil,
+                untilSeen: Bool = false) {
+        let item = News(text: text, undo: undo, review: review)
         news = item
         newsHeld = false
         announce(text)
@@ -56,13 +59,14 @@ extension Desk {
         }
     }
     /// Tells what was done, with a button that takes it back.
-    func offerUndo(_ text: String, leaving: Bool = false, untilSeen: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
+    func offerUndo(_ text: String, leaving: Bool = false, untilSeen: Bool = false, review: (@MainActor () -> Void)? = nil,
+                   _ body: @escaping @MainActor () async throws -> Void) {
         let root = core.root
         let undo: @MainActor () -> Void = { [weak self] in
             guard let self, self.core.root == root else { return }
             self.transition(leaving: leaving, body)
         }
-        inform(text, undo: undo, untilSeen: untilSeen)
+        inform(text, undo: undo, review: review, untilSeen: untilSeen)
     }
 }
 
@@ -135,6 +139,8 @@ struct PassingNews: View {
                             desk.refocus()
                         }.disabled(desk.busy)
                     }
+                    // The news stays there, for who comes back to take the move back.
+                    if let review = news.review { Button(tr("Suggested Changes")) { review() }.disabled(desk.busy) }
                     Button {
                         desk.news = nil
                         desk.refocus()

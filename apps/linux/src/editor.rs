@@ -1999,6 +1999,7 @@ impl Ui {
         if !self.dirty.replace(true) {
             self.state.set_label(t("Editing"));
         }
+        self.spell_typed();
         self.schedule_edit();
         self.style_soon();
     }
@@ -2055,6 +2056,7 @@ impl Ui {
             };
             self.present_source(view);
         }
+        self.spell_rested();
         self.count_soon();
         self.spawn(|ui| async move { ui.check_links().await });
         self.suggest(generation).await

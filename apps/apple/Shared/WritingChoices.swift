@@ -30,6 +30,8 @@ struct WritingChoices: Equatable {
     var limitsWidth = false
     var continuesLists = true
     var wraps = true
+    /// What was copied from a page of the web comes as Markdown.
+    var pastesPages = true
     /// The spaces of one level of a list.
     var indent = 4
     #if os(iOS)
@@ -50,6 +52,7 @@ struct WritingChoices: Equatable {
         limitsWidth = flag("limitWidth", false)
         continuesLists = flag("continueLists", true)
         wraps = flag("wrapLines", true)
+        pastesPages = flag("pastePages", true)
         spelling = flag("spellCheck", spelling)
         showsCounts = flag("showCounts", true)
         showsTools = flag("showTools", true)
@@ -67,6 +70,7 @@ struct WritingChoices: Equatable {
         keep("limitWidth", limitsWidth, initial.limitsWidth)
         keep("continueLists", continuesLists, initial.continuesLists)
         keep("wrapLines", wraps, initial.wraps)
+        keep("pastePages", pastesPages, initial.pastesPages)
         keep("indentSize", indent, initial.indent)
         keep("spellCheck", spelling, initial.spelling)
         keep("saveDelay", delay, initial.delay)

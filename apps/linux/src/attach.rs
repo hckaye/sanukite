@@ -37,7 +37,18 @@ impl Ui {
             let files = formats.contains_type(gdk::FileList::static_type());
             let words = formats.contains_type(glib::Type::STRING);
             let picture = formats.contains_type(gdk::Texture::static_type()) && !words;
+            if ui.plain_paste.get() {
+                return;
+            }
             if !files && !picture {
+                // A spreadsheet also offers a picture of what was copied. Its table says more.
+                if let Some(kind) = paste::page(&formats)
+                    && ui.preferences.borrow().paste_markdown
+                    && ui.can_edit()
+                {
+                    view.stop_signal_emission_by_name("paste-clipboard");
+                    ui.paste_page(kind);
+                }
                 return;
             }
             view.stop_signal_emission_by_name("paste-clipboard");

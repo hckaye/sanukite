@@ -165,6 +165,22 @@ enum InlineAction {
     Cell(Way),
 }
 
+/// A press on a link in the text that opens it, unless it becomes a drag or a double click. Until
+/// that is clear the text looks as if nobody had touched it.
+pub(crate) struct Press {
+    version: u64,
+    link: i32,
+    /// The caret and the other end of the selection before the press.
+    place: (i32, i32),
+    /// Nothing tells yet that it is more than a click.
+    click: bool,
+}
+
+/// How long a click on a link waits for a second one, in milliseconds.
+const SECOND_CLICK: u64 = 250;
+/// What opens a link when no second click comes.
+type Opening = Rc<RefCell<Option<glib::SourceId>>>;
+
 /// A picture, a file or a note that stands in the text.
 struct Named {
     start: i32,
@@ -316,6 +332,17 @@ impl Presentation {
             .chain(signs.map(|sign| sign.0))
             .fold(0, |all, start| all * 31 + i64::from(start) + 1)
     }
+    /// Whether a place is in code, in the properties at the top or in a table.
+    fn literal(&self, at: i32) -> bool {
+        let framed = |s: &Style| match s.tag {
+            "properties" => s.start <= at && at <= s.end,
+            "block" | "listing" => s.start < at && at <= s.end,
+            _ => false,
+        };
+        self.frames.iter().any(framed)
+            || (self.styles.iter()).any(|s| s.tag == "code" && s.start < at && at < s.end)
+            || self.tables.iter().any(|t| t.0 <= at && at <= t.1)
+    }
     // Where the bullet or the box begins that the caret touches, or -1.
     fn marker_at(&self, caret: i32) -> i32 {
         let after = self.styles.partition_point(|s| s.start <= caret + 2);
@@ -333,6 +360,39 @@ impl Presentation {
     /// How long the text was when it was parsed.
     pub fn length(&self) -> i32 {
         self.length
+    }
+    /// What is no prose between two places: code, formulas, tags, and the signs and names that
+    /// only Markdown needs. The places can lie inside of each other.
+    pub fn no_prose(&self, from: i32, to: i32) -> Vec<(i32, i32)> {
+        let first = |list: &[Style]| list.partition_point(|s| s.start < from).saturating_sub(12);
+        let names = |tag: &str| matches!(tag, "property" | "footnote");
+        let marks = |tag: &str| matches!(tag, "syntax" | "code" | "task");
+        let styles = &self.styles[first(&self.styles)..];
+        let styles = styles.iter().filter(|s| marks(s.tag));
+        let reading = self.reading[first(&self.reading)..].iter();
+        // A block can begin far above.
+        let blocks = self.frames.iter().filter(|s| s.tag == "block");
+        let near = |s: &&Style| s.start < to;
+        let places = (styles.take_while(near))
+            .chain(reading.take_while(near).filter(|s| names(s.tag)))
+            .chain(blocks.take_while(near))
+            .map(|s| (s.start, s.end));
+        let math = self.math.iter().map(|m| (m.0, m.1));
+        let all = places.chain(math.take_while(|m| m.0 < to));
+        all.filter(|place| place.1 > from).collect()
+    }
+    /// The links, pictures and addresses between two places.
+    pub fn link_places(&self, from: i32, to: i32) -> Vec<(i32, i32)> {
+        let links = self.links.iter().map(|link| (link.start, link.end));
+        let web = self.web.iter().map(|web| (web.0, web.1));
+        let near = |place: &(i32, i32)| place.0 < to;
+        let all = links.take_while(near).chain(web.take_while(near));
+        all.filter(|place| place.1 > from).collect()
+    }
+    /// The properties at the top of the note.
+    pub fn properties(&self) -> Option<(i32, i32)> {
+        let top = self.frames.iter().find(|s| s.tag == "properties");
+        top.map(|s| (s.start, s.end))
     }
     pub fn parse(source: &str, path: &str, generation: u64) -> Self {
         let doc = markdown::layout_at(source, Some(path));
@@ -1427,6 +1487,7 @@ impl Ui {
             &[("underline", &gtk::pango::Underline::None)],
         );
         buffer.create_tag(Some("long"), &[]);
+        self.wire_spelling();
         let preview = gtk::TextBuffer::new(Some(&buffer.tag_table()));
         mark_long(&preview);
         preview.set_enable_undo(false);
@@ -1435,13 +1496,16 @@ impl Ui {
             let ui = self.clone();
             pane.vadjustment().connect_value_changed(move |_| {
                 ui.schedule_styles();
+                ui.spell_soon();
                 ui.place_suggestions();
                 ui.mark_soon();
                 ui.scroll_along(reading);
             });
             let ui = self.clone();
-            pane.vadjustment()
-                .connect_page_size_notify(move |_| ui.schedule_styles());
+            pane.vadjustment().connect_page_size_notify(move |_| {
+                ui.schedule_styles();
+                ui.spell_soon();
+            });
             let ui = self.clone();
             pane.hadjustment()
                 .connect_page_size_notify(move |_| ui.update_margins());
@@ -1488,6 +1552,7 @@ impl Ui {
         let ui = self.clone();
         keys.connect_key_pressed(move |_, key, _, state| {
             ui.key_pressed();
+            ui.forget_press();
             let modifiers = state & gtk::accelerator_get_default_mod_mask();
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
                 && modifiers == gdk::ModifierType::CONTROL_MASK
@@ -1543,10 +1608,21 @@ impl Ui {
         click.set_button(1);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let pending = Rc::new(Cell::new(None));
+        let opening = Opening::default();
         let press = pending.clone();
+        let waits = opening.clone();
         let ui = self.clone();
         click.connect_pressed(move |gesture, count, x, y| {
             press.take();
+            if count == 1 {
+                ui.forget_press();
+            } else if let Some(press) = &mut *ui.pressed.borrow_mut() {
+                // The signs of the line wait for the end of this one too.
+                press.click = false;
+            }
+            if let Some(timer) = waits.take() {
+                timer.remove();
+            }
             let plain = gesture.current_event_state() & gtk::accelerator_get_default_mod_mask();
             if count == 1
                 && plain.is_empty()
@@ -1554,6 +1630,26 @@ impl Ui {
                 && gesture.set_state(gtk::EventSequenceState::Claimed)
             {
                 ui.turn_fold(false, &fold);
+                return;
+            }
+            if count == 1
+                && plain.is_empty()
+                && let Some(action) = ui.plain_link(x as i32, y as i32)
+            {
+                let version = ui.generation.get();
+                if let InlineAction::Link(link) = action {
+                    // The text view goes on with it, as it may become a selection.
+                    let (text, ends) = (ui.text(), ui.text().selection_bound());
+                    let place = (text.cursor_position(), text.iter_at_mark(&ends).offset());
+                    ui.pressed.replace(Some(Press {
+                        version,
+                        link,
+                        place,
+                        click: true,
+                    }));
+                } else if gesture.set_state(gtk::EventSequenceState::Claimed) {
+                    press.set(Some((version, action)));
+                }
                 return;
             }
             if count == 1
@@ -1578,26 +1674,63 @@ impl Ui {
         });
         let release = pending.clone();
         let ui = self.clone();
-        click.connect_released(move |_, _, x, y| {
-            if let Some((version, action)) = release.take()
-                && version == ui.generation.get()
-                && ui
-                    .inline_action(x as i32, y as i32, !matches!(action, InlineAction::Task(_)))
-                    .as_ref()
-                    == Some(&action)
-            {
-                match action {
-                    InlineAction::Task(marker) => ui.toggle_marker(marker),
-                    InlineAction::Cell(way) => ui.go_along(way),
-                    InlineAction::Link(offset) => {
-                        ui.follow_at(offset);
-                    }
+        click.connect_released(move |gesture, _, x, y| {
+            let held = gesture.current_event_state() & gtk::accelerator_get_default_mod_mask();
+            let (x, y) = (x as i32, y as i32);
+            if ui.pressed.borrow().is_some() {
+                ui.release_link(x, y, &opening);
+            }
+            let Some((version, action)) = release.take() else {
+                return;
+            };
+            if version != ui.generation.get() {
+                return;
+            }
+            let link = !matches!(action, InlineAction::Task(_));
+            if ui.inline_action(x, y, link).as_ref() != Some(&action) {
+                return;
+            }
+            match action {
+                InlineAction::Task(marker) => ui.toggle_marker(marker),
+                InlineAction::Cell(way) if held.is_empty() => {
+                    ui.open_soon(&opening, move |ui| ui.go_along(way));
+                }
+                InlineAction::Cell(way) => ui.go_along(way),
+                InlineAction::Link(offset) => {
+                    ui.follow_at(offset);
                 }
             }
         });
+        let ui = self.clone();
         click.connect_stopped(move |_| {
             pending.take();
+            if let Some(press) = &mut *ui.pressed.borrow_mut() {
+                press.click = false;
+            }
         });
+        // The signs of the line come when a drag is over, not under the pointer.
+        let end = gtk::EventControllerLegacy::new();
+        end.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        end.connect_event(move |_, event| {
+            use gdk::EventType::{ButtonRelease, TouchCancel, TouchEnd};
+            let over = matches!(event.event_type(), ButtonRelease | TouchCancel | TouchEnd);
+            if over && ui.pressed.borrow().is_some() {
+                let ui = ui.clone();
+                glib::idle_add_local_once(move || {
+                    let click = ui
+                        .pressed
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|press| press.click);
+                    if !click {
+                        ui.forget_press();
+                    }
+                });
+            }
+            glib::Propagation::Proceed
+        });
+        self.edit.add_controller(end);
         self.edit.add_controller(click);
         self.edit.set_has_tooltip(true);
         let ui = self.clone();
@@ -1608,6 +1741,15 @@ impl Ui {
                     return true;
                 }
                 // Hidden marks leave only the text of a link, so its target stands here.
+                if !keyboard && let Some(action) = ui.plain_link(x, y) {
+                    let target = match action {
+                        InlineAction::Cell(Way::Note(target) | Way::Web(target)) => Some(target),
+                        InlineAction::Link(link) => ui.target_at(link).map(|(_, target)| target),
+                        InlineAction::Task(_) => None,
+                    };
+                    tip.set_text(target.as_deref());
+                    return true;
+                }
                 let place = ui.offset_at(ui.edit.upcast_ref(), x, y);
                 if !keyboard && let Some((_, target)) = place.and_then(|at| ui.target_at(at)) {
                     tip.set_text(Some(&format!("{target}\n{}", t("Ctrl+click to open"))));
@@ -1635,16 +1777,18 @@ impl Ui {
                 let Some(view) = motion.widget().and_downcast::<gtk::TextView>() else {
                     return;
                 };
-                let held = motion
-                    .current_event_state()
-                    .contains(gdk::ModifierType::CONTROL_MASK);
+                let held = motion.current_event_state() & gtk::accelerator_get_default_mod_mask();
+                let plain = held.is_empty();
+                let held = held.contains(gdk::ModifierType::CONTROL_MASK);
                 let reading = view == ui.reader;
                 let acts = ui.offset_at(&view, x as i32, y as i32).is_some_and(|at| {
                     (reading || held) && ui.target_at(at).is_some()
                         || (reading || ui.mode.get() == Mode::Live)
                             && ui.marker_between(at, at + 1).is_some()
                 });
-                let acts = acts || ui.fold_at(&view, x as i32, y as i32).is_some();
+                let acts = acts
+                    || ui.fold_at(&view, x as i32, y as i32).is_some()
+                    || !reading && plain && ui.plain_link(x as i32, y as i32).is_some();
                 let name = if acts { "pointer" } else { "text" };
                 if last.replace(name) != name {
                     view.set_cursor_from_name(Some(name));
@@ -1692,7 +1836,7 @@ impl Ui {
         if !self.can_edit() || !link && self.mode.get() != Mode::Live {
             return None;
         }
-        if link && let Some(way) = self.block_link(x, y) {
+        if link && let Some(way) = self.block_link(x, y, true) {
             return Some(InlineAction::Cell(way));
         }
         let (x, y) = self
@@ -1705,6 +1849,74 @@ impl Ui {
         } else {
             self.marker_between(offset, offset + 1)
                 .map(InlineAction::Task)
+        }
+    }
+
+    /// The link that a click without any key opens in the live preview. Where the caret is in a link
+    /// already, a click moves it, and a picture shows its source.
+    fn plain_link(&self, x: i32, y: i32) -> Option<InlineAction> {
+        if !self.can_edit() || self.mode.get() != Mode::Live {
+            return None;
+        }
+        if let Some(way) = self.block_link(x, y, false) {
+            return Some(InlineAction::Cell(way));
+        }
+        if self.block_at(x, y).is_some() {
+            return None;
+        }
+        let at = self.offset_at(self.edit.upcast_ref(), x, y)?;
+        let (start, _) = self.target_at(at)?;
+        let picture = self.web_at(at).is_none() && self.link_at(at).is_some_and(|l| l.image);
+        let caret = self.pressed.borrow().as_ref().map(|press| press.place.0);
+        let caret = caret.unwrap_or_else(|| self.text().cursor_position());
+        let held = self.link_around(caret);
+        let held = held.is_some_and(|(start, end)| start <= at && at < end);
+        (!picture && !held).then_some(InlineAction::Link(start))
+    }
+
+    /// The button went up after a press on a link. The caret goes back to where it was when the
+    /// link opens. Until then a second click has to find it where the first one put it.
+    fn release_link(&self, x: i32, y: i32, opening: &Opening) {
+        let here = self.offset_at(self.edit.upcast_ref(), x, y);
+        let here = here.and_then(|at| self.target_at(at)).map(|(link, _)| link);
+        let opens = self.pressed.borrow().as_ref().is_some_and(|press| {
+            press.click && press.version == self.generation.get() && here == Some(press.link)
+        });
+        if !opens || self.text().has_selection() {
+            return self.forget_press();
+        }
+        self.open_soon(opening, |ui| {
+            let (text, press) = (
+                ui.text(),
+                ui.pressed.borrow().as_ref().map(|p| (p.link, p.place)),
+            );
+            if let Some((link, (caret, bound))) = press {
+                text.select_range(&text.iter_at_offset(caret), &text.iter_at_offset(bound));
+                ui.pressed.take();
+                ui.follow_at(link);
+            }
+        });
+    }
+
+    /// Opens a link unless another click follows, as two of them select a word.
+    fn open_soon(&self, opening: &Opening, open: impl FnOnce(&Ui) + 'static) {
+        let usual = self.edit.settings().gtk_double_click_time().max(0) as u64;
+        let wait = Duration::from_millis(usual.min(SECOND_CLICK));
+        let (ui, done, version) = (self.clone(), opening.clone(), self.generation.get());
+        opening.replace(Some(glib::timeout_add_local_once(wait, move || {
+            done.take();
+            if version == ui.generation.get() && ui.can_edit() {
+                open(&ui);
+            } else {
+                ui.forget_press();
+            }
+        })));
+    }
+
+    /// The press was no click on a link, so the caret is where it put it.
+    fn forget_press(&self) {
+        if self.pressed.take().is_some() {
+            self.reveal_selection();
         }
     }
 
@@ -1756,6 +1968,14 @@ impl Ui {
                 .iter()
                 .any(|s| s.tag == "listing" && inside(s))
                 || (layout.styles.iter()).any(|s| s.tag == "code" && s.start < at && at < s.end))
+    }
+
+    /// Whether what is written at the caret or over the selection stays as it is: in code, in the
+    /// properties at the top and in a table.
+    pub fn in_literal(&self) -> bool {
+        let (from, to) = self.chosen();
+        let layout = self.display.borrow();
+        layout.literal(from) || layout.literal(to)
     }
 
     pub fn activate_line(&self, prefer_links: bool) {
@@ -1939,6 +2159,7 @@ impl Ui {
             self.show_spot(place.line(), place.aim());
         }
         self.schedule_styles();
+        self.spell_soon();
     }
     pub fn reset_display(&self) {
         self.preview_ticket.set(self.preview_ticket.get() + 1);
@@ -2095,6 +2316,9 @@ impl Ui {
         self.display.borrow_mut().visible = None;
     }
     pub fn reveal_selection(&self) {
+        if self.pressed.borrow().is_some() {
+            return;
+        }
         let marks = self.live_marks.borrow();
         let Some((from, to)) = marks.as_ref() else {
             return;
@@ -2142,6 +2366,9 @@ impl Ui {
     }
 
     fn decorate_visible(&self) {
+        if self.pressed.borrow().is_some() {
+            return self.schedule_styles();
+        }
         if self.composing.get()
             || self.injecting.get()
             || self.mode.get() == Mode::Source
@@ -3777,6 +4004,22 @@ mod tests {
         // A callout after code keeps its look, also where only the callout is seen.
         let view = Presentation::parse("> [!tip] a\n\n```js\n1\n```\n", "日記.md", 1);
         assert!(view.tints.is_sorted_by_key(|s| s.start));
+    }
+
+    #[test]
+    fn code_properties_and_tables_keep_what_is_pasted_plain() {
+        let source = "---\ntitle: x\n---\n文 `code` と\n\n```\nlet\n```\n後\n\n| a | b |\n| - | - |\n| c | d |\n\n末";
+        let view = Presentation::parse(source, "a.md", 1);
+        let at = |word: &str| source[..source.find(word).unwrap()].chars().count() as i32;
+        for word in ["title", "ode", "let", "c | d", "b |"] {
+            assert!(view.literal(at(word)), "{word}");
+        }
+        for word in ["文", "`code", " と", "後", "末"] {
+            assert!(!view.literal(at(word)), "{word}");
+        }
+        // A block that nobody has closed yet goes on to the end.
+        let open = Presentation::parse("a\n```\n", "a.md", 1);
+        assert!(!open.literal(1) && open.literal(6));
     }
 
     #[test]

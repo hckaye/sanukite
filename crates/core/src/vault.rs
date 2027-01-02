@@ -15,8 +15,11 @@ mod export;
 mod folders;
 pub(crate) mod naming;
 mod place;
+mod relink;
+mod removed;
 mod shortcuts;
 mod typing;
+use relink::Relink;
 
 pub struct Vault {
     pub root: PathBuf,
@@ -232,7 +235,7 @@ impl Vault {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
         }
-        let db = db(&state.join("state.sqlite"), 4, Self::upgrade_state)?;
+        let db = db(&state.join("state.sqlite"), 5, Self::upgrade_state)?;
         let v = Self {
             root,
             state,
@@ -242,6 +245,13 @@ impl Vault {
         if v.db.prepare("SELECT 1 FROM staged")?.exists([])? {
             let _lock = v.lock()?;
             v.recover()?;
+        }
+        if v.db
+            .prepare("SELECT 1 FROM deletions WHERE ready=0")?
+            .exists([])?
+        {
+            let _lock = v.lock()?;
+            v.finish_deletions()?;
         }
         // The text stays a draft when it cannot become a file now, as in a folder without access.
         let _ = v.finish_left_behind();
@@ -520,6 +530,11 @@ impl Vault {
                 missing.push(path);
             }
         }
+        if attachments {
+            missing.extend(self.kept_files()?);
+            missing.sort();
+            missing.dedup();
+        }
         Ok(json!(missing))
     }
     // A queued deletion supersedes the server copy. Its previous bytes already
@@ -552,8 +567,11 @@ impl Vault {
         Ok(true)
     }
     fn missing_note(&self, path: &str, restore: Option<&str>) -> Result<Value> {
-        ensure!(allowed(path), crate::t("Invalid path."));
         let _lock = self.lock()?;
+        if let Some(found) = self.kept_file(path, restore)? {
+            return Ok(found);
+        }
+        ensure!(allowed(path), crate::t("Invalid path."));
         ensure!(
             !self.locate(path, false)?.try_exists()?,
             crate::t("A note already exists at the original location.")
@@ -872,7 +890,16 @@ impl Vault {
             "list" => self.ordered_files(r["includeAttachments"] != true, r["sort"].as_str()),
             "bookmarks" | "setBookmark" | "dailyNote" | "templateList" | "templateText"
             | "noteOptions" | "setNoteOptions" => self.shortcuts(op, r),
-            "folders" | "createFolder" | "deleteFolder" | "moveFolder" => self.folder_op(op, r),
+            "folders" | "createFolder" | "deleteFolder" | "moveFolder" | "folderContents" => {
+                self.folder_op(op, r)
+            }
+            "deletedFolders" => self.deleted_folders(),
+            "restoreFolder" => {
+                let _sync = self.sync_lock()?;
+                let _lock = self.lock()?;
+                self.restore_folder(field(r, "id")?)
+            }
+            "undoMove" => self.undo_move(r),
             "read" => self.note(p()?),
             "readCurrent" => {
                 let _guard = self.lock()?;
@@ -883,7 +910,12 @@ impl Vault {
             "missingNotes" => self.missing_notes(r["includeAttachments"] == true),
             "moved" => self.moved(p()?, version()?, r["text"].as_str()),
             "missingNote" => self.missing_note(p()?, None),
-            "restoreMissing" => self.missing_note(p()?, Some(version()?)),
+            "restoreMissing" => {
+                let note = self.missing_note(p()?, Some(version()?))?;
+                self.give_bookmark(p()?)?;
+                self.leave_deletion(p()?)?;
+                Ok(note)
+            }
             "eraseWarning" => self.erase_warning(p()?),
             "eraseMissing" => self.erase_missing(p()?, version()?),
             "save" => self.save(p()?, version()?, field(r, "text")?),
@@ -918,51 +950,31 @@ impl Vault {
                     !self.has_unresolved_changes(p()?)?,
                     t("Check drafts or sync conflicts first.")
                 );
-                self.commit(p()?, version()?, None, true)?;
-                self.db
-                    .execute("DELETE FROM bookmarks WHERE path=?", [p()?])?;
+                if self.large_version(p()?)?.is_some() {
+                    self.remove_large(p()?, version()?)?;
+                } else {
+                    self.commit(p()?, version()?, None, true)?;
+                }
+                self.take_bookmarks(p()?)?;
                 Ok(Value::Null)
             }
-            "rename" | "duplicate" => {
+            "rename" => {
                 let to = field(r, "to")?;
                 same_kind(p()?, to)?;
-                let suggest = op == "rename" && r["suggestLinks"] == true;
-                let preview = if suggest {
-                    self.index_ops("renamePreview", r)?
+                let links = Relink::asked(r);
+                let preview = if links.wanted {
+                    links.preview(self.index_ops("renamePreview", r)?)
                 } else {
                     json!([])
                 };
                 let _lock = self.lock()?;
-                let data = self
-                    .bytes(p()?)?
-                    .context(crate::t("Source file not found."))?;
-                ensure!(
-                    hash(&data) == version()?,
-                    crate::t("The original file changed.")
-                );
-                ensure!(
-                    !self.has_unresolved_changes(to)?
-                        && (op == "duplicate" || !self.has_unresolved_changes(p()?)?),
-                    t("Check drafts or sync conflicts first.")
-                );
-                self.commit(to, "", Some(&data), true)?;
-                let answer = |vault: &Self| -> Result<Value> {
-                    if note_path(to) {
-                        return vault.note(to);
-                    }
-                    Ok(json!({"path":to,"version":hash(&data)}))
-                };
-                if op == "duplicate" {
-                    return answer(self);
-                }
-                self.commit(p()?, version()?, None, true)?;
-                self.move_history(p()?, to, version()?)?;
-                self.move_shortcuts(p()?, to)?;
-                let mut renamed = answer(self)?;
-                if suggest {
-                    self.suggest_links(&mut renamed, preview)?;
-                }
-                Ok(renamed)
+                self.rename_locked(p()?, version()?, to, preview, links.at_once)
+            }
+            "duplicate" => {
+                let to = field(r, "to")?;
+                same_kind(p()?, to)?;
+                let _lock = self.lock()?;
+                self.copy_file(p()?, version()?, to)
             }
             "image" => {
                 use base64::Engine;
@@ -1001,9 +1013,10 @@ impl Vault {
                     json!({"path":path,"type":extension(&path),"size":meta.len(),"file":file});
                 // Reading all of a large file only for its version takes time.
                 if r["version"] == true {
-                    let small = meta.len() <= MAX_FILE as u64;
-                    let bytes = if small { self.bytes(&path)? } else { None };
-                    found["version"] = json!(bytes.as_deref().map(hash));
+                    found["version"] = json!(match self.large_version(&path)? {
+                        Some(version) => version,
+                        None => rev(self.bytes(&path)?.as_deref()),
+                    });
                 }
                 Ok(found)
             }

@@ -169,6 +169,7 @@ impl Ui {
                 ui.hide_suggestions();
             }
             ui.follow_caret();
+            ui.spell_left();
             ui.update_matches();
             if ui.text().has_selection() {
                 ui.count_soon();

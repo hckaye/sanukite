@@ -3,6 +3,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.System;
 
 namespace Sanukite.Desktop;
@@ -123,10 +124,23 @@ public sealed partial class Workspace
         Editor.ContextFlyout = flyout;
         flyout.Opening += (_, _) =>
         {
+            if (CanEdit && HoldsText())
+            {
+                var paste = new AppBarButton { Label = Tr("Paste as plain text"), KeyboardAcceleratorTextOverride = UiText.Shortcut("Ctrl+Shift+V") };
+                paste.Click += (_, _) => { flyout.Hide(); PastePlain(); };
+                flyout.SecondaryCommands.Add(paste);
+            }
             if (!InTable()) return;
             flyout.SecondaryCommands.Add(new AppBarSeparator());
             flyout.SecondaryCommands.Add(new AppBarButton { Label = Tr("Table"), Icon = new FontIcon { Glyph = "\uE8A9" }, Flyout = TableMenu(flyout.Hide) });
         };
+    }
+
+    private static bool HoldsText()
+    {
+        try { return Clipboard.GetContent().Contains(StandardDataFormats.Text); }
+        // Another program has it open.
+        catch (System.Runtime.InteropServices.COMException) { return false; }
     }
 
     // These lines and the one above and below them, whose place they can take.

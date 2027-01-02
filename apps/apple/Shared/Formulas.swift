@@ -257,6 +257,9 @@ final class BlockFragment: NSTextLayoutFragment {
     var codes: [(range: NSRange, above: CGFloat, below: CGFloat)] = []
     var drawings: [(place: Int, picture: LineDrawing)] = []
     var boxes: [(place: Int, done: Bool, font: NoteFont)] = []
+    /// The lines of a table around the words, and how far the highest of these go above their line.
+    var row: RowLines?
+    var rowAscent: CGFloat = 0
     /// Whether the lines below this title are hidden, or nil where it does not fold.
     var closed: Bool?
     private var breadth: CGFloat {
@@ -273,7 +276,9 @@ final class BlockFragment: NSTextLayoutFragment {
         return CGPoint(x: right - FoldArrow.room / 2, y: line.midY)
     }
     override var renderingSurfaceBounds: CGRect {
-        let words = codes.isEmpty ? super.renderingSurfaceBounds : super.renderingSurfaceBounds.insetBy(dx: -3, dy: -2)
+        var words = codes.isEmpty ? super.renderingSurfaceBounds : super.renderingSurfaceBounds.insetBy(dx: -3, dy: -2)
+        if !drawings.isEmpty { words = words.insetBy(dx: 0, dy: -1) }
+        if let area = rowArea { words = words.union(area.insetBy(dx: -1, dy: -2)) }
         guard !marks.kinds.isEmpty || bars.count > 0 else { return words }
         return words.union(CGRect(x: -layoutFragmentFrame.minX, y: 0, width: breadth, height: layoutFragmentFrame.height))
     }
@@ -284,6 +289,7 @@ final class BlockFragment: NSTextLayoutFragment {
                           width: max(0, breadth - 2 * padding), height: layoutFragmentFrame.height)
         marks.draw(in: area, context)
         bars.draw(in: area, besides: marks.kinds.count, context)
+        if let row, let place = rowArea { row.draw(in: place.offsetBy(dx: point.x, dy: point.y), context) }
         for range in marked { ground(range, at: point, in: context) }
         for code in codes { ground(code.range, at: point, in: context, letters: (above: code.above, below: code.below)) }
         for box in boxes { draw(box.done, place: box.place, font: box.font, at: point, in: context) }
@@ -382,10 +388,20 @@ extension GlyphParagraphs: NSTextLayoutManagerDelegate {
             guard let done = value as? Bool, let font = text.attribute(.font, at: place.location, effectiveRange: nil) as? NoteFont else { return }
             boxes.append((place: place.location, done: done, font: font))
         }
-        guard marks != nil || bars != nil || closed != nil || !drawings.isEmpty || !marked.isEmpty || !codes.isEmpty || !boxes.isEmpty
+        let row = text.attribute(.tableRow, at: 0, effectiveRange: nil) as? RowLines
+        guard marks != nil || bars != nil || row != nil || closed != nil || !drawings.isEmpty || !marked.isEmpty || !codes.isEmpty || !boxes.isEmpty
         else { return plain() }
         let fragment = BlockFragment(textElement: textElement, range: textElement.elementRange)
         if let bars { fragment.bars = bars }
+        if let row {
+            fragment.row = row
+            var ascent: CGFloat = 0
+            text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { looks, _, _ in
+                if let font = looks[.font] as? NoteFont { ascent = max(ascent, font.ascender) }
+                if let picture = looks[.attachment] as? NSTextAttachment { ascent = max(ascent, picture.bounds.maxY) }
+            }
+            fragment.rowAscent = ascent
+        }
         fragment.codes = codes
         fragment.boxes = boxes
         if let marks { fragment.marks = marks }

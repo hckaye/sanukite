@@ -10,7 +10,10 @@ using WinRT.Interop;
 
 namespace Sanukite.Desktop;
 
-// Files and pictures that become attachments of the note: chosen, dropped or pasted.
+// The Markdown of a copied page, or null where its plain text says as much.
+internal record Pasted(string? Text);
+
+// Files and pictures that become attachments of the note: chosen, dropped or pasted. Text that is pasted.
 public sealed partial class Workspace
 {
     private const long LargestAttachment = 50L * 1024 * 1024;
@@ -243,22 +246,72 @@ public sealed partial class Workspace
         return $"![[{saved.Path}]]";
     }
 
-    // Only the text of the clipboard, never embedded OLE or RTF.
-    private async Task PasteContent()
+    // The text of the clipboard, or the Markdown of a page that it holds. Never embedded OLE or RTF.
+    private async Task PasteContent(bool plain = false)
     {
         var content = Clipboard.GetContent();
-        if (Brings(content))
+        if (!plain && Brings(content))
         {
             await AttachAll(() => ReadIncoming(content));
             return;
         }
-        if (!content.Contains(StandardDataFormats.Text)) return;
-        string text = await content.GetTextAsync();
-        if (closed || composing || navigating || !ready || Editor.IsReadOnly) return;
+        string? html = plain || !prefs.PasteMarkdown || !CanEdit || !content.Contains(StandardDataFormats.Html) ? null : await HtmlOf(content);
+        await PasteText(content.Contains(StandardDataFormats.Text) ? await content.GetTextAsync() : "", html);
+    }
+    private async Task PasteText(string text, string? html)
+    {
+        bool Open() => !(closed || composing || navigating || !ready || sheetVisible || Editor.IsReadOnly);
+        if (!Open()) return;
+        text = LineBreaks(text.ReplaceLineEndings("\n"));
+        if (html != null && PageFits(text))
+        {
+            var (owner, note) = (vault, current);
+            string? markdown = null;
+            // Without an answer the plain text is still there.
+            try { markdown = (await owner.Call<Pasted>("pasteMarkdown", new() { ["html"] = html })).Text; }
+            catch (IOException) { }
+            if (!Open() || owner != vault || note != null && current?.Path != Settled(note.Path)) return;
+            // Someone can have gone on writing, and the caret can stand in code by now.
+            if (markdown != null && PageFits(text)) text = markdown;
+        }
+        if (text.Length == 0) return;
         var selection = Editor.TextDocument.Selection;
-        selection.SetText(TextSetOptions.None, LineBreaks(text));
+        selection.SetText(TextSetOptions.None, text);
         selection.StartPosition = selection.EndPosition;
         Keep(false, new(0, Aim.Caret));
+    }
+    private const int LargestPage = 8 * 1024 * 1024;
+    // What a program promised it may not hand over.
+    private static async Task<string?> HtmlOf(DataPackageView content)
+    {
+        try { return await content.GetHtmlFormatAsync() is { Length: <= LargestPage } html && System.Text.Encoding.UTF8.GetByteCount(html) <= LargestPage ? html : null; }
+        catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException) { return null; }
+    }
+    // Whether Markdown can take the place of the selection. An address over chosen words of a line stays
+    // an address.
+    private bool PageFits(string plain)
+    {
+        var (note, selection) = (Snapshot(), Editor.TextDocument.Selection);
+        int start = Math.Min(selection.StartPosition, note.Length), end = Math.Clamp(selection.EndPosition, start, note.Length);
+        if (start < end && !note.AsSpan(start, end - start).Contains('\n') && IsAddress(plain.Trim())) return false;
+        return TakesMarkdown(note, start) && TakesMarkdown(note, end);
+    }
+    private static bool IsAddress(string text) => text.Length > 0 && !text.Any(char.IsWhiteSpace) &&
+        Uri.TryCreate(text, UriKind.Absolute, out var url) && url.Scheme is "http" or "https";
+    // Not in code, not in the properties at the top and not in a cell of a table.
+    private bool TakesMarkdown(string text, int at)
+    {
+        int body = TextChange.BodyStart(text);
+        if (at < body || at == body && at > 0 && text[at - 1] != '\n' || OnRow(text, at)) return false;
+        if (parsedAt == serial && parsed != null)
+            return !parsed.Layout.Any(span => span.Kind == "block" ? span.Start <= at && at <= span.End : span.Kind == "code" && span.Start < at && at < span.End);
+        return !CodeAt(text, at) && !(at > 0 && text[at - 1] != '\n' && CodeAt(text, at - 1));
+    }
+    private void PastePlain()
+    {
+        if (!CanEdit) return;
+        if (prefs.Mode == "read") ToggleReading();
+        Guard(() => PasteContent(plain: true));
     }
 
     private void DropFiles(DragEventArgs e)

@@ -56,7 +56,13 @@ final class ScreensTests: XCTestCase {
         }
         shut(close)
         picture("live")
+        app.swipeUp()
+        pause(1)
+        picture("live-end")
         command("reading view", "read")
+        app.swipeUp()
+        pause(1)
+        picture("read-end")
         for (words, name) in [("find in note", "find"), ("outline and links", "outline"), ("graph", "graph"),
                               ("tags", "tags"), ("drafts and history", "history"), ("suggested changes", "changes"),
                               ("switch vault", "vaults"), ("properties", "properties"), ("bookmarks", "bookmarks"),

@@ -1976,18 +1976,20 @@ final class BridgeTests: XCTestCase {
         XCTAssertTrue(defaults.bool(forKey: "showAttachments." + root.path))
         let picture = try XCTUnwrap(desk.treeRows.first { $0.path == "絵/海.png" })
         XCTAssertEqual(VaultDrag.source([VaultDrag(session: desk.syncID, path: picture.path)], in: desk)?.link, "![[絵/海.png]]")
-        // The notes with it get their links to the new place proposed, and nothing is left of that after the way back.
+        // The links in the notes with it go along, and back with it.
         desk.apply(.move(picture), to: "添付/海.png")
         try await waitForDesk(desk, inventory: true)
         XCTAssertEqual(desk.problem, "")
         XCTAssertTrue(desk.tree.contains("添付/海.png"))
-        XCTAssertEqual(desk.news?.text, tr("Moved to {0}.", "添付"))
-        var proposals = try await desk.core.get([Proposal].self, "proposals")
-        XCTAssertEqual(proposals.map(\.after), ["![[添付/海.png]]\n"])
-        desk.panel = nil
+        XCTAssertEqual(desk.news?.text, tr("Moved “{0}” and updated links in 1 note.", "海.png"))
+        XCTAssertNil(desk.news?.review)
+        XCTAssertNil(desk.panel)
+        let page = root.appendingPathComponent("旅.md")
+        XCTAssertEqual(try String(contentsOf: page, encoding: .utf8), "![[添付/海.png]]\n")
         try XCTUnwrap(desk.news?.undo)()
         try await waitForDesk(desk, inventory: true)
-        proposals = try await desk.core.get([Proposal].self, "proposals")
+        XCTAssertEqual(try String(contentsOf: page, encoding: .utf8), "![[絵/海.png]]\n")
+        let proposals = try await desk.core.get([Proposal].self, "proposals")
         XCTAssertEqual(proposals.map(\.after), [])
         XCTAssertTrue(desk.tree.contains("絵/海.png"))
         desk.requestDeletion(picture)
@@ -3667,7 +3669,7 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
-    func testARenamedNoteOffersTheLinksToItAndIsFoundOnTheWayBack() async throws {
+    func testTheLinksFollowARenamedNoteAndItIsFoundOnTheWayBack() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -3690,11 +3692,9 @@ final class BridgeTests: XCTestCase {
         desk.apply(.rename(VaultEntry(path: desk.note.path, kind: .note)), to: "夜明け.md")
         try await waitForDesk(desk)
         XCTAssertEqual(desk.note.path, "夜明け.md")
-        XCTAssertEqual(desk.panel, .changes)
-        let proposals = try await desk.core.get([Proposal].self, "proposals")
-        XCTAssertEqual(proposals.map(\.path), ["夜.md"])
-        XCTAssertEqual(proposals.map(\.after), ["[[夜明け]]\n"])
-        desk.panel = nil
+        XCTAssertNil(desk.panel)
+        XCTAssertEqual(desk.news?.text, tr("Renamed “{0}” and updated links in 1 note.", "夜明け"))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("夜.md"), encoding: .utf8), "[[夜明け]]\n")
         try FileManager.default.removeItem(at: root.appendingPathComponent("昼.md"))
         desk.back()
         try await waitForDesk(desk)
@@ -3846,10 +3846,10 @@ final class BridgeTests: XCTestCase {
 
         desk.apply(.rename(VaultEntry(path: desk.note.path, kind: .note)), to: "夜明け.md")
         try await waitForDesk(desk, inventory: true)
-        XCTAssertEqual(desk.news?.text, tr("Renamed to {0}.", "夜明け"))
+        XCTAssertEqual(desk.news?.text, tr("Renamed “{0}” and updated links in 1 note.", "夜明け"))
         try await undo()
         XCTAssertEqual(desk.note.path, "朝.md")
-        // The links to the new name are no longer proposed.
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("夜.md"), encoding: .utf8), "[[朝]]\n")
         let proposals = try await desk.core.get([Proposal].self, "proposals")
         XCTAssertEqual(proposals.map(\.after), [])
 
@@ -3910,6 +3910,140 @@ final class BridgeTests: XCTestCase {
                                     (NSRange(location: 0, length: 4), false), (NSRange(location: 0, length: 5), true)] {
             XCTAssertEqual(link.isTouched(by: selection), inside)
         }
+    }
+
+    @MainActor
+    func testAFolderGoesWithWhatIsInItAndComesBackWithItsTabs() async throws {
+        XCTAssertEqual(FolderContents(notes: 2, files: 5, folders: 1).consequences,
+                       tr("{0} inside go with it. You can bring it back with “Restore Deleted Notes”.",
+                          tr("{0} and {1}", tr("{0}, {1}", tr("{0} notes", 2), tr("{0} other files", 3)), tr("1 folder"))))
+        XCTAssertEqual(FolderContents(notes: 1, files: 1, folders: 0).consequences,
+                       tr("{0} inside goes with it. You can bring it back with “Restore Deleted Notes”.", tr("1 note")))
+        func folder(_ path: String, _ files: Int) -> DeletedFolder { DeletedFolder(id: path, path: path, files: files, deleted: 0) }
+        XCTAssertEqual(DeletedFolder.others(["旅/a.md", "旅/b.md", "旅行.md"], besides: [folder("旅", 2)]), ["旅行.md"])
+        XCTAssertEqual(DeletedFolder.others(["旅/a.md", "旅/海/b.md"], besides: [folder("旅", 1), folder("旅/海", 1)]), [])
+        // One of them was deleted before the folder, and could not be found anywhere else.
+        XCTAssertEqual(DeletedFolder.others(["旅/a.md", "旅/b.md"], besides: [folder("旅", 1)]), ["旅/a.md", "旅/b.md"])
+
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), trip = VaultEntry(path: "旅", kind: .folder)
+        desk.core = Core(root: root, external: false)
+        for path in ["旅/朝.md", "旅/昼.md", "家.md"] { try await desk.core.run("save", ["path": path, "text": path, "version": ""]) }
+        try await desk.core.run("attach", ["path": "旅/絵/海.png", "base64": Data("絵".utf8).base64EncodedString()])
+        desk.ready = true
+        for path in ["旅/朝.md", "家.md", "旅/昼.md"] {
+            desk.go(path)
+            try await waitForDesk(desk)
+        }
+        desk.changed()
+        desk.snapshot("旅/昼.md 続き", marked: false)
+        desk.requestDeletion(trip)
+        try await waitForDesk(desk)
+        let request = try XCTUnwrap(desk.deletion)
+        XCTAssertEqual([request.contents?.notes, request.contents?.files, request.contents?.folders], [2, 3, 1])
+        desk.remove(request)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.news?.text, tr("Deleted “{0}”.", "旅"))
+        XCTAssertTrue(desk.core.lacks("旅"))
+        XCTAssertEqual(desk.tabs, ["家.md"])
+        XCTAssertEqual(desk.note.path, "家.md")
+        XCTAssertFalse(desk.stack.contains { $0.position.path.hasPrefix("旅/") })
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.tabs, ["旅/朝.md", "家.md", "旅/昼.md"])
+        XCTAssertEqual(desk.note.text, "旅/昼.md 続き")
+        XCTAssertTrue(desk.tree.contains("旅/絵/海.png"))
+
+        // Later the list of what was deleted has it, and a file that came meanwhile stays.
+        try await confirmDeletion(desk, trip)
+        try await waitForDesk(desk, inventory: true)
+        try await desk.core.run("save", ["path": "旅/朝.md", "text": "新しい", "version": ""])
+        let gone = try await desk.core.get([DeletedFolder].self, "deletedFolders")
+        XCTAssertEqual(gone.map(\.path), ["旅"])
+        XCTAssertNotNil(gone.first?.date)
+        let missing = try await desk.core.get([String].self, "missingNotes", ["includeAttachments": true])
+        XCTAssertEqual(DeletedFolder.others(missing, besides: gone), [])
+        desk.restoreFolder(try XCTUnwrap(gone.first))
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.news?.text, tr("1 file has a newer file in its place and was not restored."))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("旅/朝.md"), encoding: .utf8), "新しい")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("旅/昼.md"), encoding: .utf8), "旅/昼.md 続き")
+    }
+
+    @MainActor
+    func testALargeFileMovesAndGoesLikeTheOthers() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), size = UInt64(AttachmentSource.largest + 1)
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "記録.md", "text": "![[海.mp4]]", "version": ""])
+        XCTAssertTrue(FileManager.default.createFile(atPath: root.appendingPathComponent("海.mp4").path, contents: nil))
+        let handle = try FileHandle(forWritingTo: root.appendingPathComponent("海.mp4"))
+        try handle.truncate(atOffset: size)
+        try handle.close()
+        desk.ready = true
+        desk.go("記録.md")
+        try await waitForDesk(desk)
+        desk.apply(.rename(VaultEntry(path: "海.mp4", kind: .attachment)), to: "浜.mp4")
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        // The open note has the new link too.
+        XCTAssertEqual(desk.note.text, "![[浜.mp4]]")
+        try await confirmDeletion(desk, VaultEntry(path: "浜.mp4", kind: .attachment))
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertTrue(desk.core.lacks("浜.mp4"))
+        let kept = try await desk.core.get(MissingFile.self, "missingNote", ["path": "浜.mp4"])
+        XCTAssertNil(kept.text)
+        XCTAssertEqual(kept.size, Int64(size))
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertFalse(desk.core.lacks("浜.mp4"))
+    }
+
+    @MainActor
+    func testANoteWithUnsavedTextKeepsItsLinkUntilSomebodyDecides() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        for (path, text) in [("海.md", "本文"), ("一.md", "[[海]]"), ("二.md", "[[海]]")] {
+            try await desk.core.run("save", ["path": path, "text": text, "version": ""])
+        }
+        let waits = try await desk.core.get(Note.self, "read", ["path": "二.md"])
+        try await desk.core.run("draft", ["path": "二.md", "text": "書きかけ [[海]]", "version": waits.version])
+        desk.ready = true
+        desk.go("一.md")
+        try await waitForDesk(desk)
+        desk.apply(.rename(VaultEntry(path: "海.md", kind: .note)), to: "浜.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.text, "[[浜]]")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("二.md"), encoding: .utf8), "[[海]]")
+        XCTAssertNotNil(desk.news?.review)
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.text, "[[海]]")
+        let proposals = try await desk.core.get([Proposal].self, "proposals")
+        XCTAssertEqual(proposals.map(\.id), [])
+        XCTAssertFalse(desk.core.lacks("海.md"))
     }
 
     @MainActor

@@ -113,16 +113,18 @@ struct VaultNews: Sendable {
     init?(_ operation: String, _ fields: [String: Any], _ answer: Any, in core: Core) {
         let path = fields["path"] as? String, found = answer as? [String: Any]
         switch operation {
-        case "save", "saveMerged", "saveNew", "sourceSave", "duplicate", "attach", "restoreMissing", "dailyNote", "approve", "undo":
+        case "save", "saveMerged", "saveNew", "sourceSave", "duplicate", "attach", "restoreMissing", "restoreFolder", "dailyNote", "approve", "undo":
             // A new note without a version is a draft, and has no file yet.
             guard (found?["version"] as? String) != "", let name = (found?["path"] as? String) ?? path else { return nil }
             files = [name]
         case "delete", "createFolder", "deleteFolder":
             guard let path else { return nil }
             files = [path]
-        case "rename", "moveFolder":
+        case "rename", "moveFolder", "undoMove":
             guard let path, let next = fields["to"] as? String else { return nil }
-            files = [path, next]
+            // The links in these notes went along.
+            let changed = found?["updated"] as? [[String: Any]] ?? []
+            files = [path, next] + changed.compactMap { $0["path"] as? String }
             moved = (path, next)
         case "sync":
             guard let received = found?["received"] as? Int, received > 0 else { return nil }

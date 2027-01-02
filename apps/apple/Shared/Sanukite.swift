@@ -672,8 +672,8 @@ private struct DeletionPrompt: ViewModifier {
             Button(tr("Cancel"), role: .cancel) {}
             Button(tr("Delete"), role: .destructive) { desk.remove(item) }.keyboardShortcut(.defaultAction)
         } message: { item in
-            if item.entry.kind == .folder {
-                Text(tr("Only empty folders can be deleted."))
+            if let contents = item.contents {
+                if !contents.isEmpty { Text(verbatim: contents.consequences) }
             } else if !item.version.isEmpty {
                 // The name of a note is in the title already.
                 let name = item.entry.kind == .attachment ? item.entry.path + "\n" : ""

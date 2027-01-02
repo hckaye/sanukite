@@ -2071,9 +2071,10 @@ extension EditorLink {
         if path == note.path { return note }
         return try await core.get(Note.self, "read", ["path": path])
     }
-    private func reviewLinks(_ proposals: [Proposal], skipped: [String]) {
-        if !proposals.isEmpty { panel = .changes }
-        if !skipped.isEmpty { problem = tr("Notes whose links could not be updated: {0}", skipped.count) }
+    /// The links in other notes went along with a move, or back with it. The open note can be one of them.
+    private func takeLinks(_ moved: MovedEntry) async {
+        if !moved.skipped.isEmpty { problem = tr("Notes whose links could not be updated: {0}", moved.skipped.count) }
+        if !moved.updated.isEmpty { await lookAgain(resolving: true) }
     }
     /// Makes a copy beside the note and opens it. It gets a number where the name is taken.
     func duplicate(_ entry: VaultEntry) {
@@ -2110,14 +2111,11 @@ extension EditorLink {
                 self.openInTab(next, looks: await self.looks(of: next))
             case .move(let entry), .rename(let entry):
                 let old = self.settled(entry.path)
-                guard let links = try await self.move(entry, to: name) else { break }
-                let moved = VaultEntry(path: name, kind: entry.kind)
-                let message = moved.parent == entry.parent ? tr("Renamed to {0}.", moved.title)
-                    : moved.parent.isEmpty ? tr("Moved to the top of the vault.") : tr("Moved to {0}.", moved.parent)
-                self.offerUndo(message) {
-                    // The links to the new name were only proposed. One that was approved stays.
-                    for item in links { try? await self.core.run("reject", ["id": item.id]) }
-                    _ = try await self.move(moved, to: old)
+                guard let moved = try await self.move(entry, to: name) else { break }
+                let place = VaultEntry(path: name, kind: entry.kind)
+                let review: (@MainActor () -> Void)? = moved.proposals.isEmpty ? nil : { [weak self] in self?.present(.changes) }
+                self.offerUndo(moved.words(from: entry, to: place), review: review) {
+                    try await self.takeBack(moved, of: place, to: old)
                     self.relist(old)
                 }
             }
@@ -2131,39 +2129,43 @@ extension EditorLink {
         refreshLibrary(index: false)
         if linked { sync() }
     }
-    /// The changes to links in other notes that wait for approval, or nil for a note that had no file yet.
-    private func move(_ entry: VaultEntry, to name: String) async throws -> [Proposal]? {
+    /// What became of the links in other notes, or nil for a note that had no file yet.
+    private func move(_ entry: VaultEntry, to name: String) async throws -> MovedEntry? {
+        let moved: MovedEntry
         if entry.kind == .folder {
-            let moved = try await core.get(FolderMove.self, "moveFolder", ["path": entry.path, "to": name])
+            moved = try await core.get(MovedEntry.self, "moveFolder", ["path": entry.path, "to": name, "links": "update"])
             relocate(entry.path, to: name)
-            reviewLinks(moved.proposals, skipped: moved.skipped)
-            return moved.proposals
-        }
-        if entry.kind == .attachment {
+        } else if entry.kind == .attachment {
             let version = try await self.version(ofFile: entry.path)
-            let moved = try await core.get(Renamed.self, "rename",
-                ["path": entry.path, "version": version, "to": name, "suggestLinks": true])
+            moved = try await core.get(MovedEntry.self, "rename",
+                ["path": entry.path, "version": version, "to": name, "links": "update"])
             lookForPictures()
-            reviewLinks(moved.proposals, skipped: moved.skipped)
-            return moved.proposals
+        } else {
+            let old = try await read(entry.path)
+            guard !old.version.isEmpty else {
+                let created = try await core.get(Note.self, "save", ["path": name, "text": old.text, "version": ""])
+                show(created, at: position)
+                return nil
+            }
+            moved = try await core.get(MovedEntry.self, "rename",
+                ["path": old.path, "version": old.version, "to": name, "links": "update"])
+            relocate(old.path, to: name)
         }
-        let old = try await read(entry.path)
-        guard !old.version.isEmpty else {
-            let created = try await core.get(Note.self, "save", ["path": name, "text": old.text, "version": ""])
-            show(created, at: position)
-            return nil
-        }
-        let moved = try await core.get(Renamed.self, "rename",
-            ["path": old.path, "version": old.version, "to": name, "suggestLinks": true])
-        relocate(old.path, to: moved.path)
-        reviewLinks(moved.proposals, skipped: moved.skipped)
-        return moved.proposals
+        await takeLinks(moved)
+        return moved
+    }
+    /// The entry gets its former path again, and the links in other notes lead there as before.
+    private func takeBack(_ moved: MovedEntry, of entry: VaultEntry, to old: String) async throws {
+        var fields: [String: Any] = ["path": entry.path, "to": old, "links": moved.changes]
+        if entry.kind == .folder { fields["folder"] = true } else { fields["version"] = moved.version ?? "" }
+        let back = try await core.get(MovedEntry.self, "undoMove", fields)
+        if entry.kind == .attachment { lookForPictures() } else { relocate(entry.path, to: old) }
+        await takeLinks(back)
     }
     /// The version of an attachment, which its deletion and its new name ask for.
     private func version(ofFile path: String) async throws -> String {
         let file = try await core.get(AttachmentFile.self, "attachmentFile", ["path": "./" + path, "version": true])
-        guard file.path == path else { throw Failure(tr("File not found.")) }
-        guard let version = file.version else { throw Failure(tr("Files over 50 MiB cannot be renamed, moved or deleted here.")) }
+        guard file.path == path, let version = file.version else { throw Failure(tr("File not found.")) }
         return version
     }
     /// A file came, went or has another name, so the page asks for its pictures once more.
@@ -2178,8 +2180,12 @@ extension EditorLink {
         transition {
             let entry = entry.kind == .note ? VaultEntry(path: self.settled(entry.path), kind: .note) : entry
             let version: String
+            var contents: FolderContents?
             switch entry.kind {
-            case .folder, .source, .hidden: version = ""
+            case .source, .hidden: version = ""
+            case .folder:
+                version = ""
+                contents = try await self.core.get(FolderContents.self, "folderContents", ["path": entry.path])
             case .attachment: version = try await self.version(ofFile: entry.path)
             case .note: version = try await self.read(entry.path).version
             }
@@ -2189,7 +2195,7 @@ extension EditorLink {
                 links = (try? await self.core.get([String].self, "backlinks", ["path": entry.path]))?.count ?? 0
             }
             guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
-            self.deletion = PendingDeletion(entry: entry, version: version, links: links, vault: vault,
+            self.deletion = PendingDeletion(entry: entry, version: version, links: links, contents: contents, vault: vault,
                                             session: session, document: generation)
         }
     }
@@ -2201,17 +2207,14 @@ extension EditorLink {
             guard self.syncID == request.vault, self.panelSession == request.session,
                   self.document == request.document else { return }
             if entry.kind == .folder {
-                try await self.core.run("deleteFolder", ["path": entry.path])
-                self.collapsed.remove(entry.path)
-                self.offerUndo(tr("Deleted {0}.", entry.name)) {
-                    try await self.core.run("createFolder", ["path": entry.path])
-                    self.relist(entry.path)
-                }
+                try await self.removeFolder(entry, empty: request.contents?.isEmpty != false)
             } else if entry.kind == .attachment {
                 try await self.core.run("delete", ["path": entry.path, "version": request.version])
                 self.lookForPictures()
                 self.offerUndo(tr("Deleted {0}.", entry.name)) {
-                    try await self.core.run("restoreMissing", ["path": entry.path, "version": request.version])
+                    // What is too large for a copy is kept under another version.
+                    let kept = try await self.core.get(MissingFile.self, "missingNote", ["path": entry.path])
+                    try await self.core.run("restoreMissing", ["path": entry.path, "version": kept.version])
                     self.lookForPictures()
                     self.relist(entry.path)
                 }
@@ -2240,6 +2243,63 @@ extension EditorLink {
             }
             self.refreshLibrary(index: false)
             if self.linked { self.sync() }
+        }
+    }
+    /// Deletes a folder with all that is in it. The tabs of its notes close, and come back with it.
+    private func removeFolder(_ entry: VaultEntry, empty: Bool) async throws {
+        // What the list does not show, as the files of the Finder, can still be in there.
+        if empty, (try? await core.run("deleteFolder", ["path": entry.path])) != nil {
+            collapsed.remove(entry.path)
+            offerUndo(tr("Deleted “{0}”.", entry.name)) {
+                try await self.core.run("createFolder", ["path": entry.path])
+                self.relist(entry.path)
+            }
+            return
+        }
+        let gone = try await core.get(DeletedFolder.self, "deleteFolder", ["path": entry.path, "contents": true])
+        func within(_ path: String) -> Bool { path.hasPrefix(entry.path + "/") }
+        let open = within(note.path) ? note.path : nil
+        let left = tabs.enumerated().filter { within($0.element) }.map { index, path -> Position in
+            var place = tabPositions[path] ?? Position(path: path, index: 0, scroll: 0)
+            place.tab = index
+            place.pinned = pinned.contains(path)
+            return place
+        }
+        for place in left where place.path != open { forget(place.path) }
+        stack.removeAll { within($0.position.path) }
+        ahead.removeAll { within($0.position.path) }
+        if let open {
+            let next = await nextTab(beside: open)
+            closeDeleted(opening: next, looks: await looks(ofAny: next))
+        }
+        collapsed = collapsed.filter { $0 != entry.path && !within($0) }
+        lookForPictures()
+        offerUndo(tr("Deleted “{0}”.", entry.name), leaving: open != nil) {
+            try await self.bringBack(gone.id, tabs: left, open: open)
+        }
+    }
+    /// Brings a deleted folder back, with the tabs that its notes had. What has a newer file in its place stays as it is.
+    private func bringBack(_ folder: String, tabs left: [Position] = [], open: String? = nil) async throws {
+        let back = try await core.get(RestoredFolder.self, "restoreFolder", ["id": folder])
+        for place in left where !tabs.contains(place.path) {
+            tabs.insert(place.path, at: min(place.tab ?? tabs.count, tabs.count))
+            if place.pinned == true { pinned.insert(place.path) }
+            tabPositions[place.path] = place
+        }
+        saveTabs()
+        lookForPictures()
+        if let open, let latest = try? await core.get(Note.self, "read", ["path": open]) {
+            openInTab(latest, looks: await looks(of: latest))
+        }
+        relist(back.path)
+        if let words = back.warning { inform(words) }
+    }
+    func restoreFolder(_ folder: DeletedFolder) {
+        transition {
+            // The word that it was deleted is no longer true.
+            self.news = nil
+            try await self.bringBack(folder.id)
+            self.panel = nil
         }
     }
     /// Opens the note of the tab beside a note that is gone, or a blank one.
@@ -2856,9 +2916,9 @@ extension EditorLink {
         }
     }
     /// Takes what came to the open note. One that cannot be read is told of once, and to who asked.
-    private func lookAgain(asked: Bool = false) async {
+    private func lookAgain(asked: Bool = false, resolving: Bool = false) async {
         let path = note.path
-        do { try await reloadCurrent() }
+        do { try await reloadCurrent(resolving: resolving) }
         catch is CancellationError { }
         catch { if asked || !toldUnread.contains(path) { tellUnread(path, error.localizedDescription) } }
     }

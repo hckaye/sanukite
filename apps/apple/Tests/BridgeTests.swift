@@ -3763,6 +3763,7 @@ final class BridgeTests: XCTestCase {
         let before = await desk.loss(of: suggestion)
         XCTAssertNil(before)
         try FileManager.default.removeItem(at: root.appendingPathComponent("夜.md"))
+        desk.panel = .changes
         let told = Mark()
         desk.reviewBatch([suggestion], action: .approve) { _, words, done in
             told.words = words

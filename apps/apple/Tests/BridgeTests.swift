@@ -1883,10 +1883,10 @@ final class BridgeTests: XCTestCase {
         let narrow = try edge()
         paint(90)
         XCTAssertEqual(try edge() - narrow, 120, accuracy: 2)
-        // A table that a page cannot hold shows it smaller, in the reading view with all of its words.
+        // The columns of a table that a page cannot hold wrap, in the reading view too.
         paint(200, reading: true, width: 500)
-        let small = try XCTUnwrap(storage.attribute(.formula, at: second, effectiveRange: nil) as? PlacedFormula)
-        XCTAssertLessThan(small.room, 200)
+        XCTAssertNotNil(storage.attribute(.drawing, at: text.range(of: "| `").location, effectiveRange: nil) as? LineDrawing)
+        XCTAssertNotNil(storage.attribute(.folded, at: 0, effectiveRange: nil) as? FoldedBlock)
         paint(300, width: 300)
         let row = try XCTUnwrap(storage.attribute(.drawing, at: text.range(of: "| `").location, effectiveRange: nil) as? LineDrawing)
         XCTAssertFalse(markdown.math.contains { storage.attribute(.formula, at: $0.start, effectiveRange: nil) != nil })
@@ -2444,12 +2444,18 @@ final class BridgeTests: XCTestCase {
                              live: .nothing, width: 600, note: { _ in note })
         let drawing = try XCTUnwrap(storage.attribute(.drawing, at: 0, effectiveRange: nil) as? LineDrawing)
         // The lines of a callout are one piece, so its bar has no gaps.
-        XCTAssertEqual(drawing.pieces.map { $0.marks != nil }, [false, true, false])
+        XCTAssertEqual(drawing.pieces.map { $0.marks != nil }, [false, true, false, false, false, false])
+        // A row of the table is a piece too, and its lines meet those of the next one.
+        let lines = drawing.pieces.compactMap(\.row)
+        XCTAssertEqual(lines.map { $0.lines.heading }, [true, false])
+        XCTAssertEqual(lines.map { $0.lines.last }, [false, true])
+        XCTAssertEqual(lines[0].area.maxY, lines[1].area.minY, accuracy: 1)
+        XCTAssertEqual(lines[0].area.width, lines[1].area.width)
         let callout = drawing.pieces[1], rest = drawing.pieces[2], text = rest.text.string as NSString
         XCTAssertEqual(callout.text.string.components(separatedBy: "\n").count, 3)
         XCTAssertEqual(callout.marks?.area, CGRect(x: ReadingLayout.inset, y: callout.area.minY, width: 600 - ReadingLayout.inset, height: callout.area.height))
         XCTAssertEqual(rest.area.minY, callout.area.maxY)
-        XCTAssertEqual(drawing.size.height, rest.area.maxY)
+        XCTAssertEqual(drawing.size.height, lines[1].area.maxY + 1)
         func look<T>(_ key: NSAttributedString.Key, _ part: String) -> T? {
             rest.text.attribute(key, at: text.range(of: part).location, effectiveRange: nil) as? T
         }
@@ -2462,11 +2468,11 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(code?.cgColor.alpha ?? 0, ReadingLayout.deepGround, accuracy: 0.01)
         XCTAssertEqual(ground?.cgColor.alpha ?? 0, ReadingLayout.ground, accuracy: 0.01)
         // The cells of a column end one below the other.
-        func right(_ part: String) -> CGFloat {
-            let place = text.range(of: part), line = text.paragraphRange(for: place).location
-            return rest.text.attributedSubstring(from: NSRange(location: line, length: NSMaxRange(place) - line)).size().width
+        func right(_ part: String) throws -> CGFloat {
+            let row = try XCTUnwrap(drawing.pieces.first { $0.row != nil && $0.text.string.contains(part) }).text
+            return row.attributedSubstring(from: NSRange(location: 0, length: NSMaxRange((row.string as NSString).range(of: part)))).size().width
         }
-        XCTAssertEqual(right("数"), right("1"), accuracy: 1.5)
+        XCTAssertEqual(try right("数"), try right("1"), accuracy: 1.5)
 
         // In the reading view it is the same.
         let whole = source as NSString
@@ -2487,7 +2493,7 @@ final class BridgeTests: XCTestCase {
         _ = typography.apply(to: storage, in: NSRange(location: 0, length: storage.length), markdown: markdown, reading: false,
                              live: .nothing, width: 600, formula: { _, _, _ in picture }, note: { _ in note })
         let card = try XCTUnwrap(storage.attribute(.drawing, at: 0, effectiveRange: nil) as? LineDrawing)
-        let last = try XCTUnwrap(card.pieces.last).text, place = (last.string as NSString).range(of: "x^2$").location - 1
+        let last = card.pieces[2].text, place = (last.string as NSString).range(of: "x^2$").location - 1
         XCTAssertNotNil(last.attribute(.attachment, at: place, effectiveRange: nil) as? NSTextAttachment)
     }
 
@@ -3221,6 +3227,13 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(bar.cgColor.alpha, 0)
         let gap: CGFloat = try value(.kern, " 1 |")
         XCTAssertGreaterThan(gap, 0)
+        // Every row has the same lines around its cells, and only the last one has a line below.
+        let rows: [RowLines] = try ["| 名前", "| **長", "| a"].map { try value(.tableRow, $0) }
+        XCTAssertEqual(rows.map(\.heading), [true, false, false])
+        XCTAssertEqual(rows.map(\.last), [false, false, true])
+        XCTAssertEqual(rows[0].edges.count, 3)
+        XCTAssertEqual(rows[0].edges, rows[2].edges)
+        XCTAssertNil(storage.attribute(.tableRow, at: text.range(of: "|:--").location, effectiveRange: nil))
         _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: false, width: 600)
         XCTAssertNil(storage.attribute(.glyph, at: 0, effectiveRange: nil))
     }
@@ -3849,6 +3862,33 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.tree.folders, ["旅"])
         desk.inform("済み")
         XCTAssertNil(desk.news?.undo)
+    }
+
+    @MainActor
+    func testTheLinesOfATableMeetAndItsWordsStandInTheMiddle() async throws {
+        let source = "前\n\n| 名前 | 数 |\n|:--|--:|\n| a | 1000 |\n| 海 | 2 |\n\n後\n"
+        let page = LongPage(source), markdown = try await parsed(source), text = source as NSString
+        paintLive(page.text, markdown, nil, width: 290)
+        let layout = try XCTUnwrap(page.textLayoutManager)
+        layout.ensureLayout(for: layout.documentRange)
+        var areas: [CGRect] = []
+        for part in ["| 名前", "| a", "| 海"] {
+            let line = try XCTUnwrap(layout.line(at: text.range(of: part).location))
+            let fragment = try XCTUnwrap(layout.textLayoutFragment(for: CGPoint(x: 0, y: line.top + line.height / 2)) as? BlockFragment)
+            let area = try XCTUnwrap(fragment.rowArea), run = try XCTUnwrap(fragment.textLineFragments.first)
+            let base = run.typographicBounds.minY + run.glyphOrigin.y, font = NoteTypography().font
+            XCTAssertEqual(base - font.ascender - area.minY, area.maxY - base + font.descender, accuracy: 2, part)
+            XCTAssertTrue(fragment.renderingSurfaceBounds.contains(area), part)
+            areas.append(area.offsetBy(dx: 0, dy: fragment.layoutFragmentFrame.minY))
+        }
+        XCTAssertEqual(areas[0].maxY, areas[1].minY, accuracy: 1.1)
+        XCTAssertEqual(areas[1].maxY, areas[2].minY, accuracy: 0.5)
+        // The room at the edge of a row belongs to that row.
+        for (area, part) in [(areas[1], "| a"), (areas[2], "| 海")] {
+            for height in [area.minY + 1, area.maxY - 1] {
+                XCTAssertEqual(page.block(at: CGPoint(x: 12, y: height + page.textTop))?.place, NSMaxRange(text.range(of: part)), part)
+            }
+        }
     }
 
     @MainActor

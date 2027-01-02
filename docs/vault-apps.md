@@ -2,7 +2,7 @@
 
 自作の HTML をノートと同じ感覚で開き、必要なときにソースを直せる。JavaScript で画面を動かし、利用者が選んだ同じ Vault の Markdown をデータとして使う。端末内で完結し、公開 URL、常駐サーバー、ビルド作業を必要としない。
 
-Windows と Linux には、表示、ソース編集、許可した版の JavaScript 実行、選んだノートの読み取りと変更提案を実装した。macOS、iPhone、iPad、Android には、スクリプトを止めた表示とソース編集を実装した。実際に動かして確認したのは、Windows、QEMU のゲストで動かした Linux、エミュレータで動かした Android で、Apple のクライアントはビルドもしていない。OS ごとの確認範囲は[実装の状況](#実装の状況)に分けて書く。
+Windows、Linux、Mac、iPhone、iPad、Android のどれでも、表示、ソース編集、許可した版の JavaScript 実行、選んだノートの読み取りと変更提案を使える。許可の聞き方と、ページにできることは同じである。OS ごとの確認範囲は[実装の状況](#実装の状況)に分けて書く。
 
 [実装計画](../PLAN.md) ｜ [ネイティブ編集](clients.md) ｜ [変更提案と権限](plugins.md) ｜ [保存と同期](sync.md) ｜ [手書きの例](examples/読書)
 
@@ -24,8 +24,6 @@ PC の AI パネルで「アプリ作成」を有効にし、「読書記録.md 
 3. 初回はスクリプトを止めて静的に表示する。JavaScript が必要なら「この版を実行…」を押し、実行するファイルの一覧を確認して許可する。許可済みの同じ版は、次に開いたときから確認なしで動く。JavaScript だけで描画するアプリは静的な表示が空白になるので、実行とソース確認の方法を上部の案内に出す。
 4. 「ノートを選ぶ」で `読書記録.md` の読み取りを許可する。カードで「読了」を押すと、該当行の `- [ ]` から `- [x]` への差分をネイティブ画面に表示する。承認した時点で元の Markdown に保存し、検索、履歴、同期、取り消しを通常のノートと共有する。
 
-スクリプトの実行とノートの受け渡しは Windows と Linux に限る。ほかの OS では 1 と 2 だけを使える。
-
 ## 実行とデータの境界
 
 | 対象 | 方針 |
@@ -44,11 +42,20 @@ PC の AI パネルで「アプリ作成」を有効にし、「読書記録.md 
 | OS | HTML タブを開いたときだけ使う部品 |
 | --- | --- |
 | Windows | [WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。WinUI のタブ内に配置し、許可したローカル資産だけに応答する。 |
-| macOS・iOS・iPadOS | [WKWebView](https://developer.apple.com/documentation/webkit/wkwebview) と [WKURLSchemeHandler](https://developer.apple.com/documentation/webkit/wkurlschemehandler)。JavaScript を無効にし、アプリ専用の資産要求だけを処理する。それ以外の要求はコンテンツルールで止める。 |
-| Android | システム WebView。JavaScript を無効にし、すべての要求に [shouldInterceptRequest](https://developer.android.com/reference/android/webkit/WebViewClient#shouldInterceptRequest(android.webkit.WebView,%20android.webkit.WebResourceRequest)) でアプリが応答する。[ネイティブ連携の注意点](https://developer.android.com/privacy-and-security/risks/insecure-webview-native-bridges)に従い、ページから呼べるネイティブのオブジェクトを追加しない。 |
+| macOS・iOS・iPadOS | [WKWebView](https://developer.apple.com/documentation/webkit/wkwebview) と [WKURLSchemeHandler](https://developer.apple.com/documentation/webkit/wkurlschemehandler)。アプリ専用の資産要求だけを処理し、それ以外の要求はコンテンツルールで止める。許可した版は、表示のたびに作る別の WKWebView で動かす。[設定の一覧](apple.md#スクリプトの隔離) |
+| Android | システム WebView。許可した版を表示するときだけ JavaScript を有効にし、すべての要求に [shouldInterceptRequest](https://developer.android.com/reference/android/webkit/WebViewClient#shouldInterceptRequest(android.webkit.WebView,%20android.webkit.WebResourceRequest)) でアプリが応答する。[ネイティブ連携の注意点](https://developer.android.com/privacy-and-security/risks/insecure-webview-native-bridges)に従い、ページから呼べるネイティブのオブジェクトを追加しない。ノートの受け渡しには、表示ごとに作る `MessageChannel` を使う。[設定の一覧](mobile-build.md#html-アプリとソース) |
 | Linux | GTK 4 に対応する [WebKitGTK](https://webkitgtk.org/) 6.0 を必要時に読み込む。利用不可ならソースを開き、描画に必要なパッケージを案内する。 |
 
-モバイル版は静的表示だけを提供し、JavaScript 実行とノート連携は含めていない。これらを追加する場合は提供可否を個別に判断する。[Apple の審査ガイドライン 2.5.2・4.7](https://developer.apple.com/app-store/review/guidelines/) の適用、ネイティブ機能の公開に必要な事前許可、個別のデータ共有同意、一覧・年齢制限などを審査前に確認する。[Google Play の実行コード規定](https://support.google.com/googleplay/android-developer/answer/16559646?hl=en)も確認する。許可が確定しない配布版では該当機能を含めず、端末上の設定で解除できないようにする。
+Mac、iPhone、iPad、Android では、アプリを起動してから最初にスクリプトを動かす前に、試験用のページを同じ設定で開き、外への接続を試みる。1 件でも届くか、結果が得られなければ、スクリプトを止めたまま表示し、理由を出す。
+
+### ストアの規約
+
+2027-01-01 に一次情報で確かめた。ページは利用者自身のファイルで、アプリは配布も紹介もしない。
+
+- **App Store**　[審査ガイドライン 4.7](https://developer.apple.com/app-store/review/guidelines/#third-party-software)は、アプリに含まれない HTML5 と JavaScript の小さなアプリを認める。ページには OS の機能を渡さず（4.7.2）、ノートは 1 件ずつ利用者が選んで渡す（4.7.3）。4.7.4 の一覧と 4.7.5 の年齢制限は、第三者のソフトウェアを提供するアプリに向けた規定と読めるが、審査で説明を求められる可能性がある。
+- **Google Play**　[実行コードの規定](https://support.google.com/googleplay/android-developer/answer/16559646)は、WebView の中で動く JavaScript を、ダウンロードした実行コードの禁止から除いている。信頼できないページに JavaScript インターフェースを渡すことは禁じているので、`addJavascriptInterface` を使わない。
+
+ストアの審査には出していない。スクリプトを含めない配布版が必要になったときは、コアのビルド時に環境変数 `SANUKITE_STATIC_APPS` を設定する。その版では許可の操作も出ず、端末上の設定では解除できない。
 
 ## 今の開発で守ること
 
@@ -60,7 +67,7 @@ PC の AI パネルで「アプリ作成」を有効にし、「読書記録.md 
 
 1. HTML の静的表示とソース切替を実装する。日本語、絵文字、改行、相対参照、外部更新、未保存の編集を確認する。開いて閉じるだけなら原本は 1 バイトも変えない。
 2. PC でオフラインの JavaScript 実行と強制停止を検証する。他のアプリやネットワークに到達できず、同期で内容が変わったときは再承認まで動かないことを確かめる。
-3. 読書記録の例を手書きと AI 生成の両方で実行する。許可範囲、競合時の原稿保護、承認、同期、取り消し、失効を検証する。モバイルは審査条件を満たす範囲から提供する。
+3. 読書記録の例を手書きと AI 生成の両方で実行する。許可範囲、競合時の原稿保護、承認、同期、取り消し、失効を検証する。モバイルも同じ範囲を提供する。
 4. [既存の性能・操作性試験](clients.md) に加え、HTML 初回描画、実行中の操作応答、タブを閉じた後の関連プロセス合計メモリを各 OS で測る。通常の編集で WebView プロセスが増えないことも確認する。
 
 ## 実装の状況

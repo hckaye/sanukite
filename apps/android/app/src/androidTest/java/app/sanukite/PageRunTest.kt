@@ -109,7 +109,7 @@ class PageRunTest {
             window.suggest = () => keep('proposed', sanukite.proposeEdit(picked.id, read.version, read.text + '追記\n'));
         """.trimIndent(),
     ) { name, folder ->
-        assertFalse(onMain { desk.page!!.running || shown!!.settings.javaScriptEnabled })
+        assertFalse(onMain { desk.page!!.running || web(activity.window.decorView)!!.settings.javaScriptEnabled })
         allow()
         assertEquals("実行", ask("document.getElementById('state').textContent"))
         assertEquals("rgb(1, 2, 3)", ask("getComputedStyle(document.getElementById('state')).color"))

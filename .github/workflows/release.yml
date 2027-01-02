@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/release.yml'
+      - 'docs/release-notes/**'
       - 'scripts/android-upgrade.sh'
       - 'scripts/build-windows.ps1'
       - 'scripts/linux-container.sh'
@@ -107,7 +108,7 @@ jobs:
         timeout-minutes: 15
         run: |
           sudo apt-get update
-          sudo apt-get install -y ./dist/sanukite_*_amd64.deb gnome-keyring gcr dbus-daemon xvfb xauth xdotool dwm x11-apps busybox-static bsdextrautils procps libsecret-tools bubblewrap libwebkitgtk-6.0-4
+          sudo apt-get install -y ./dist/sanukite_*_amd64.deb gnome-keyring gcr dbus-daemon xvfb xauth xdotool dwm x11-apps busybox-static bsdextrautils procps libsecret-tools bubblewrap libwebkitgtk-6.0-4 libenchant-2-2 hunspell-en-us
           sanukite isolation
           xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh /usr/lib/sanukite
       - name: Save the packages
@@ -309,6 +310,8 @@ jobs:
         run: |
           [[ "$APPLE_RUN" =~ ^[0-9]+$ ]] || exit 1
           version="$(grep -oE '[0-9.]+-preview\.[0-9]+' apps/android/app/build.gradle.kts)"
+          notes="docs/release-notes/v$version.md"
+          [[ -s "$notes" ]] || { echo "::error::Write $notes first"; exit 1; }
           commit="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPLE_RUN" --jq .head_sha)"
           [[ "$commit" == "$GITHUB_SHA" ]] || { echo "::error::The Apple packages are of $commit"; exit 1; }
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --silent 2>/dev/null; then
@@ -325,5 +328,8 @@ jobs:
           fi
           gh run download "$APPLE_RUN" -R "$GITHUB_REPOSITORY" -n Sanukite-Apple -D dist/apple
           pwsh -NoProfile -File scripts/stage-release.ps1 -Version "$version" "${without[@]}"
+          # The draft is complete, so that the person who checks it only has to publish it. An older
+          # draft of the same version stays beside it until somebody deletes it.
+          sed -e "s/@RELEASE_RUN@/$GITHUB_RUN_ID/" -e "s/@APPLE_RUN@/$APPLE_RUN/" "$notes" > "$RUNNER_TEMP/notes.md"
           gh release create "v$version" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
-            --title "v$version" --notes '準備中' "dist/v$version"/*
+            --title "v$version" --notes-file "$RUNNER_TEMP/notes.md" "dist/v$version"/*

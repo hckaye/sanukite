@@ -643,10 +643,8 @@ impl Ui {
         if root {
             section(&[("export-vault", t("Export vault…"))]);
         }
-        if note || file {
+        if note || file || (folder && !root) {
             section(&[("delete", t("Delete…"))]);
-        } else if folder && !root && self.is_empty_folder(&path) {
-            section(&[("delete", t("Delete empty folder…"))]);
         }
         let popup = gtk::PopoverMenu::from_model(Some(&menu));
         popup.insert_action_group("explorer", Some(&actions));
@@ -911,83 +909,54 @@ impl Ui {
         self.changed_entry
             .set(matches!(id, "rename" | "move" | "delete"));
         let folder = if create { id == "new-folder" } else { folder };
-        let current = self.page.borrow().path == path;
         let file = !folder && !create && is_attachment(path);
         let version = if create || folder {
             String::new()
-        } else if file {
-            let found = json!({"path":format!("./{path}"), "version":true});
-            let found = self.call("attachmentFile", found).await?;
-            let Some(version) = found["version"].as_str() else {
-                // It cannot be kept for later, so nothing here takes it away.
-                let place = self.root().join(split(path).0);
-                self.inform_with(
-                    t("Files over 50 MiB cannot be renamed, moved or deleted here."),
-                    t("Show in file manager"),
-                    move |ui| ui.show_folder(&place),
-                );
-                return Ok(());
-            };
-            version.to_owned()
-        } else if current {
-            self.page.borrow().version.clone()
         } else {
-            self.read(path).await?.version
+            self.version_of(path).await?
         };
         if id == "delete" {
             if folder {
-                if !self.is_empty_folder(path) {
-                    self.inform(t("The folder is not empty."));
+                return self.delete_folder(path).await;
+            }
+            if !version.is_empty() {
+                let title = if self.config.borrow().peer.is_some() {
+                    t("Delete on all synced devices?")
+                } else if file {
+                    t("Delete attachment?")
+                } else {
+                    t("Delete note?")
+                };
+                let mut text = note_title(path).to_owned();
+                let refs = self.call("backlinks", json!({"path":path})).await?;
+                match refs.as_array().map_or(0, Vec::len) {
+                    0 => {}
+                    1 => text += &format!("\n{}", t("1 note links to it.")),
+                    n => text += &format!("\n{}", tr!("{0} notes link to it.", n)),
+                }
+                text += &format!("\n\n{}", t("“Restore deleted notes” brings it back."));
+                if !self.confirm(title, &text, t("Delete")).await {
                     return Ok(());
                 }
-                if !self.confirm(t("Delete folder?"), path, t("Delete")).await {
-                    return Ok(());
-                }
-                self.call("deleteFolder", json!({"path":path})).await?;
-                let mut cfg = self.config.borrow_mut();
-                cfg.collapsed.remove(path);
-                if cfg.attachment_folder.as_deref() == Some(path) {
-                    cfg.attachment_folder = None;
-                }
-                drop(cfg);
+                self.call("delete", json!({"path":path,"version":version}))
+                    .await?;
+            }
+            if !file {
+                self.close_tab(path, true).await?;
+            }
+            if !version.is_empty() {
+                // A large file has another version where it is kept.
+                let version = if file {
+                    let kept = self.call("missingNote", json!({"path":path})).await;
+                    kept.map_or(json!(version), |kept| kept["version"].clone())
+                } else {
+                    json!(version)
+                };
                 self.offer_undo(
-                    tr!("Deleted {0}.", path),
-                    "createFolder",
-                    json!({"path":path}),
+                    tr!("Deleted {0}.", note_title(path)),
+                    "restoreMissing",
+                    json!({"path":path,"version":version}),
                 );
-            } else {
-                if !version.is_empty() {
-                    let title = if self.config.borrow().peer.is_some() {
-                        t("Delete on all synced devices?")
-                    } else if file {
-                        t("Delete attachment?")
-                    } else {
-                        t("Delete note?")
-                    };
-                    let mut text = note_title(path).to_owned();
-                    let refs = self.call("backlinks", json!({"path":path})).await?;
-                    match refs.as_array().map_or(0, Vec::len) {
-                        0 => {}
-                        1 => text += &format!("\n{}", t("1 note links to it.")),
-                        n => text += &format!("\n{}", tr!("{0} notes link to it.", n)),
-                    }
-                    text += &format!("\n\n{}", t("“Restore deleted notes” brings it back."));
-                    if !self.confirm(title, &text, t("Delete")).await {
-                        return Ok(());
-                    }
-                    self.call("delete", json!({"path":path,"version":version}))
-                        .await?;
-                }
-                if !file {
-                    self.close_tab(path, true).await?;
-                }
-                if !version.is_empty() {
-                    self.offer_undo(
-                        tr!("Deleted {0}.", note_title(path)),
-                        "restoreMissing",
-                        json!({"path":path,"version":version}),
-                    );
-                }
             }
             self.reload_entries(None);
             return self.remember();
@@ -1004,7 +973,7 @@ impl Ui {
         if !create && to == path {
             return Ok(());
         }
-        let mut saved = match id {
+        let saved = match id {
             "new-folder" => self.call("createFolder", json!({"path":to})).await?,
             "new-note" => return self.create_note(&to).await,
             "duplicate" => {
@@ -1016,7 +985,7 @@ impl Ui {
                     self.close_folder_sheets(path).await,
                     t("A source file has unsaved changes.")
                 );
-                self.call("moveFolder", json!({"path":path,"to":to}))
+                self.call("moveFolder", json!({"path":path,"to":to,"links":"update"}))
                     .await?
             }
             _ if version.is_empty() => {
@@ -1029,62 +998,220 @@ impl Ui {
             _ => {
                 self.call(
                     "rename",
-                    json!({"path":path,"version":version,"to":to,"suggestLinks":true}),
+                    json!({"path":path,"version":version,"to":to,"links":"update"}),
                 )
                 .await?
             }
         };
-        let proposals = saved
-            .get_mut("proposals")
-            .map(Value::take)
-            .unwrap_or_default();
-        let skipped = saved["skipped"].as_array().map_or(0, Vec::len);
-        let offered = proposals.as_array().into_iter().flatten();
-        let offered: Vec<Value> = offered.map(|item| item["id"].clone()).collect();
         if id == "duplicate" {
             self.open_saved(serde_json::from_value(saved)?);
         } else if !create {
-            self.relocate(path, &to);
-            if current && !folder {
-                self.restore_tab(serde_json::from_value(saved)?);
-            } else if folder {
-                let active = self.page.borrow().path.clone();
-                if Path::new(&active).starts_with(&to) {
-                    self.restore_tab(self.read(&active).await?);
-                }
+            let linked = LinksMoved::read(&saved);
+            self.follow_move(path, &to, folder, saved).await?;
+            if folder || !version.is_empty() {
+                self.tell_moved(path, &to, folder, linked);
             }
         }
         self.remember()?;
-        self.reload_entries(Some(to.clone()));
-        if proposals.as_array().is_some_and(|items| !items.is_empty()) {
-            self.review_changes(false, Some(proposals)).await?;
+        self.reload_entries(Some(to));
+        Ok(())
+    }
+
+    async fn version_of(&self, path: &str) -> Result<String> {
+        if is_attachment(path) {
+            let found = json!({"path":format!("./{path}"), "version":true});
+            let found = self.call("attachmentFile", found).await?;
+            let version = found["version"].as_str();
+            return Ok(version.context(t("Attachment not found."))?.to_owned());
         }
-        if matches!(id, "rename" | "move") && (folder || !version.is_empty()) {
-            let (from, now) = (path.to_owned(), to.clone());
-            let (parent, name) = split(&to);
-            let message = if parent == split(path).0 {
-                tr!("Renamed to {0}.", note_title(name))
-            } else if parent.is_empty() {
-                t("Moved to the top of the vault.").to_owned()
-            } else {
-                tr!("Moved to {0}.", parent)
-            };
+        if self.page.borrow().path == path {
+            return Ok(self.page.borrow().version.clone());
+        }
+        Ok(self.read(path).await?.version)
+    }
+
+    /// Takes the tabs along after a move, and shows the open note as it is now: with its own new
+    /// links, or with those that another note got there.
+    async fn follow_move(&self, path: &str, to: &str, folder: bool, saved: Value) -> Result<()> {
+        self.relocate(path, to);
+        let open = self.page.borrow().clone();
+        let page = if !folder && open.path == to {
+            serde_json::from_value(saved)?
+        } else if open.version.is_empty() {
+            return Ok(());
+        } else if let Ok(page) = self.read(&open.path).await {
+            page
+        } else {
+            // It says why when somebody writes in it. The move itself is done.
+            return Ok(());
+        };
+        let went = Path::new(&open.path).starts_with(to);
+        if went && page.text == self.contents() {
+            self.restore_tab(page);
+        } else if went || page.version != open.version {
+            self.renew(page);
+            self.update_tabs();
+        }
+        Ok(())
+    }
+
+    fn tell_moved(&self, path: &str, to: &str, folder: bool, linked: LinksMoved) {
+        let (parent, name) = split(to);
+        let name = if folder { name } else { note_title(name) };
+        let renamed = parent == split(path).0;
+        let message = match (linked.updated, renamed) {
+            (0, true) => tr!("Renamed to {0}.", name),
+            (0, false) if parent.is_empty() => t("Moved to the top of the vault.").to_owned(),
+            (0, false) => tr!("Moved to {0}.", parent),
+            (1, true) => tr!("Renamed “{0}” and updated links in 1 note.", name),
+            (1, false) => tr!("Moved “{0}” and updated links in 1 note.", name),
+            (count, true) => tr!("Renamed “{0}” and updated links in {1} notes.", name, count),
+            (count, false) => tr!("Moved “{0}” and updated links in {1} notes.", name, count),
+        };
+        let (root, from, now) = (self.root(), path.to_owned(), to.to_owned());
+        let rest = linked.rest();
+        self.inform_with(&joined(message, rest), t("Undo"), move |ui| {
+            if ui.root() != root {
+                return;
+            }
+            let (from, now, links) = (from.clone(), now.clone(), linked.ids.clone());
+            ui.transition(move |ui| async move { ui.move_back(&now, &from, folder, links).await });
+        });
+    }
+
+    /// Takes back a move and what it did to the links.
+    async fn move_back(&self, path: &str, to: &str, folder: bool, links: Vec<Value>) -> Result<()> {
+        self.changed_entry.set(true);
+        let mut request = json!({"path":path,"to":to,"links":links});
+        if folder {
+            ensure!(
+                self.close_folder_sheets(path).await,
+                t("A source file has unsaved changes.")
+            );
+            request["folder"] = json!(true);
+        } else {
+            request["version"] = json!(self.version_of(path).await?);
+        }
+        let saved = self.call("undoMove", request).await?;
+        let rest = LinksMoved::read(&saved).rest();
+        self.follow_move(path, to, folder, saved).await?;
+        if !rest.is_empty() {
+            self.inform(&rest);
+        }
+        self.remember()?;
+        self.reload_entries(Some(to.to_owned()));
+        Ok(())
+    }
+
+    async fn delete_folder(&self, path: &str) -> Result<()> {
+        let empty = self.is_empty_folder(path);
+        let (title, text) = if empty {
+            (t("Delete folder?").to_owned(), path.to_owned())
+        } else {
+            let inside = self.call("folderContents", json!({"path":path})).await?;
+            let title = tr!("Delete “{0}”?", split(path).1);
+            (title, goes_along(&inside).unwrap_or(path.to_owned()))
+        };
+        if !self.confirm(&title, &text, t("Delete")).await {
+            return Ok(());
+        }
+        ensure!(
+            self.close_folder_sheets(path).await,
+            t("A source file has unsaved changes.")
+        );
+        let request = json!({"path":path,"contents":!empty});
+        let gone = self.call("deleteFolder", request).await?;
+        let below = |name: &str| Path::new(name).starts_with(path);
+        let open = {
+            let page = self.page.borrow();
+            (!page.version.is_empty() && below(&page.path)).then(|| page.path.clone())
+        };
+        // The open one goes last, so that no other note of the folder takes its place.
+        let tabs = self.config.borrow().tabs.clone();
+        let mut tabs: Vec<String> = tabs.into_iter().filter(|tab| below(tab)).collect();
+        tabs.sort_by_key(|tab| Some(tab) == open.as_ref());
+        for tab in &tabs {
+            self.close_tab(tab, true).await?;
+        }
+        {
+            // A new note does not bring the folder back.
+            let mut page = self.page.borrow_mut();
+            if page.version.is_empty() && below(&page.path) {
+                page.path = split(&page.path).1.to_owned();
+            }
+        }
+        let (collapsed, attachments) = {
+            let mut cfg = self.config.borrow_mut();
+            let (collapsed, others): (BTreeSet<_>, BTreeSet<_>) =
+                std::mem::take(&mut cfg.collapsed)
+                    .into_iter()
+                    .partition(|dir| below(dir));
+            cfg.collapsed = others;
+            let attachments = cfg.attachment_folder.take_if(|folder| below(folder));
+            (collapsed, attachments)
+        };
+        if empty {
+            self.offer_undo(
+                tr!("Deleted {0}.", path),
+                "createFolder",
+                json!({"path":path}),
+            );
+        } else {
+            let root = self.root();
+            let id = gone["id"].clone();
+            let message = tr!("Deleted “{0}”.", split(path).1);
             self.inform_with(&message, t("Undo"), move |ui| {
-                let (from, now) = (from.clone(), now.clone());
-                let offered = offered.clone();
+                if ui.root() != root {
+                    return;
+                }
+                let (id, tabs, open) = (id.clone(), tabs.clone(), open.clone());
+                let (collapsed, attachments) = (collapsed.clone(), attachments.clone());
                 ui.transition(move |ui| async move {
-                    // Links that were not changed yet are right again. The others are offered anew.
-                    for id in offered {
-                        let _ = ui.call("reject", json!({"id":id})).await;
+                    {
+                        let mut cfg = ui.config.borrow_mut();
+                        cfg.collapsed.extend(collapsed);
+                        cfg.attachment_folder = cfg.attachment_folder.take().or(attachments);
                     }
-                    Box::pin(ui.edit_entry("undo-move", &now, folder, Some(from))).await
+                    ui.restore_folder(&id, &tabs, open).await
                 });
             });
         }
-        if skipped > 0 {
-            self.report(&tr!("Could not update links in {0} notes.", skipped));
+        self.reload_entries(None);
+        self.remember()
+    }
+
+    /// Brings back a folder with what was deleted with it, and these tabs of its notes.
+    pub(crate) async fn restore_folder(
+        &self,
+        id: &Value,
+        tabs: &[String],
+        open: Option<String>,
+    ) -> Result<()> {
+        let back = self.call("restoreFolder", json!({"id":id})).await?;
+        // In the other order, so that each finds the place that it had.
+        for tab in tabs.iter().rev() {
+            self.take_back_place(tab);
         }
-        Ok(())
+        if let Some(path) = &open
+            && let Ok(page) = self.read(path).await
+        {
+            self.open_saved(page);
+        }
+        let folder = back["path"].as_str().map(str::to_owned);
+        self.reload_entries(open.or(folder));
+        // The word that it was deleted is no longer true.
+        self.notice.hide();
+        match back["skipped"].as_array().map_or(0, Vec::len) {
+            0 => {}
+            1 => self.inform(t(
+                "1 file has a newer file in its place and was not restored.",
+            )),
+            count => self.inform(&tr!(
+                "{0} files have a newer file in their place and were not restored.",
+                count
+            )),
+        }
+        self.remember()
     }
 
     /// Tells what was deleted, with a button that brings it back.
@@ -1184,6 +1311,81 @@ impl Ui {
     }
 }
 
+/// What a move did to the links: the changes that can be taken back, and how many notes were
+/// written, wait for a decision or were left alone.
+struct LinksMoved {
+    ids: Vec<Value>,
+    updated: usize,
+    proposed: usize,
+    skipped: usize,
+}
+impl LinksMoved {
+    fn read(moved: &Value) -> Self {
+        let list = |name: &str| moved[name].as_array().cloned().unwrap_or_default();
+        let (updated, proposed) = (list("updated"), list("proposals"));
+        Self {
+            updated: updated.len(),
+            proposed: proposed.len(),
+            skipped: list("skipped").len(),
+            ids: [updated, proposed]
+                .concat()
+                .iter()
+                .map(|item| item["id"].clone())
+                .collect(),
+        }
+    }
+    /// What is left to do or to know.
+    fn rest(&self) -> String {
+        let mut words = String::new();
+        if self.proposed > 0 {
+            words = tr!("Suggested changes: {0}", self.proposed);
+        }
+        if self.skipped > 0 {
+            let skipped = tr!("Could not update links in {0} notes.", self.skipped);
+            words = joined(words, skipped);
+        }
+        words
+    }
+}
+
+/// Two sentences on one line. Japanese has no space between them.
+fn joined(first: String, second: String) -> String {
+    let together = first.is_empty() || second.is_empty() || first.ends_with('。');
+    format!("{first}{}{second}", if together { "" } else { " " })
+}
+
+/// What goes with a folder, or nothing when it only has hidden files.
+fn goes_along(inside: &Value) -> Option<String> {
+    let count = |name: &str| inside[name].as_u64().unwrap_or_default();
+    // The core counts the notes among the files.
+    let (notes, folders) = (count("notes"), count("folders"));
+    let others = count("files").saturating_sub(notes);
+    let mut parts = vec![];
+    for (count, one, more) in [
+        (notes, t("1 note"), tr!("{0} notes", notes)),
+        (others, t("1 other file"), tr!("{0} other files", others)),
+        (folders, t("1 folder"), tr!("{0} folders", folders)),
+    ] {
+        match count {
+            0 => {}
+            1 => parts.push(one.to_owned()),
+            _ => parts.push(more),
+        }
+    }
+    let last = parts.pop()?;
+    let first = parts.into_iter().reduce(|a, b| tr!("{0}, {1}", a, b));
+    Some(match first {
+        None if notes + others + folders == 1 => tr!(
+            "{0} inside goes with it. You can bring it back with “Restore deleted notes”.",
+            last
+        ),
+        first => tr!(
+            "{0} inside go with it. You can bring it back with “Restore deleted notes”.",
+            first.map_or(last.clone(), |first| tr!("{0} and {1}", first, last))
+        ),
+    })
+}
+
 fn relocate(name: &mut String, path: &str, to: &str) -> bool {
     if name == path
         || name
@@ -1224,6 +1426,45 @@ mod tests {
         );
         assert_eq!(folders_of_move("海.md", "夏/海.md"), pair("", "夏"));
         assert_eq!(folders_of_move("旅/海.md", "旅/山.md"), None);
+    }
+
+    #[test]
+    fn a_question_names_only_what_goes_with_the_folder() {
+        sanukite::i18n::set_language("en");
+        let goes = |notes, files, folders| {
+            goes_along(&json!({"notes":notes,"files":files,"folders":folders}))
+        };
+        let more = " You can bring it back with “Restore deleted notes”.";
+        // The core counts the notes among the files.
+        assert_eq!(
+            goes(2, 5, 1).unwrap(),
+            format!("2 notes, 3 other files and 1 folder inside go with it.{more}")
+        );
+        assert_eq!(
+            goes(1, 1, 0).unwrap(),
+            format!("1 note inside goes with it.{more}")
+        );
+        assert_eq!(
+            goes(0, 1, 2).unwrap(),
+            format!("1 other file and 2 folders inside go with it.{more}")
+        );
+        assert_eq!(goes(0, 0, 0), None);
+    }
+
+    #[test]
+    fn a_move_tells_what_is_left_of_its_links() {
+        sanukite::i18n::set_language("en");
+        let moved = LinksMoved::read(&json!({
+            "updated":[{"id":"a"},{"id":"b"}], "proposals":[{"id":"c"}], "skipped":["d.md","e.md"]
+        }));
+        assert_eq!(moved.ids, ["a", "b", "c"]);
+        assert_eq!(moved.updated, 2);
+        assert_eq!(
+            moved.rest(),
+            "Suggested changes: 1 Could not update links in 2 notes."
+        );
+        assert_eq!(LinksMoved::read(&json!({"path":"x"})).rest(), "");
+        assert_eq!(joined("直しました。".into(), "一".into()), "直しました。一");
     }
 
     #[test]

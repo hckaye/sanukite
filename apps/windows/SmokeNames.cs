@@ -539,7 +539,7 @@ public sealed partial class Workspace
             return Task.FromResult(menu != null);
         }, "file tree context menu");
         var labels = Hear(menu!.Child).Select(item => item.Name).ToList();
-        check(labels.Contains("新規ノート") && labels.Contains("空のフォルダーを削除…") && current?.Path == note.Path,
+        check(labels.Contains("新規ノート") && labels.Contains("削除…") && current?.Path == note.Path,
             "The requested folder supplies the context menu while a different note stays open");
         menu.IsOpen = false;
         await CheckExplorerMoves(note, directory, check);
@@ -568,6 +568,9 @@ public sealed partial class Workspace
         await CheckChanges(check);
         await CheckNaming(check);
         await CheckUndo(check);
+        await CheckFolders(check);
+        await CheckPasting(check);
+        await CheckPresses(check);
         await CheckPast(check);
         await CheckVersions(check);
         await CheckAttachments(folder, check);
@@ -710,13 +713,14 @@ public sealed partial class Workspace
         await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo brings a note back to its folder");
 
         var linking = await vault.Save(new("取り消しへ.md", "[[取り消し]]", ""));
+        async Task<string> Linked() => (await vault.Read(linking.Path)).Text;
         async Task<int> Waiting() => (await vault.Call<Proposal[]>("proposals")).Count(item => item.Path == linking.Path);
-        var renaming = Navigate(() => RenameNote(current!, "別の名前.md"));
-        (await Opened("変更を確認")).Hide();
-        await renaming;
-        check(await Waiting() == 1 && Notice.Message == "名前を「別の名前」に変えました。", "A new name suggests new links, which can wait");
+        await Navigate(() => RenameNote(current!, "別の名前.md"));
+        check(!dialogOpen && await Linked() == "[[別の名前]]" && await Waiting() == 0 && Notice is { Severity: InfoBarSeverity.Informational, Content: null } &&
+            Notice.Message == "「別の名前」の名前を変え、1件のノートのリンクを直しました。", "The links follow a new name without a question");
         Undo();
-        await Until(async () => !navigating && current?.Path == note.Path && await Waiting() == 0, "Undo takes the suggested links back too");
+        await Until(async () => !navigating && current?.Path == note.Path && await Linked() == "[[取り消し]]", "Undo takes the links back too");
+        await CheckLinksMoved(note, linking, check);
         var deleting = FromTree(() => DeleteEntry(new Row(note.Path, "")));
         var dialog = await Opened("ノートを削除");
         check(dialog.DefaultButton == ContentDialogButton.Primary && Inside(dialog).OfType<TextBlock>().Any(line =>
@@ -730,7 +734,7 @@ public sealed partial class Workspace
         Undo();
         await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo restores a deleted note");
         check(Source() == note.Text && File.Exists(Path.Combine(vault.Root, note.Path)), "The restored note has its text");
-        await vault.Run("delete", new() { ["path"] = linking.Path, ["version"] = linking.Version });
+        await vault.Run("delete", new() { ["path"] = linking.Path, ["version"] = (await vault.Read(linking.Path)).Version });
         Message("失敗", InfoBarSeverity.Error);
         check(!leaving.IsEnabled && Notice.ActionButton == null, "A problem stays until it is closed");
         Notice.IsOpen = false;

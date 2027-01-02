@@ -110,7 +110,7 @@ Architecture: amd64
 Maintainer: Sanukite
 Installed-Size: $installed
 Depends: $($depends -join ', ')
-Recommends: bubblewrap, libsecret-tools, libwebkitgtk-6.0-4
+Recommends: bubblewrap, libsecret-tools, libwebkitgtk-6.0-4, libenchant-2-2
 Section: editors
 Priority: optional
 Homepage: https://github.com/hckaye/sanukite
@@ -120,7 +120,8 @@ Description: notes in a folder of Markdown files
  client, the command line and the server.
  .
  Plugins and HTML apps need bubblewrap, HTML apps also WebKitGTK, and
- synchronization needs libsecret-tools and a running Secret Service.
+ synchronization needs libsecret-tools and a running Secret Service. The
+ spell check uses the dictionaries that libenchant-2-2 finds.
 
 "@
 # AppArmor before 4.0, as in Debian 12, cannot read the profile and does not need it.

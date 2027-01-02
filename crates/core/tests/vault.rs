@@ -1229,6 +1229,14 @@ fn everyday_note_actions_survive_reopen_and_keep_source_files() {
     request(json!({"op":"delete","path":"Templates/日記.md","version":template["version"]}))
         .unwrap();
     assert_eq!(request(json!({"op":"bookmarks"})).unwrap(), json!([]));
+    request(
+        json!({"op":"restoreMissing","path":"Templates/日記.md","version":template["version"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        request(json!({"op":"bookmarks"})).unwrap(),
+        json!(["Templates/日記.md"])
+    );
 }
 
 #[test]

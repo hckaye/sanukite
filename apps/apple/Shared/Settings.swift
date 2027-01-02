@@ -10,7 +10,7 @@ enum SettingGroup: String, CaseIterable {
             return ["Language", "Theme", "Text Font", "Code Font", "Font Size", "Line Spacing", "Limit Line Width",
                     "Show Character Count", "Show Editing Toolbar"]
         case .editor:
-            return ["Default View", "Continue Lists on Enter", "Indent Size", "Spell Check", "Auto-Save Delay"] + Self.wrapped
+            return ["Default View", "Continue Lists on Enter", "Paste web pages as Markdown", "Indent Size", "Spell Check", "Auto-Save Delay"] + Self.wrapped
         case .files: return ["Manage Vaults", "New Note Location", "Attachment Folder", "Sort By", "Show Attachments"]
         case .daily: return ["Daily Notes Folder", "Date Format", "Daily Note Template", "Templates Folder"]
         case .sync: return ["Sync Settings"]
@@ -240,6 +240,12 @@ private struct WritingSettings: View {
             if shows("Default View") { view }
             if shows("Continue Lists on Enter") {
                 SettingSwitch(name: "Continue Lists on Enter", value: $preferences.writing.continuesLists, usual: usual.continuesLists)
+            }
+            if shows("Paste web pages as Markdown") {
+                VStack(alignment: .leading, spacing: 2) {
+                    SettingSwitch(name: "Paste web pages as Markdown", value: $preferences.writing.pastesPages, usual: usual.pastesPages)
+                    Text(tr("Headings, lists, links and tables keep their form.")).font(.footnote).foregroundStyle(.muted)
+                }
             }
             #if os(macOS)
             if shows("Wrap Long Lines") {

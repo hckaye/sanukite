@@ -10,7 +10,7 @@ pub(crate) struct Place {
 }
 
 impl Ui {
-    fn holds_focus(&self, panel: &impl IsA<gtk::Widget>) -> bool {
+    pub fn holds_focus(&self, panel: &impl IsA<gtk::Widget>) -> bool {
         let now = gtk::prelude::GtkWindowExt::focus(&self.win);
         now.is_some_and(|now| now == *panel.upcast_ref() || now.is_ancestor(panel))
     }

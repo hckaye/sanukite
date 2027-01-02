@@ -153,8 +153,8 @@ internal fun Backlinks(d: Desk, checked: (() -> Unit) -> Unit) {
     Header(tr("Backlinks ({0})", found.notes))
     found.byNote.forEach { (path, sentences) ->
         val note = Entry(path)
-        Item(note.title, note.parent) { checked { d.go(path) } }
-        sentences.forEach { Mention(it.lead, it.name, it.tail) { checked { d.go(path, mention = it.hit) } } }
+        Item(note.title, note.parent, newTab = { checked { d.go(path) } }) { checked { d.visit(path) } }
+        sentences.forEach { Mention(it.lead, it.name, it.tail) { checked { d.visit(path, mention = it.hit) } } }
     }
     if (found.next != null) TextButton(d::moreBacklinks) { Text(tr("Show more")) }
 }
@@ -195,9 +195,9 @@ internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
                     }
                 }
                 result.items.forEach { hit ->
-                    fun open(found: Hit?) = checked { if (d.note.path == path) d.go(hit.path, mention = found) }
+                    fun open(found: Hit?) = checked { if (d.note.path == path) d.visit(hit.path, mention = found) }
                     val note = Entry(hit.path)
-                    Item(note.title, note.parent) { open(null) }
+                    Item(note.title, note.parent, newTab = { checked { d.go(hit.path) } }) { open(null) }
                     if (hit.snippet.isNotBlank()) Mention(hit.lead, hit.name, hit.tail) { open(hit) }
                 }
             }
@@ -274,9 +274,9 @@ internal fun GraphPanel(d: Desk) {
                         else {
                             if (list) LazyColumn(Modifier.weight(1f)) {
                                 items(graph.nodes, key = { it.path }) { node ->
-                                    Item(node.title, Entry(node.path).parent) { d.go(node.path) }
+                                    Item(node.title, Entry(node.path).parent, newTab = { d.go(node.path) }) { d.visit(node.path) }
                                 }
-                            } else GraphCanvas(graph, d.note.path) { d.go(it) }
+                            } else GraphCanvas(graph, d.note.path) { d.visit(it) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(tr("Notes: {0} · Links: {1}", graph.nodes.size, graph.edges.size),
                                     Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)

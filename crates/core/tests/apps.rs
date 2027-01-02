@@ -684,3 +684,31 @@ fn files_of_an_answer_are_offered_together_or_not_at_all() {
         b"body { margin: 0 }\n"
     );
 }
+
+#[test]
+fn a_host_without_a_way_before_the_page_gets_the_object_in_the_page() {
+    let d = Device::new();
+    d.shelf();
+    let app = d.call(json!({"op":"appOpen","path":"読書/本棚/index.html"}));
+    let page = |asked: Value| {
+        let mut r =
+            json!({"op":"appAsset","session":app["session"],"path":"/index.html","shim":true});
+        for (name, value) in asked.as_object().unwrap() {
+            r[name] = value.clone();
+        }
+        let bytes = d.call(r)["base64"].as_str().unwrap().to_owned();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(bytes)
+            .unwrap();
+        String::from_utf8(bytes).unwrap()
+    };
+    assert!(!page(json!({})).contains("window.sanukite"), "not allowed");
+    d.call(json!({"op":"appGrant","session":app["session"]}));
+    let whole = page(json!({}));
+    assert!(whole.starts_with("\u{feff}<!doctype html><script>(() => {"));
+    assert!(whole.contains("})();</script>\r\n<meta charset"));
+    assert!(!page(json!({"static":true})).contains("window.sanukite"));
+    assert!(!page(json!({"shim":false})).contains("window.sanukite"));
+    // Only the page itself, and the file stays as it is.
+    assert!(!page(json!({"path":"/main.js"})).contains("window.sanukite"));
+}

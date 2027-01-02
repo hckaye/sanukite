@@ -110,3 +110,35 @@ private fun <D> Shelf<D>.replaceByCopy(doc: Doc<D>, to: D, name: String): D {
     }
     return made
 }
+
+/** Everything below a folder by its path in there, each folder before what is in it. */
+internal fun <D> Shelf<D>.below(folder: D): List<Pair<String, Doc<D>>> {
+    val found = ArrayList<Pair<String, Doc<D>>>()
+    fun visit(at: D, path: String, depth: Int) {
+        check(depth <= 64) { tr("Check the folder structure.") }
+        val names = HashSet<String>()
+        for (doc in inside(at)) {
+            check(doc.name.isNotBlank() && doc.name != "." && doc.name != ".." && doc.name.none { it == '/' || it == '\\' || it == '\u0000' })
+            check(names.add(doc.name.lowercase())) { tr("Multiple files have the same name.") }
+            found += path + doc.name to doc
+            if (doc.folder) visit(doc.id, path + doc.name + "/", depth + 1)
+        }
+    }
+    visit(folder, "", 0)
+    return found
+}
+
+/** Takes a folder away with all that is in it. Each file goes only while it has the digest in [copies], which has its path in
+ *  the folder: that of the copy on this device. What is another one by now or cannot go stays, and so do the folders around
+ *  it. False when something stayed. It fails when nothing at all could go. */
+internal fun <D> Shelf<D>.removeTree(folder: D, copies: Map<String, String>): Boolean {
+    var begun = false
+    var whole = true
+    for ((path, doc) in below(folder).asReversed() + ("" to look(folder))) {
+        fun same() = copies[path]?.let { it == digest(doc.id) } == true
+        val gone = runCatching { if (doc.folder) removeEmpty(doc.id) else same() && delete(doc.id) }.getOrDefault(false)
+        if (gone) begun = true else whole = false
+    }
+    if (!begun) throw FolderRefused()
+    return whole
+}

@@ -207,7 +207,7 @@ final class BridgeTests: XCTestCase {
             "Numbered List", "Bulleted List", "Insert Task", "Quote", "Code Block", "Table",
             "Insert Row Above", "Insert Row Below", "Delete Row", "Insert Column Before", "Insert Column After", "Delete Column",
             "Align Left", "Align Center", "Align Right", "Horizontal Line", "Web Link",
-            "Insert Link", "Attach File…", "Add Photo…", "Toggle Task", "Move Line Up", "Move Line Down",
+            "Insert Link", "Attach File…", "Add Photo…", "Paste as plain text", "Toggle Task", "Move Line Up", "Move Line Down",
             "Save", "Rename…", "Move to…", "Duplicate", "Copy Link", "Copy Path", "Share Text…", "Share File…",
             "Export as PDF…", "Delete…",
             "Next Tab", "Previous Tab", "Move Tab Left", "Move Tab Right", "Pin Tab", "Close Other Tabs", "All Open Tabs",
@@ -882,6 +882,11 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(Shortcuts.usual("Heading 1").label, "⌥⌘1")
         XCTAssertEqual(NoteStyle.strike.usual.label, "⇧⌘X")
         XCTAssertEqual(AppCommand.previousTab.usual.label, "⌃⇧⇥")
+        // The next match has ⌘G in every app, so the graph has another key.
+        XCTAssertEqual(AppCommand.graph.usual.label, "⌃G")
+        XCTAssertEqual(AppCommand.outline.usual.label, "⇧⌘O")
+        XCTAssertEqual(Shortcuts.usual("Paste as plain text").label, "⌥⇧⌘V")
+        XCTAssertFalse(KeyChord.pastePlain.assignable)
         for row in Shortcuts.rows { XCTAssertNotNil(AppLanguage.japanese[row.name], row.name) }
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1883,10 +1888,10 @@ final class BridgeTests: XCTestCase {
         let narrow = try edge()
         paint(90)
         XCTAssertEqual(try edge() - narrow, 120, accuracy: 2)
-        // A table that a page cannot hold shows it smaller, in the reading view with all of its words.
+        // The columns of a table that a page cannot hold wrap, in the reading view too.
         paint(200, reading: true, width: 500)
-        let small = try XCTUnwrap(storage.attribute(.formula, at: second, effectiveRange: nil) as? PlacedFormula)
-        XCTAssertLessThan(small.room, 200)
+        XCTAssertNotNil(storage.attribute(.drawing, at: text.range(of: "| `").location, effectiveRange: nil) as? LineDrawing)
+        XCTAssertNotNil(storage.attribute(.folded, at: 0, effectiveRange: nil) as? FoldedBlock)
         paint(300, width: 300)
         let row = try XCTUnwrap(storage.attribute(.drawing, at: text.range(of: "| `").location, effectiveRange: nil) as? LineDrawing)
         XCTAssertFalse(markdown.math.contains { storage.attribute(.formula, at: $0.start, effectiveRange: nil) != nil })
@@ -1976,18 +1981,20 @@ final class BridgeTests: XCTestCase {
         XCTAssertTrue(defaults.bool(forKey: "showAttachments." + root.path))
         let picture = try XCTUnwrap(desk.treeRows.first { $0.path == "絵/海.png" })
         XCTAssertEqual(VaultDrag.source([VaultDrag(session: desk.syncID, path: picture.path)], in: desk)?.link, "![[絵/海.png]]")
-        // The notes with it get their links to the new place proposed, and nothing is left of that after the way back.
+        // The links in the notes with it go along, and back with it.
         desk.apply(.move(picture), to: "添付/海.png")
         try await waitForDesk(desk, inventory: true)
         XCTAssertEqual(desk.problem, "")
         XCTAssertTrue(desk.tree.contains("添付/海.png"))
-        XCTAssertEqual(desk.news?.text, tr("Moved to {0}.", "添付"))
-        var proposals = try await desk.core.get([Proposal].self, "proposals")
-        XCTAssertEqual(proposals.map(\.after), ["![[添付/海.png]]\n"])
-        desk.panel = nil
+        XCTAssertEqual(desk.news?.text, tr("Moved “{0}” and updated links in 1 note.", "海.png"))
+        XCTAssertNil(desk.news?.review)
+        XCTAssertNil(desk.panel)
+        let page = root.appendingPathComponent("旅.md")
+        XCTAssertEqual(try String(contentsOf: page, encoding: .utf8), "![[添付/海.png]]\n")
         try XCTUnwrap(desk.news?.undo)()
         try await waitForDesk(desk, inventory: true)
-        proposals = try await desk.core.get([Proposal].self, "proposals")
+        XCTAssertEqual(try String(contentsOf: page, encoding: .utf8), "![[絵/海.png]]\n")
+        let proposals = try await desk.core.get([Proposal].self, "proposals")
         XCTAssertEqual(proposals.map(\.after), [])
         XCTAssertTrue(desk.tree.contains("絵/海.png"))
         desk.requestDeletion(picture)
@@ -2444,12 +2451,18 @@ final class BridgeTests: XCTestCase {
                              live: .nothing, width: 600, note: { _ in note })
         let drawing = try XCTUnwrap(storage.attribute(.drawing, at: 0, effectiveRange: nil) as? LineDrawing)
         // The lines of a callout are one piece, so its bar has no gaps.
-        XCTAssertEqual(drawing.pieces.map { $0.marks != nil }, [false, true, false])
+        XCTAssertEqual(drawing.pieces.map { $0.marks != nil }, [false, true, false, false, false, false])
+        // A row of the table is a piece too, and its lines meet those of the next one.
+        let lines = drawing.pieces.compactMap(\.row)
+        XCTAssertEqual(lines.map { $0.lines.heading }, [true, false])
+        XCTAssertEqual(lines.map { $0.lines.last }, [false, true])
+        XCTAssertEqual(lines[0].area.maxY, lines[1].area.minY, accuracy: 1)
+        XCTAssertEqual(lines[0].area.width, lines[1].area.width)
         let callout = drawing.pieces[1], rest = drawing.pieces[2], text = rest.text.string as NSString
         XCTAssertEqual(callout.text.string.components(separatedBy: "\n").count, 3)
         XCTAssertEqual(callout.marks?.area, CGRect(x: ReadingLayout.inset, y: callout.area.minY, width: 600 - ReadingLayout.inset, height: callout.area.height))
         XCTAssertEqual(rest.area.minY, callout.area.maxY)
-        XCTAssertEqual(drawing.size.height, rest.area.maxY)
+        XCTAssertEqual(drawing.size.height, lines[1].area.maxY + 1)
         func look<T>(_ key: NSAttributedString.Key, _ part: String) -> T? {
             rest.text.attribute(key, at: text.range(of: part).location, effectiveRange: nil) as? T
         }
@@ -2462,11 +2475,11 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(code?.cgColor.alpha ?? 0, ReadingLayout.deepGround, accuracy: 0.01)
         XCTAssertEqual(ground?.cgColor.alpha ?? 0, ReadingLayout.ground, accuracy: 0.01)
         // The cells of a column end one below the other.
-        func right(_ part: String) -> CGFloat {
-            let place = text.range(of: part), line = text.paragraphRange(for: place).location
-            return rest.text.attributedSubstring(from: NSRange(location: line, length: NSMaxRange(place) - line)).size().width
+        func right(_ part: String) throws -> CGFloat {
+            let row = try XCTUnwrap(drawing.pieces.first { $0.row != nil && $0.text.string.contains(part) }).text
+            return row.attributedSubstring(from: NSRange(location: 0, length: NSMaxRange((row.string as NSString).range(of: part)))).size().width
         }
-        XCTAssertEqual(right("数"), right("1"), accuracy: 1.5)
+        XCTAssertEqual(try right("数"), try right("1"), accuracy: 1.5)
 
         // In the reading view it is the same.
         let whole = source as NSString
@@ -2487,7 +2500,7 @@ final class BridgeTests: XCTestCase {
         _ = typography.apply(to: storage, in: NSRange(location: 0, length: storage.length), markdown: markdown, reading: false,
                              live: .nothing, width: 600, formula: { _, _, _ in picture }, note: { _ in note })
         let card = try XCTUnwrap(storage.attribute(.drawing, at: 0, effectiveRange: nil) as? LineDrawing)
-        let last = try XCTUnwrap(card.pieces.last).text, place = (last.string as NSString).range(of: "x^2$").location - 1
+        let last = card.pieces[2].text, place = (last.string as NSString).range(of: "x^2$").location - 1
         XCTAssertNotNil(last.attribute(.attachment, at: place, effectiveRange: nil) as? NSTextAttachment)
     }
 
@@ -3221,6 +3234,13 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(bar.cgColor.alpha, 0)
         let gap: CGFloat = try value(.kern, " 1 |")
         XCTAssertGreaterThan(gap, 0)
+        // Every row has the same lines around its cells, and only the last one has a line below.
+        let rows: [RowLines] = try ["| 名前", "| **長", "| a"].map { try value(.tableRow, $0) }
+        XCTAssertEqual(rows.map(\.heading), [true, false, false])
+        XCTAssertEqual(rows.map(\.last), [false, false, true])
+        XCTAssertEqual(rows[0].edges.count, 3)
+        XCTAssertEqual(rows[0].edges, rows[2].edges)
+        XCTAssertNil(storage.attribute(.tableRow, at: text.range(of: "|:--").location, effectiveRange: nil))
         _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: false, width: 600)
         XCTAssertNil(storage.attribute(.glyph, at: 0, effectiveRange: nil))
     }
@@ -3654,7 +3674,7 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
-    func testARenamedNoteOffersTheLinksToItAndIsFoundOnTheWayBack() async throws {
+    func testTheLinksFollowARenamedNoteAndItIsFoundOnTheWayBack() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -3677,11 +3697,9 @@ final class BridgeTests: XCTestCase {
         desk.apply(.rename(VaultEntry(path: desk.note.path, kind: .note)), to: "夜明け.md")
         try await waitForDesk(desk)
         XCTAssertEqual(desk.note.path, "夜明け.md")
-        XCTAssertEqual(desk.panel, .changes)
-        let proposals = try await desk.core.get([Proposal].self, "proposals")
-        XCTAssertEqual(proposals.map(\.path), ["夜.md"])
-        XCTAssertEqual(proposals.map(\.after), ["[[夜明け]]\n"])
-        desk.panel = nil
+        XCTAssertNil(desk.panel)
+        XCTAssertEqual(desk.news?.text, tr("Renamed “{0}” and updated links in 1 note.", "夜明け"))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("夜.md"), encoding: .utf8), "[[夜明け]]\n")
         try FileManager.default.removeItem(at: root.appendingPathComponent("昼.md"))
         desk.back()
         try await waitForDesk(desk)
@@ -3736,15 +3754,16 @@ final class BridgeTests: XCTestCase {
         try await desk.core.run("save", ["path": "夜.md", "text": "[[朝]]\n", "version": ""])
         try await desk.core.run("index")
         desk.ready = true
-        desk.apply(.rename(VaultEntry(path: "朝.md", kind: .note)), to: "夜明け.md")
-        try await waitForDesk(desk)
-        XCTAssertEqual(desk.panel, .changes)
+        // Like one of a plugin, this waits for a decision.
+        let note = try await desk.core.get(Note.self, "read", ["path": "朝.md"])
+        try await desk.core.run("rename", ["path": note.path, "version": note.version, "to": "夜明け.md", "suggestLinks": true])
         let item = try await desk.core.get([Proposal].self, "proposals")
         XCTAssertEqual(item.map(\.path), ["夜.md"])
         let suggestion = try XCTUnwrap(item.first)
         let before = await desk.loss(of: suggestion)
         XCTAssertNil(before)
         try FileManager.default.removeItem(at: root.appendingPathComponent("夜.md"))
+        desk.panel = .changes
         let told = Mark()
         desk.reviewBatch([suggestion], action: .approve) { _, words, done in
             told.words = words
@@ -3833,10 +3852,10 @@ final class BridgeTests: XCTestCase {
 
         desk.apply(.rename(VaultEntry(path: desk.note.path, kind: .note)), to: "夜明け.md")
         try await waitForDesk(desk, inventory: true)
-        XCTAssertEqual(desk.news?.text, tr("Renamed to {0}.", "夜明け"))
+        XCTAssertEqual(desk.news?.text, tr("Renamed “{0}” and updated links in 1 note.", "夜明け"))
         try await undo()
         XCTAssertEqual(desk.note.path, "朝.md")
-        // The links to the new name are no longer proposed.
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("夜.md"), encoding: .utf8), "[[朝]]\n")
         let proposals = try await desk.core.get([Proposal].self, "proposals")
         XCTAssertEqual(proposals.map(\.after), [])
 
@@ -3849,6 +3868,259 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.tree.folders, ["旅"])
         desk.inform("済み")
         XCTAssertNil(desk.news?.undo)
+    }
+
+    @MainActor
+    func testTheLinesOfATableMeetAndItsWordsStandInTheMiddle() async throws {
+        let source = "前\n\n| 名前 | 数 |\n|:--|--:|\n| a | 1000 |\n| 海 | 2 |\n\n後\n"
+        let page = LongPage(source), markdown = try await parsed(source), text = source as NSString
+        paintLive(page.text, markdown, nil, width: 290)
+        let layout = try XCTUnwrap(page.textLayoutManager)
+        layout.ensureLayout(for: layout.documentRange)
+        var areas: [CGRect] = []
+        for part in ["| 名前", "| a", "| 海"] {
+            let line = try XCTUnwrap(layout.line(at: text.range(of: part).location))
+            let fragment = try XCTUnwrap(layout.textLayoutFragment(for: CGPoint(x: 0, y: line.top + line.height / 2)) as? BlockFragment)
+            let area = try XCTUnwrap(fragment.rowArea), run = try XCTUnwrap(fragment.textLineFragments.first)
+            let base = run.typographicBounds.minY + run.glyphOrigin.y, font = NoteTypography().font
+            XCTAssertEqual(base - font.ascender - area.minY, area.maxY - base + font.descender, accuracy: 2, part)
+            XCTAssertTrue(fragment.renderingSurfaceBounds.contains(area), part)
+            areas.append(area.offsetBy(dx: 0, dy: fragment.layoutFragmentFrame.minY))
+        }
+        XCTAssertEqual(areas[0].maxY, areas[1].minY, accuracy: 1.1)
+        XCTAssertEqual(areas[1].maxY, areas[2].minY, accuracy: 0.5)
+        // The room at the edge of a row belongs to that row.
+        for (area, part) in [(areas[1], "| a"), (areas[2], "| 海")] {
+            for height in [area.minY + 1, area.maxY - 1] {
+                XCTAssertEqual(page.block(at: CGPoint(x: 12, y: height + page.textTop))?.place, NSMaxRange(text.range(of: part)), part)
+            }
+        }
+    }
+
+    @MainActor
+    func testAClickOpensALinkUnlessTheCaretIsInIt() async throws {
+        let source = "[[海]] と [波](https://example.com) と #旅 と ![[a.png]] と https://example.org\n"
+        let markdown = try await parsed(source), text = source as NSString
+        func opened(_ part: String) -> String? {
+            markdown.opened(at: text.range(of: part).location, in: text).map { text.substring(with: $0) }
+        }
+        XCTAssertEqual(opened("海"), "[[海]]")
+        XCTAssertEqual(opened("波"), "[波](https://example.com)")
+        XCTAssertEqual(opened("旅"), "#旅")
+        XCTAssertEqual(opened("example.org"), "https://example.org")
+        XCTAssertNil(opened("a.png"))
+        XCTAssertNil(opened(" と"))
+        let link = NSRange(location: 4, length: 6)
+        for (selection, inside) in [(NSRange(location: 4, length: 0), false), (NSRange(location: 5, length: 0), true),
+                                    (NSRange(location: 9, length: 0), true), (NSRange(location: 10, length: 0), false),
+                                    (NSRange(location: 0, length: 4), false), (NSRange(location: 0, length: 5), true)] {
+            XCTAssertEqual(link.isTouched(by: selection), inside)
+        }
+    }
+
+    @MainActor
+    func testACopiedPageIsPastedAsMarkdown() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let html = "<h2>海</h2><p><b>波</b>と<a href=\"https://example.com/\">浜</a></p>"
+        XCTAssertEqual(CopiedPage(data: Data(html.utf8), plain: nil)?.html, html)
+        XCTAssertEqual(CopiedPage(data: try XCTUnwrap(html.data(using: .utf16)), plain: nil)?.html, html)
+        XCTAssertEqual(CopiedPage(data: try XCTUnwrap(html.data(using: .utf16LittleEndian)), plain: nil)?.html, html)
+        XCTAssertNil(CopiedPage(data: Data(count: CopiedPage.largest + 1), plain: "海"))
+        XCTAssertTrue(CopiedPage(html: html, plain: " https://example.com/a\n").isAddress)
+        XCTAssertFalse(CopiedPage(html: html, plain: "海 https://example.com/a").isAddress)
+
+        let desk = Desk(defaults: defaults), editor = InsertRecorder(), page = CopiedPage(html: html, plain: "海\r\n波と浜")
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.editor = editor
+        desk.note = Note(path: "a.md", text: "", version: "")
+        func write(_ text: String, caret: Int, length: Int = 0) {
+            desk.source = text
+            desk.selection = NSRange(location: caret, length: length)
+        }
+        func paste(_ page: CopiedPage) async throws -> NoteEdit? {
+            let before = editor.edits.count
+            guard desk.paste(page, over: desk.selection, in: desk.source as NSString) else { return nil }
+            let deadline = ContinuousClock.now + .seconds(15)
+            while editor.edits.count == before && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(editor.edits.count, before + 1)
+            return editor.edits.last
+        }
+        write("前\n\n", caret: 3)
+        let pasted = "## 海\n\n**波**と[浜](https://example.com/)"
+        var edit = try await paste(page)
+        XCTAssertEqual(edit?.replacement, pasted)
+        XCTAssertEqual(edit?.range, NSRange(location: 3, length: 0))
+        XCTAssertEqual(edit?.selection, NSRange(location: 3 + pasted.utf16.count, length: 0))
+        // A page that says no more than its words comes as they are.
+        edit = try await paste(CopiedPage(html: "<p>海</p>", plain: "海\r\n"))
+        XCTAssertEqual(edit?.replacement, "海\n")
+        // So it does in some code, in the properties and in a table.
+        for (text, part) in [("```\nlet a\n```\n", "a\n"), ("```\nlet a\n", "a\n"), ("文 `code` と\n", "ode"), ("---\na: b\n---\n", "b\n"),
+                             ("| a | b |\n|--|--|\n| c | d |\n", "d |")] {
+            write(text, caret: (text as NSString).range(of: part).location)
+            edit = try await paste(page)
+            XCTAssertEqual(edit?.replacement, "海\n波と浜", text)
+        }
+        for (text, part) in [("```\nlet a\n```\n後\n", "後"), ("文 `code` と\n", "と"), ("---\na: b\n---\n後\n", "後")] {
+            write(text, caret: (text as NSString).range(of: part).location)
+            edit = try await paste(page)
+            XCTAssertEqual(edit?.replacement, pasted, text)
+        }
+        // What was written while the page was read keeps its place, and the words come to the caret.
+        write("前\n", caret: 2)
+        XCTAssertTrue(desk.paste(page, over: desk.selection, in: desk.source as NSString))
+        write("前に\n", caret: 3)
+        let deadline = ContinuousClock.now + .seconds(15), count = editor.edits.count
+        while editor.edits.count == count && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(editor.edits.last?.replacement, "海\n波と浜")
+        XCTAssertEqual(editor.edits.last?.range, NSRange(location: 3, length: 0))
+        // An address over some words, and a page for who wants none of this, are left to the system.
+        write("海の記録", caret: 0, length: 1)
+        edit = try await paste(CopiedPage(html: "<a href=\"https://example.com\">海</a>", plain: "https://example.com"))
+        XCTAssertNil(edit)
+        write("", caret: 0)
+        var choices = WritingChoices(defaults)
+        XCTAssertTrue(choices.pastesPages)
+        choices.pastesPages = false
+        choices.save(to: defaults)
+        edit = try await paste(page)
+        XCTAssertNil(edit)
+    }
+
+    @MainActor
+    func testAFolderGoesWithWhatIsInItAndComesBackWithItsTabs() async throws {
+        XCTAssertEqual(FolderContents(notes: 2, files: 5, folders: 1).consequences,
+                       tr("{0} inside go with it. You can bring it back with “Restore Deleted Notes”.",
+                          tr("{0} and {1}", tr("{0}, {1}", tr("{0} notes", 2), tr("{0} other files", 3)), tr("1 folder"))))
+        XCTAssertEqual(FolderContents(notes: 1, files: 1, folders: 0).consequences,
+                       tr("{0} inside goes with it. You can bring it back with “Restore Deleted Notes”.", tr("1 note")))
+
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), trip = VaultEntry(path: "旅", kind: .folder)
+        desk.core = Core(root: root, external: false)
+        for path in ["旅/朝.md", "旅/昼.md", "家.md"] { try await desk.core.run("save", ["path": path, "text": path, "version": ""]) }
+        try await desk.core.run("attach", ["path": "旅/絵/海.png", "base64": Data("絵".utf8).base64EncodedString()])
+        desk.ready = true
+        for path in ["旅/朝.md", "家.md", "旅/昼.md"] {
+            desk.go(path)
+            try await waitForDesk(desk)
+        }
+        desk.changed()
+        desk.snapshot("旅/昼.md 続き", marked: false)
+        desk.requestDeletion(trip)
+        try await waitForDesk(desk)
+        let request = try XCTUnwrap(desk.deletion)
+        XCTAssertEqual([request.contents?.notes, request.contents?.files, request.contents?.folders], [2, 3, 1])
+        desk.remove(request)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.news?.text, tr("Deleted “{0}”.", "旅"))
+        XCTAssertTrue(desk.core.lacks("旅"))
+        XCTAssertEqual(desk.tabs, ["家.md"])
+        XCTAssertEqual(desk.note.path, "家.md")
+        XCTAssertFalse(desk.stack.contains { $0.position.path.hasPrefix("旅/") })
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.tabs, ["旅/朝.md", "家.md", "旅/昼.md"])
+        XCTAssertEqual(desk.note.text, "旅/昼.md 続き")
+        XCTAssertTrue(desk.tree.contains("旅/絵/海.png"))
+
+        // Later the list of what was deleted has it, and a file that came meanwhile stays.
+        try await confirmDeletion(desk, trip)
+        try await waitForDesk(desk, inventory: true)
+        try await desk.core.run("save", ["path": "旅/朝.md", "text": "新しい", "version": ""])
+        let gone = try await desk.core.get([DeletedFolder].self, "deletedFolders")
+        XCTAssertEqual(gone.map(\.path), ["旅"])
+        XCTAssertNotNil(gone.first?.date)
+        let missing = try await desk.core.get([String].self, "missingNotes", ["includeAttachments": true])
+        XCTAssertEqual(missing, ["旅/昼.md", "旅/絵/海.png"])
+        desk.restoreFolder(try XCTUnwrap(gone.first))
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.news?.text, tr("1 file has a newer file in its place and was not restored."))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("旅/朝.md"), encoding: .utf8), "新しい")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("旅/昼.md"), encoding: .utf8), "旅/昼.md 続き")
+    }
+
+    @MainActor
+    func testALargeFileMovesAndGoesLikeTheOthers() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), size = UInt64(AttachmentSource.largest + 1)
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "記録.md", "text": "![[海.mp4]]", "version": ""])
+        XCTAssertTrue(FileManager.default.createFile(atPath: root.appendingPathComponent("海.mp4").path, contents: nil))
+        let handle = try FileHandle(forWritingTo: root.appendingPathComponent("海.mp4"))
+        try handle.truncate(atOffset: size)
+        try handle.close()
+        desk.ready = true
+        desk.go("記録.md")
+        try await waitForDesk(desk)
+        desk.apply(.rename(VaultEntry(path: "海.mp4", kind: .attachment)), to: "浜.mp4")
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        // The open note has the new link too.
+        XCTAssertEqual(desk.note.text, "![[浜.mp4]]")
+        try await confirmDeletion(desk, VaultEntry(path: "浜.mp4", kind: .attachment))
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertTrue(desk.core.lacks("浜.mp4"))
+        let kept = try await desk.core.get(MissingFile.self, "missingNote", ["path": "浜.mp4"])
+        XCTAssertNil(kept.text)
+        XCTAssertEqual(kept.size, Int64(size))
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertFalse(desk.core.lacks("浜.mp4"))
+    }
+
+    @MainActor
+    func testANoteWithUnsavedTextKeepsItsLinkUntilSomebodyDecides() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        for (path, text) in [("海.md", "本文"), ("一.md", "[[海]]"), ("二.md", "[[海]]")] {
+            try await desk.core.run("save", ["path": path, "text": text, "version": ""])
+        }
+        let waits = try await desk.core.get(Note.self, "read", ["path": "二.md"])
+        try await desk.core.run("draft", ["path": "二.md", "text": "書きかけ [[海]]", "version": waits.version])
+        desk.ready = true
+        desk.go("一.md")
+        try await waitForDesk(desk)
+        desk.apply(.rename(VaultEntry(path: "海.md", kind: .note)), to: "浜.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.text, "[[浜]]")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("二.md"), encoding: .utf8), "[[海]]")
+        XCTAssertNotNil(desk.news?.review)
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.text, "[[海]]")
+        let proposals = try await desk.core.get([Proposal].self, "proposals")
+        XCTAssertEqual(proposals.map(\.id), [])
+        XCTAssertFalse(desk.core.lacks("海.md"))
     }
 
     @MainActor
@@ -4133,6 +4405,8 @@ final class BridgeTests: XCTestCase {
             defaults.set(Data([7]), forKey: "folder")
             defaults.set(try JSONEncoder().encode(Position(path: "読めない.md", index: 0, scroll: 0)), forKey: "position." + root.path)
             let desk = Desk(defaults: defaults) { _, _ in Core(root: root, external: false, selected: selected) }
+            // The first start on a busy machine takes long, and how long it waits is not what this looks at.
+            desk.patience = .seconds(15)
             func check(_ step: String) {
                 XCTAssertEqual(desk.core.root, root, step)
                 XCTAssertTrue(desk.ready && desk.note.version.isEmpty && desk.source.isEmpty && !desk.folderWaits, step)
@@ -4166,6 +4440,8 @@ final class BridgeTests: XCTestCase {
         defaults.set(Data([7]), forKey: "folder")
         defaults.set(try JSONEncoder().encode(Position(path: "読めない.md", index: 0, scroll: 0)), forKey: "position." + root.path)
         let desk = Desk(defaults: defaults) { _, _ in Core(root: root, external: false) }
+        // The first start on a busy machine takes long, and how long it waits is not what this looks at.
+        desk.patience = .seconds(15)
         await desk.start()
         try await waitForDesk(desk, inventory: true)
         XCTAssertTrue(desk.problem.contains("読めない"), desk.problem)
@@ -5408,6 +5684,52 @@ final class BridgeTests: XCTestCase {
         XCTAssertNotEqual(Source.host(), Source.host())
     }
 
+    func testOnlyWellFormedMessagesOfThePageItselfReachTheApp() throws {
+        func sender(main: Bool = true, scheme: String = Source.scheme, host: String = "ab12", port: Int = 0) -> PageMessage.Sender {
+            PageMessage.Sender(mainFrame: main, scheme: scheme, host: host, port: port)
+        }
+        func read(_ body: Any, _ from: PageMessage.Sender? = nil) -> PageMessage? {
+            PageMessage(body, from: from ?? sender(), host: "ab12")
+        }
+        let edit: [String: Any] = ["seq": 3, "call": "proposeEdit", "id": "n", "version": "v", "text": "本文 🌸\u{2028}"]
+        let message = try XCTUnwrap(read(edit))
+        XCTAssertEqual(message.seq, 3)
+        XCTAssertEqual(message.request as? [String: String],
+                       ["call": "proposeEdit", "id": "n", "version": "v", "text": "本文 🌸\u{2028}"])
+        XCTAssertNotNil(read(["seq": 1, "call": "pickNote"]))
+        XCTAssertNotNil(read(["seq": 2, "call": "readNote", "id": "n"]))
+        // A frame, another page, an earlier display of the same page.
+        XCTAssertNil(read(edit, sender(main: false)))
+        XCTAssertNil(read(edit, sender(scheme: "https")))
+        XCTAssertNil(read(edit, sender(host: "cd34")))
+        XCTAssertNil(read(edit, sender(host: "")))
+        XCTAssertNil(read(edit, sender(port: 8080)))
+        XCTAssertNil(PageMessage(edit, from: sender(host: ""), host: ""))
+        // Another operation, a field too many or too few, or one of another kind.
+        for (name, value) in [("call", "approve"), ("root", "/"), ("id", 5), ("text", ["a"]), ("seq", "3"),
+                              ("seq", true), ("seq", Double.nan), ("version", NSNull())] as [(String, Any)] {
+            var changed = edit
+            changed[name] = value
+            XCTAssertNil(read(changed), name)
+        }
+        for name in edit.keys {
+            var changed = edit
+            changed[name] = nil
+            XCTAssertNil(read(changed), name)
+        }
+        XCTAssertNil(read("pickNote"))
+        XCTAssertNil(read([edit]))
+        var large = edit
+        large["text"] = String(repeating: "a", count: PageMessage.limit - 2)
+        XCTAssertNotNil(read(large))
+        large["text"] = String(repeating: "あ", count: PageMessage.limit / 3)
+        XCTAssertNil(read(large))
+
+        XCTAssertEqual(Source.author("app/読書/本棚/index.html/0f3a"), tr("HTML App") + " · 読書/本棚/index.html")
+        XCTAssertEqual(Source.author("app/0f3a"), "app/0f3a")
+        XCTAssertEqual(Source.author("mcp"), "mcp")
+    }
+
     @MainActor
     func testHtmlPagesOpenWithoutScriptsAndSourcesKeepTheirBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -5440,6 +5762,9 @@ final class BridgeTests: XCTestCase {
         let page = try XCTUnwrap(desk.page)
         XCTAssertEqual(page.start, "index.html")
         XCTAssertTrue(page.scripts)
+        // They wait for the permission of the person. PageScriptTests gives it.
+        XCTAssertTrue(page.canGrant)
+        XCTAssertFalse(page.granted || desk.pageRuns)
         XCTAssertEqual(page.sources.sorted(), ["読書/本棚/index.html", "読書/本棚/main.js", "読書/本棚/style.css"])
         XCTAssertFalse(desk.showsSource)
         // The host asks for every file under the policy that runs no script.

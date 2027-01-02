@@ -1087,8 +1087,11 @@ elif [ "$mode" = names ]; then
     xdotool type --delay 50 moved
     sleep 1
     last_button
-    await focused '^変更の提案$'
-    seen 'The proposals' 'first.md を選択' 変更の内容 差分
+    await focused 'moved.md'
+    sleep 1
+    pick ctrl+p '^コマンド$' 承認
+    await focused '^承認履歴$'
+    seen 'The approved changes' 'first.md を選択' 変更の内容 差分
     xdotool key Escape
     await focused '·  Sanukite'
     pick ctrl+p '^コマンド$' HTML
@@ -1129,6 +1132,16 @@ elif [ "$mode" = wayland ]; then
     keys -M ctrl c -m ctrl
     copied() { test "$(wl-paste --no-newline)" = "$(printf 'waylandtest\npasted from another program')"; }
     await copied
+    echo 'Pasting a part of a web page as Markdown'
+    printf '<h2>Tides</h2><p>See <a href="https://example.com/a">the page</a></p><ul><li>high</li></ul>' | wl-copy --type text/html
+    keys -M ctrl -k End -m ctrl
+    keys -k Return
+    keys -M ctrl v -m ctrl
+    sleep 1
+    keys -M ctrl s -m ctrl
+    await grep -Fxq '## Tides' notes/*.md
+    await grep -Fxq 'See [the page](https://example.com/a)' notes/*.md
+    await grep -Fxq -- '- high' notes/*.md
 elif [ "$mode" = fcitx-wayland ]; then
     echo "Starting Fcitx $(fcitx5 --version) with Mozc beside GTK on Wayland under a headless sway"
     unset IBUS_ENABLE_SYNC_MODE FCITX_ENABLE_SYNC_MODE

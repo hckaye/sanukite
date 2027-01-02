@@ -21,7 +21,8 @@ impl Vault {
                  CREATE TABLE IF NOT EXISTS note_options(name TEXT PRIMARY KEY,value TEXT NOT NULL);",
             )?;
         }
-        db.execute_batch(include_str!("typing.sql"))
+        db.execute_batch(include_str!("typing.sql"))?;
+        db.execute_batch(include_str!("removed.sql"))
     }
 
     pub(crate) fn move_shortcuts(&self, from: &str, to: &str) -> Result<()> {

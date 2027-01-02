@@ -310,8 +310,9 @@ struct NoteTypography: Equatable, Codable {
                 let place = NSRange(location: table.start, length: table.end - table.start)
                 if inside(closed, place) { continue }
                 if NSIntersectionRange(window, place).length == place.length { cells.formUnion(drawCells(of: place)) }
-                let shown = ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent,
-                                               width: max(0, width - margin(at: table.start)), breaking: !card)
+                let base = style(at: table.start)
+                let shown = ReadingLayout.draw(table, in: window, storage: storage, base: base, accent: accent,
+                                               width: max(0, width - base.headIndent - margin(at: table.start)), wrapping: !card, breaking: !card)
                 // A row that is drawn knows its links.
                 if let shown, storage.attribute(.drawing, at: table.start, effectiveRange: nil) != nil {
                     let line = (body.ascender - body.descender).rounded(.up)

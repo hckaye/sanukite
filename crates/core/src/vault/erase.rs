@@ -11,9 +11,12 @@ impl Vault {
     /// The destination must know of the deletion first. Without its copy here, the next sync
     /// could neither send the deletion nor tell it from a new note there.
     fn erasable(&self, path: &str) -> Result<()> {
-        ensure!(allowed(path), crate::t("Invalid path."));
         ensure!(
-            !self.locate(path, false)?.try_exists()?,
+            allowed(path) || self.kept_files()?.iter().any(|kept| kept == path),
+            crate::t("Invalid path.")
+        );
+        ensure!(
+            !self.walk(path, false)?.try_exists()?,
             crate::t("This note is in the folder. Delete it first.")
         );
         ensure!(
@@ -37,7 +40,8 @@ impl Vault {
         self.erasable(path)?;
         let (versions, drafts): (i64, i64) = self.db.query_row(
             "SELECT (SELECT count(*) FROM history WHERE path=?1)
-                  + (SELECT count(*) FROM outbox WHERE path=?1 AND body IS NOT NULL),
+                  + (SELECT count(*) FROM outbox WHERE path=?1 AND body IS NOT NULL)
+                  + (SELECT count(*) FROM deleted WHERE path=?1 AND kept IS NOT NULL),
                     (SELECT count(*) FROM drafts WHERE path=?1)",
             [path],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -75,10 +79,12 @@ impl Vault {
                 "drafts WHERE path=?1",
                 "proposals WHERE path=?1",
                 "outbox WHERE path=?1",
+                "unmarked WHERE path=?1",
             ] {
                 tx.execute(&format!("DELETE FROM {from}"), [path])?;
             }
             tx.commit()?;
+            self.erase_kept(path)?;
         }
         // The rows are gone. What is left is the text in unused parts of the two files, which
         // also holds what earlier deletions left there.

@@ -53,15 +53,6 @@ data class Hit(val path: String, val snippet: String = "", val matchStart: Int =
 data class Candidate(val insert: String, val label: String, val detail: String)
 /** An attachment the core located and checked inside the Vault. */
 class Attachment(val path: String, val type: String, val size: Long, val file: File)
-/**
- * An HTML page on display. The core holds a fixed copy of its files under [session], and every
- * display gets an origin of its own. [files] are the sources of the page as Vault paths.
- */
-class HtmlPage(val vault: Bridge, val session: String, val entry: String, val start: String,
-               val files: List<String>, val skipped: Int, val scripts: Boolean) {
-    val host = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
-        .joinToString("") { "%02x".format(it) } + ".sanukite-app.invalid"
-}
 class PageAsset(val type: String, val bytes: ByteArray, val policy: String, val features: String)
 class Proposal(data: JSONObject) {
     val id: String = data.getString("id")
@@ -148,6 +139,13 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
     /** Whether a place is in a block or a piece of code. The properties look like one, and links are links there. */
     fun inCode(text: CharSequence, place: Int) = styles.at(place) { it.kind == "code" && (it.start > 0 || text[0] != '-') } != null
     fun blockAt(start: Int) = if (start < 0) null else blocks.at(start) { it.start == start }
+    /** Whether what is written at a place becomes a part of code, also at the end of a line of it. */
+    fun takesCode(text: CharSequence, place: Int): Boolean {
+        val first = text.lastIndexOf('\n', place - 1) + 1
+        val last = text.indexOf('\n', place).let { if (it < 0) text.length else it }
+        return styles.at(place) { it.kind == "code" && it.start < place && (it.start > 0 || text[0] != '-') } != null ||
+            place > first && live.at(place - 1) { it.kind == "block" } != null || live.codeAround(text, first, last) != first..last
+    }
     /** The blocks of the live preview that a selection reaches, whose source it opens. */
     fun touched(text: CharSequence, first: Int, last: Int): List<LiveBlock> {
         val found = mutableListOf<LiveBlock>()
@@ -281,6 +279,8 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             File(found.getString("file")))
     }
     fun sources() = list("sourceList").strings()
+    /** What was copied from a page as Markdown, or null when its plain words say as much. */
+    internal fun markdownOf(html: String) = obj("pasteMarkdown", "html" to html).opt("text") as? String
     /** Keeps a note without a name. The reply has no version until its first line names the file. */
     fun saveNew(path: String, text: String, finished: Boolean = true) =
         obj("saveNew", "path" to path, "text" to text, "finished" to finished).note()
@@ -290,11 +290,12 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
     fun openPage(entry: String): HtmlPage {
         val opened = obj("appOpen", "path" to entry)
         val folder = entry.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
-        val files = opened.getJSONArray("files").objects()
-            .filter { it.getString("type") in SOURCE_TYPES }.map { folder + it.getString("path") }
+        val contents = opened.getJSONArray("files").objects()
+        val files = contents.filter { it.getString("type") in SOURCE_TYPES }.map { folder + it.getString("path") }
         return HtmlPage(this, opened.getString("session"), entry, opened.getString("start"), files,
-            opened.getJSONArray("missing").length() + opened.getJSONArray("blocked").length(),
-            opened.getBoolean("scripts"))
+            contents.map { PageFile(it.getString("path"), it.getLong("size")) },
+            opened.getJSONArray("missing").strings(), opened.getJSONArray("blocked").strings(),
+            opened.getBoolean("scripts"), opened.getBoolean("canGrant"), opened.getBoolean("granted"))
     }
     /** The note as it is now, or null when its file is gone. */
     internal fun current(path: String): Note? {
@@ -315,16 +316,25 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         if (kept == note.version) run("restoreMissing", "path" to note.path, "version" to note.version)
         else run("save", "path" to note.path, "version" to "", "text" to note.text)
     }
+    /** Brings back what was just deleted. A file that is too large for the history has another version by then. */
+    internal fun restoreGone(gone: Note) {
+        val version = if (isAttachment(gone.path)) obj("missingNote", "path" to gone.path).getString("version") else gone.version
+        run("restoreMissing", "path" to gone.path, "version" to version)
+    }
     /** The version of an attachment, which the core asks for before it takes the file away. */
-    internal fun attachmentVersion(path: String): String = obj("attachmentFile", "path" to "./$path", "version" to true).let {
-        check(!it.isNull("version")) { tr("Files over 50 MiB cannot be renamed, moved or deleted here.") }
-        it.getString("version")
+    internal fun attachmentVersion(path: String): String =
+        obj("attachmentFile", "path" to "./$path", "version" to true).getString("version")
+    /** Takes back a move from [to] to [from], together with the changes to [links]. A folder has no [version]. */
+    internal fun undoMove(from: String, to: String, version: String?, links: List<String>): JSONObject {
+        val what = if (version == null) "folder" to true else "version" to version
+        return obj("undoMove", "path" to from, "to" to to, what, "links" to JSONArray(links))
     }
     /** False once a file of the page differs from the copy on display. */
     fun pageCurrent(page: HtmlPage) = obj("appStatus", "session" to page.session).getBoolean("current")
-    /** One file of the copy on display, under the policy that runs no script. [path] is still escaped. */
-    fun asset(page: HtmlPage, path: String): PageAsset {
-        val found = obj("appAsset", "session" to page.session, "path" to path, "static" to true)
+    /** One file of the copy on display. [path] is still escaped. Without [scripts] it comes under the policy that runs none.
+     *  With [shim], a page begins with what it reaches the notes through. */
+    fun asset(page: HtmlPage, path: String, scripts: Boolean = false, shim: Boolean = false): PageAsset {
+        val found = obj("appAsset", "session" to page.session, "path" to path, "static" to !scripts, "shim" to shim)
         return PageAsset(found.getString("type"), Base64.decode(found.getString("base64"), Base64.DEFAULT),
             found.getString("policy"), found.getString("features"))
     }

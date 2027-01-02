@@ -284,7 +284,7 @@ public sealed partial class Workspace
             groups[^1].Page.Children.Add(content);
             groups[^1].Rows.Add((name, content));
         }
-        void Setting(string name, FrameworkElement control, Action? reset = null, Func<bool>? changed = null)
+        void Setting(string name, FrameworkElement control, Action? reset = null, Func<bool>? changed = null, string? hint = null)
         {
             var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(0, 6, 0, 6), MinHeight = 44,
                 BorderThickness = new Thickness(0,0,0,1) };
@@ -294,7 +294,17 @@ public sealed partial class Workspace
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var title = new TextBlock { Text = name, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-            row.Children.Add(title);
+            if (hint == null) row.Children.Add(title);
+            else
+            {
+                var more = new TextBlock { Text = hint, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+                Paint(() => more.Foreground = Themed("MutedBrush"));
+                var words = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+                words.Children.Add(title);
+                words.Children.Add(more);
+                row.Children.Add(words);
+                AutomationProperties.SetHelpText(control, hint);
+            }
             control.MaxWidth = 222;
             control.HorizontalAlignment = HorizontalAlignment.Right;
             control.VerticalAlignment = VerticalAlignment.Center;
@@ -340,11 +350,11 @@ public sealed partial class Workspace
             Setting(name, combo, () => combo.SelectedIndex = initial, () => combo.SelectedIndex != initial);
             return combo;
         }
-        void SwitchSetting(string name, bool enabled, bool initial, Action<bool> apply)
+        void SwitchSetting(string name, bool enabled, bool initial, Action<bool> apply, string? hint = null)
         {
             var toggle = new ToggleSwitch { IsOn = enabled, OnContent = "", OffContent = "", MinWidth = 44 };
             toggle.Toggled += (_, _) => apply(toggle.IsOn);
-            Setting(name, toggle, () => toggle.IsOn = initial, () => toggle.IsOn != initial);
+            Setting(name, toggle, () => toggle.IsOn = initial, () => toggle.IsOn != initial, hint);
         }
 
         Section("Appearance", "\uE790");
@@ -424,6 +434,8 @@ public sealed partial class Workspace
             Keep();
         });
         SwitchSetting(Tr("Continue lists on Enter"), prefs.ContinueLists, true, on => { prefs.ContinueLists = on; Keep(); });
+        SwitchSetting(Tr("Paste web pages as Markdown"), prefs.PasteMarkdown, true, on => { prefs.PasteMarkdown = on; Keep(); },
+            Tr("Headings, lists, links and tables keep their form."));
         SwitchSetting(Tr("Wrap long lines"), prefs.WrapLines, true, on => { prefs.WrapLines = on; KeepLook(); });
         int[] steps = [2,4,8], delays = [300,500,1000,2000];
         Choice(Tr("Indent size"), ["2", "4", "8"], Array.IndexOf(steps, prefs.TabSize), 1,

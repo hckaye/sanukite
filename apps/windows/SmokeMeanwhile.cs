@@ -279,7 +279,7 @@ public sealed partial class Workspace
         await Task.Yield();
         await Follow("#終わり");
         check(current?.Path == "自分へのリンク.md" && Here.Caret == Source().IndexOf("## 終わり", StringComparison.Ordinal) && Notice is not { IsOpen: true },
-            "A link to a heading of a new note leads there");
+            $"A link to a heading of a new note leads there ({current?.Path}; {Here.Caret}; {(Notice is { IsOpen: true } ? Notice.Message : "")})");
         string[] Loose() => [.. session.Tabs.Where(tab => !session.Pinned.Contains(tab))];
         LoadNote(Blank());
         open = current!.Path;
@@ -610,11 +610,12 @@ public sealed partial class Workspace
         input.Text = "岸";
         await Until(() => Task.FromResult(Named(dialog, "保存").IsEnabled), "A new name");
         Press(Named(dialog, "保存"));
-        (await Opened("変更を確認")).Hide();
         await renaming;
-        check(File.Exists(Path.Combine(vault.Root, "絵だけ", "岸.png")) && Notice.Message == "名前を「岸.png」に変えました。", "The ending stays when nobody types it");
+        check(File.Exists(Path.Combine(vault.Root, "絵だけ", "岸.png")) && Notice.Message == "「岸.png」の名前を変え、1件のノートのリンクを直しました。" &&
+            (await vault.Read("絵を見る.md")).Text == "![[絵だけ/岸.png]]", "The ending stays when nobody types it, and the note shows the picture under its new name");
         Press((Button)Notice.ActionButton);
         await Until(() => Task.FromResult(!navigating && File.Exists(Path.Combine(vault.Root, "絵だけ", "b.png"))), "Undo gives an attachment its name back");
+        check((await vault.Read("絵を見る.md")).Text == "![[絵だけ/b.png]]", "The note shows it under that name again");
         await Navigate(() => MoveInto(Entry("絵だけ/a.mp3"), "混ぜる"));
         check(File.Exists(Path.Combine(vault.Root, "混ぜる", "a.mp3")) && Notice.Message == "「混ぜる」に移動しました。" && Shown("混ぜる").Contains("a.mp3"), "An attachment moves into a folder");
 
@@ -629,7 +630,20 @@ public sealed partial class Workspace
         await Until(() => Task.FromResult(!navigating && File.Exists(Path.Combine(vault.Root, "絵だけ", "b.png")) && visibleRows.Any(row => row.Path == "絵だけ/b.png")), "Undo restores an attachment");
 
         using (var large = File.Create(Path.Combine(vault.Root, "絵だけ", "大.png"))) large.SetLength(LargestAttachment + 1);
-        check(await FileVersion("絵だけ/大.png") == null && Notice.Message.StartsWith("50 MiB を超えるファイルは"), "A file that is too large to keep is left to File Explorer");
+        await Refresh();
+        bool Large(string path) => new FileInfo(Path.Combine(vault.Root, path)) is { Exists: true, Length: LargestAttachment + 1 };
+        await Navigate(() => MoveAttachment("絵だけ/大.png", "混ぜる/大きい.png"));
+        check(Large("混ぜる/大きい.png") && !Large("絵だけ/大.png"), "A file over 50 MiB moves");
+        Press((Button)Notice.ActionButton);
+        await Until(() => Task.FromResult(!navigating && Large("絵だけ/大.png")), "Undo brings it back");
+        deleting = FromTree(() => DeleteEntry(Entry("絵だけ/大.png")));
+        Press(Named(await Opened("添付ファイルを削除しますか？"), "削除"));
+        await deleting;
+        gone = await vault.Call<Missing>("missingNote", new() { ["path"] = "絵だけ/大.png" });
+        check(!Large("絵だけ/大.png") && gone is { Text: null, Size: LargestAttachment + 1 } && Notice.Message == "「大.png」を削除しました。" &&
+            (await vault.Call<string[]>("missingNotes", new() { ["includeAttachments"] = true })).Contains("絵だけ/大.png"), "It stands among the deleted files");
+        Press((Button)Notice.ActionButton);
+        await Until(() => Task.FromResult(!navigating && Large("絵だけ/大.png")), "Undo restores it");
         File.Delete(Path.Combine(vault.Root, "絵だけ", "大.png"));
         Notice.IsOpen = false;
         ShowAttachments(false);

@@ -105,12 +105,6 @@ struct Proposal: Decodable, Identifiable {
     let id: String
     let before, after, path, source, version: String
 }
-/// A note under its new name, with the changes to links in other notes that wait for approval.
-struct Renamed: Decodable {
-    let path, version: String
-    let proposals: [Proposal]
-    let skipped: [String]
-}
 struct CommandList: Decodable {
     struct Item: Decodable {
         let title: String
@@ -188,7 +182,7 @@ struct Attachment: Decodable { let path: String }
 struct AttachmentFile: Decodable {
     let path, type, file: String
     let size: Int64
-    /// Nil where nobody asked for it, and for a file that is too large to keep a copy of.
+    /// Nil where nobody asked for it.
     let version: String?
 }
 /// A note or an attachment that was deleted, as it was last.
@@ -691,7 +685,7 @@ struct Core {
     }
     private func perform(_ operation: String, _ fields: [String: Any]) throws -> Any {
         let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite", "edit", "compare",
-                         "attachmentTypes", "agentOptions"].contains(operation)
+                         "attachmentTypes", "agentOptions", "pasteMarkdown"].contains(operation)
         if !stateless { try prepare() }
         var request = fields
         request["op"] = operation
@@ -730,7 +724,8 @@ struct Core {
             "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "tagCandidates",
             "bookmarks", "setBookmark", "templateList", "templateText",
             "image", "exportPdf", "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
-            "appClose", "missingNotes", "missingNote", "eraseWarning", "proposals", "appliedProposals"]
+            "appClose", "appGrant", "appRevoke", "appPick", "appMessage", "folderContents", "deletedFolders", "missingNotes",
+            "missingNote", "eraseWarning", "proposals", "appliedProposals"]
             .contains(operation) {
             // On iOS the reads do not first ask the presenters of the folder in other processes
             // to save.

@@ -16,6 +16,8 @@ private final class NoteTextView: UITextView {
     weak var desk: Desk?
     /// Makes the text larger or smaller by steps, or gives it the default size for 0.
     var resize: ((Int) -> Void)?
+    /// Takes the page on the clipboard as Markdown. False where the plain text is pasted.
+    var pastePage: (() -> Bool)?
     /// Escape goes back one step.
     var escape: (() -> Void)?
     /// Goes to the next title that folds, or to the one before, or folds it for 0. Only while the text is read.
@@ -114,12 +116,20 @@ private final class NoteTextView: UITextView {
     // A text view offers Paste for words only.
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)), isEditable, desk != nil, UIPasteboard.general.hasImages { return true }
+        if action == #selector(pasteAndMatchStyle(_:)), desk != nil {
+            // Without a form to lose, the menu of a finger has one item less.
+            let board = UIPasteboard.general
+            return isEditable && board.hasStrings && (RealKeys.ready || board.contains(pasteboardTypes: [UTType.html.identifier]))
+        }
         return super.canPerformAction(action, withSender: sender)
     }
     override func paste(_ sender: Any?) {
         let sources = isEditable && desk != nil && markedTextRange == nil ? AttachmentSource.fromClipboard() : []
-        if let desk, !sources.isEmpty { desk.attach(sources) } else { super.paste(sender) }
+        if let desk, !sources.isEmpty { desk.attach(sources) }
+        else if !isEditable || markedTextRange != nil || pastePage?() != true { super.paste(sender) }
     }
+    // This view keeps no form of a text, so its own paste brings the words alone.
+    override func pasteAndMatchStyle(_ sender: Any?) { super.paste(sender) }
     @objc private func followOrTick() { desk?.toggleOrFollow() }
     @objc private func tickTask() { desk?.tickTask() }
     @objc private func changeSize(_ command: UIKeyCommand) {
@@ -203,6 +213,7 @@ struct Editor: UIViewRepresentable {
             desk.reader = context.coordinator
         } else {
             context.coordinator.buffer.observe(editor.textStorage)
+            editor.pastePage = { [weak coordinator = context.coordinator] in coordinator?.pastePage() ?? false }
             editor.addInteraction(UIDropInteraction(delegate: context.coordinator))
             // A large iPhone gets another view for the text when it turns. It goes on with the keyboard of the one
             // before, which has no time to tell that it lost it.
@@ -345,6 +356,8 @@ struct Editor: UIViewRepresentable {
         private var plain: [NSAttributedString.Key: Any]?
         /// The drawn block under the finger, as it was when the finger came down.
         private var pressed: BlockHit?
+        /// The caret as it was when the finger came down, and whether its line showed the signs then.
+        private var before = (caret: NSRange(location: 0, length: 0), shown: false)
         /// Where a tap on a block brought the caret. The text view then puts it where it saw the finger itself.
         private var landing: (place: Int, until: Date)?
         private var shownParts: [Bool] = []
@@ -414,6 +427,7 @@ struct Editor: UIViewRepresentable {
             }
             landing = nil
             pressed = nil
+            before = (view.selectedRange, view.isFirstResponder)
             if document == desk.document, desk.annotationsReady,
                mode == .read || (mode == .live && !preview && reading == nil && desk.editor === self) {
                 pressed = hold.page?.block(at: touch.location(in: view))
@@ -442,7 +456,25 @@ struct Editor: UIViewRepresentable {
             pressed = nil
             // A link in a drawn table opens, like the others. A picture or a note shows its source.
             let index = hit?.wraps == true ? hit?.index : character(at: tap.location(in: view))
-            if hit?.table != false, let index, follow(index) { return }
+            if hit?.table != false, let index {
+                let text = view.textStorage.mutableString, link = mode == .live ? desk.structure.opened(at: index, in: text) : nil
+                if let link {
+                    // Who writes in a link, or selects with Shift, wants the caret there.
+                    if tap.modifierFlags.contains(.shift) || (before.shown && link.isTouched(by: before.caret)) { return }
+                    // On the line of the caret a link shows its signs, and a finger goes to a letter of it.
+                    if before.shown, before.caret.location <= text.length, link.location < text.length,
+                       [60, 91].contains(text.character(at: link.location)),
+                       NSLocationInRange(link.location, text.lineRange(for: before.caret)) { return }
+                }
+                if follow(index, inNewTab: tap.modifierFlags.contains(.command)) {
+                    // The caret stays where it was, so that the same link opens again on the way back.
+                    if link != nil, NSMaxRange(before.caret) <= text.length {
+                        landing = (before.caret.location, Date().addingTimeInterval(0.35))
+                        if view.selectedRange != before.caret { view.selectedRange = before.caret }
+                    }
+                    return
+                }
+            }
             if mode == .read {
                 if let callout = callout(at: tap.location(in: view)) { turn(callout) }
             } else if let hit { land(hit) }
@@ -453,15 +485,15 @@ struct Editor: UIViewRepresentable {
             return view.offset(from: view.beginningOfDocument, to: character.start)
         }
         /// Opens the link at a place, or ticks its task.
-        private func follow(_ index: Int) -> Bool {
+        private func follow(_ index: Int, inNewTab: Bool) -> Bool {
             // The places of an older page are no longer those of the text.
             guard let view, reading == nil || desk.pageIsCurrent else { return false }
             let parsed = reading?.markdown ?? desk.structure
             if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
-                desk.resolve(link.target)
+                desk.resolve(link.target, inNewTab: inNewTab)
             } else if let link = parsed.webLink(at: index) {
                 desk.open(link)
-            } else if preview || desk.mode == .read, let tag = parsed.tag(at: index, in: view.textStorage.mutableString) {
+            } else if let tag = parsed.tag(at: index, in: view.textStorage.mutableString) {
                 desk.searchTag(tag)
             } else if parsed.taskAt(index, in: view.textStorage.mutableString) != nil {
                 _ = desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)
@@ -525,9 +557,20 @@ struct Editor: UIViewRepresentable {
                 self.desk.attach(sources, at: TextMove(from: before, to: view.textStorage.string)?.place(place) ?? place)
             }
         }
+        /// Gives the command of the system the name that it has on the other clients.
+        private func namePlainPaste(in items: [UIMenuElement]) {
+            for item in items {
+                if let menu = item as? UIMenu { namePlainPaste(in: menu.children) }
+                else if let command = item as? UICommand, command.action == #selector(NoteTextView.pasteAndMatchStyle(_:)) {
+                    command.title = tr("Paste as plain text")
+                }
+            }
+        }
         /// The rows and columns of the table with the caret, in the menu of the text.
         func textView(_ editor: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard reading == nil, !preview, desk.editor === self, editor.markedTextRange == nil, desk.inTable else { return nil }
+            guard reading == nil, !preview, desk.editor === self, editor.markedTextRange == nil else { return nil }
+            namePlainPaste(in: suggestedActions)
+            guard desk.inTable else { return UIMenu(children: suggestedActions) }
             let free = TableStep.allCases.filter { desk.offers($0) }
             let groups = TableStep.groups.map { group in
                 UIMenu(options: .displayInline, children: group.map { step in
@@ -692,6 +735,12 @@ struct Editor: UIViewRepresentable {
             if applied || !view.textStorage.string.utf8.elementsEqual(desk.source.utf8) { desk.changed() }
             capture()
             return applied
+        }
+        func pastePlain() {
+            guard reading == nil, let view, view.markedTextRange == nil, desk.editable else { return }
+            if !view.isEditable { view.isEditable = true }
+            view.becomeFirstResponder()
+            (view as? NoteTextView)?.pasteAndMatchStyle(nil)
         }
         var undoing: UndoManager? { view?.undoManager }
         func takeBack(_ step: TextJournal.Step) -> Bool {

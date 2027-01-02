@@ -259,6 +259,10 @@ impl Vault {
     }
     fn accept(&self, entry: &str, undo: bool) -> Result<Value> {
         let _guard = self.lock()?;
+        self.accept_locked(entry, undo)
+    }
+    /// The caller holds the edit lock.
+    pub(crate) fn accept_locked(&self, entry: &str, undo: bool) -> Result<Value> {
         let (path,source,version,before,after,applied)=self.db.query_row(
             "SELECT path,source,version,original,replacement,applied FROM proposals WHERE id=? AND (applied IS NOT NULL OR created>=unixepoch()-86400)",[entry],
             |row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,Option<String>>(5)?))
@@ -378,12 +382,14 @@ impl Vault {
             }
             "proposals" | "appliedProposals" => {
                 let history = op == "appliedProposals";
+                // The links that went along with a name can be many. They do not push out the rest.
                 let mut q = self.db.prepare(
-                    "SELECT id,path,source,version,original,replacement FROM proposals
-                     WHERE (applied IS NOT NULL) = ?1 AND (?1 OR created >= unixepoch()-86400)
-                     ORDER BY rowid DESC LIMIT ?2",
+                    "SELECT id,path,source,version,original,replacement FROM (
+                       SELECT *,rowid AS at,row_number() OVER (PARTITION BY source=?2 ORDER BY rowid DESC) AS place
+                       FROM proposals WHERE (applied IS NOT NULL) = ?1 AND (?1 OR created >= unixepoch()-86400))
+                     WHERE place<=50 OR NOT ?1 ORDER BY at DESC",
                 )?;
-                let rows = q.query_map(params![history, if history { 50 } else { -1 }], |row| {
+                let rows = q.query_map(params![history, crate::t("Update links")], |row| {
                     Ok(json!({
                         "id":row.get::<_,String>(0)?, "path":row.get::<_,String>(1)?,
                         "source":row.get::<_,String>(2)?, "version":row.get::<_,String>(3)?,

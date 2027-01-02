@@ -122,6 +122,21 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
     dependencies:
       - target: Sanukite-iOS
+  # The scripts of HTML apps run in the web view of each system, so the same tests run on the Mac too.
+  SanukiteMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests/PageScriptTests.swift
+    settings:
+      base:
+        PRODUCT_NAME: SanukiteMacTests
+        PRODUCT_BUNDLE_IDENTIFIER: app.sanukite.desktop.tests
+        OTHER_LDFLAGS: "$(inherited)"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Sanukite.app/Contents/MacOS/Sanukite"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Sanukite-Mac
   # Drives the app through its screen, from a process of its own.
   SanukiteUITests:
     type: bundle.ui-testing
@@ -155,3 +170,6 @@ schemes:
     build:
       targets:
         Sanukite-Mac: all
+    test:
+      targets:
+        - SanukiteMacTests

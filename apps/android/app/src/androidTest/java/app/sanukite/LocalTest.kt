@@ -302,7 +302,7 @@ class LocalTest {
         assertArrayEquals(png, context.contentResolver.openInputStream(shared)!!.use { it.readBytes() })
     }
 
-    @Test fun htmlPagesAreServedWithoutScriptsAndSourcesKeepTheirBytes() {
+    @Test fun htmlPagesGetScriptsOnlyForTheAllowedVersionAndSourcesKeepTheirBytes() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Bridge(context, "test-" + UUID.randomUUID())
         val folder = java.io.File(db.vault, "読書/本棚").apply { mkdirs() }
@@ -316,11 +316,15 @@ class LocalTest {
         assertEquals("index.html", page.start)
         assertTrue(page.scripts)
         assertEquals(listOf("読書/本棚/index.html", "読書/本棚/main.js", "読書/本棚/style.css"), page.files.sorted())
-        // This build never grants a page its scripts.
-        val opened = db.obj("appOpen", "path" to "読書/本棚/index.html")
-        assertEquals(false, opened.getBoolean("canGrant"))
-        assertEquals(false, opened.getBoolean("granted"))
-        assertTrue(runCatching { db.obj("appGrant", "session" to opened.getString("session")) }.isFailure)
+        // A page gets its scripts once somebody allowed this version, and only where they are asked for.
+        assertEquals(listOf(true, false), listOf(page.canGrant, page.granted))
+        assertTrue(db.asset(page, "/index.html", scripts = true, shim = true).policy.contains("script-src 'none'"))
+        assertTrue(runCatching { db.obj("appPick", "session" to page.session, "path" to "読書記録.md") }.isFailure)
+        db.obj("appGrant", "session" to page.session)
+        val running = db.asset(page, "/index.html", scripts = true, shim = true)
+        assertTrue(running.policy.contains("script-src 'self'"))
+        assertTrue(String(running.bytes).startsWith("<!doctype html><script>"))
+        db.openPage("読書/本棚/index.html").let { again -> assertTrue(again.granted); db.closePage(again) }
 
         val served = db.asset(page, "/index.html")
         assertEquals("text/html; charset=utf-8", served.type)
@@ -336,6 +340,7 @@ class LocalTest {
         val saved = db.saveSource(source, source.text.replace("本棚 📚", "本棚 📚 と積読"))
         assertEquals(html.replace("本棚 📚", "本棚 📚 と積読"), java.io.File(folder, "index.html").readText())
         assertTrue(!db.pageCurrent(page))
+        db.openPage("読書/本棚/index.html").let { changed -> assertEquals(false, changed.granted); db.closePage(changed) }
         assertTrue(runCatching { db.saveSource(source, "古い版からの保存") }.isFailure)
         assertEquals(saved.text, db.source("読書/本棚/index.html").text)
         db.closePage(page)

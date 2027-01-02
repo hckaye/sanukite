@@ -137,9 +137,74 @@ struct VaultTree {
     }
 }
 
-struct FolderMove: Decodable {
+/// What the core did with a note, a file or a folder that got another path, and with the links that lead there.
+struct MovedEntry: Decodable {
+    struct Change: Decodable { let id, path: String }
+    /// A folder has none.
+    let version: String?
+    /// The notes whose links lead to the new path already.
+    let updated: [Change]
+    /// The changes that wait, as for a note with a text that is not saved.
     let proposals: [Proposal]
     let skipped: [String]
+    /// All of the changes, for the way back.
+    var changes: [String] { updated.map(\.id) + proposals.map(\.id) }
+
+    func words(from old: VaultEntry, to new: VaultEntry) -> String {
+        let renamed = new.parent == old.parent
+        switch updated.count {
+        case 0:
+            if renamed { return tr("Renamed to {0}.", new.title) }
+            return new.parent.isEmpty ? tr("Moved to the top of the vault.") : tr("Moved to {0}.", new.parent)
+        case 1:
+            return renamed ? tr("Renamed “{0}” and updated links in 1 note.", new.title)
+                : tr("Moved “{0}” and updated links in 1 note.", new.title)
+        default:
+            return renamed ? tr("Renamed “{0}” and updated links in {1} notes.", new.title, updated.count)
+                : tr("Moved “{0}” and updated links in {1} notes.", new.title, updated.count)
+        }
+    }
+}
+
+/// What goes with a folder. The files are all of them, with the notes.
+struct FolderContents: Decodable {
+    let notes, files, folders: Int
+    var isEmpty: Bool { files == 0 && folders == 0 }
+    var consequences: String {
+        let others = max(0, files - notes)
+        var parts: [String] = []
+        if notes > 0 { parts.append(notes == 1 ? tr("1 note") : tr("{0} notes", notes)) }
+        if others > 0 { parts.append(others == 1 ? tr("1 other file") : tr("{0} other files", others)) }
+        if folders > 0 { parts.append(folders == 1 ? tr("1 folder") : tr("{0} folders", folders)) }
+        guard let last = parts.popLast() else { return "" }
+        let first = parts.count > 1 ? tr("{0}, {1}", parts[0], parts[1]) : parts.first
+        let all = first.map { tr("{0} and {1}", $0, last) } ?? last
+        return notes + others + folders == 1
+            ? tr("{0} inside goes with it. You can bring it back with “Restore Deleted Notes”.", all)
+            : tr("{0} inside go with it. You can bring it back with “Restore Deleted Notes”.", all)
+    }
+}
+
+/// A folder that was deleted with all that was in it.
+struct DeletedFolder: Decodable, Identifiable, Equatable {
+    let id, path: String
+    let files: Int
+    /// The Unix time in seconds, in the list of them.
+    let deleted: Double?
+    var size: String { files == 1 ? tr("1 file") : tr("{0} files", files) }
+    var date: String? { deleted.map { Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened) } }
+}
+
+struct RestoredFolder: Decodable {
+    let path: String
+    let skipped: [String]
+    var warning: String? {
+        switch skipped.count {
+        case 0: return nil
+        case 1: return tr("1 file has a newer file in its place and was not restored.")
+        default: return tr("{0} files have a newer file in their place and were not restored.", skipped.count)
+        }
+    }
 }
 
 struct PendingDeletion: Identifiable {
@@ -148,6 +213,8 @@ struct PendingDeletion: Identifiable {
     let version: String
     /// How many other notes link to it.
     var links = 0
+    /// Of a folder.
+    var contents: FolderContents?
     let vault: UUID
     let session: UUID
     let document: Int

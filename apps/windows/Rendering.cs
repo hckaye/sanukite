@@ -508,23 +508,32 @@ public sealed partial class Workspace
         {
             CountSelection();
             if (prefs.Mode != "live" || injecting || composing || !ready) return;
+            RestSoon();
+            if (HoldsPress()) return;
             if (parsedAt != serial || parsed == null) { FollowSoon(); return; }
-            // The marks appear at once where the caret goes. The rest of the line keeps its look.
-            var active = SelectedLines();
-            Reveal(active.start, active.end);
-            ShowActive(active, parsed);
-            Schedule(syntax, 65);
+            if (hand) ShowCaretLineSoon();
+            else ShowCaretLine(parsed);
         };
         // The text under a click moves once its line shows the source, so the caret goes to
         // the character that was drawn there. A drag or a double click selects as usual.
         Editor.Tapped += (_, _) =>
         {
+            if (TakePress()) return;
             if (landing is not { } at || prefs.Mode != "live" || composing || at.Serial != serial) return;
             landing = null;
             Editor.TextDocument.Selection.SetRange(at.Position, at.Position);
         };
+        ConfigureLinks();
     }
     private (int Position, long Serial)? landing;
+    // The marks appear at once where the caret goes. The rest of the line keeps its look.
+    private void ShowCaretLine(Parsed looks)
+    {
+        var active = SelectedLines();
+        Reveal(active.start, active.end);
+        ShowActive(active, looks);
+        Schedule(syntax, 65);
+    }
 
     // Hidden lines keep their layout until the next drawing: a click still has to find its character.
     private void Reveal(int start, int end)
@@ -2014,26 +2023,36 @@ public sealed partial class Workspace
         CloseCompletions();
     }
     private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)((FrameworkElement)e.ClickedItem).Tag);
+    // A place of the text control, in the measure of its text.
+    private Windows.Foundation.Point OnText(Windows.Foundation.Point point) => new(point.X + (Scroller(Editor)?.HorizontalOffset ?? 0) - Editor.Padding.Left,
+        point.Y + (Scroller(Editor)?.VerticalOffset ?? 0) - Editor.Padding.Top);
     private int CharacterAt(Windows.Foundation.Point point)
     {
         if (DrawnCharacterAt(point) is { } drawn) return Math.Min(drawn, Snapshot().Length);
-        var position = new Windows.Foundation.Point(point.X + (Scroller(Editor)?.HorizontalOffset ?? 0) - Editor.Padding.Left,
-            point.Y + (Scroller(Editor)?.VerticalOffset ?? 0) - Editor.Padding.Top);
-        return Math.Clamp(Editor.TextDocument.GetRangeFromPoint(position, PointOptions.ClientCoordinates).StartPosition, 0, Snapshot().Length);
+        return Math.Clamp(Editor.TextDocument.GetRangeFromPoint(OnText(point), PointOptions.ClientCoordinates).StartPosition, 0, Snapshot().Length);
     }
 
     private void EditorPointer(object sender, PointerRoutedEventArgs e)
     {
         landing = null;
         suggests = false;
+        LetPress();
         var point = e.GetCurrentPoint(Editor);
         // The menu of the text is about the place where it opens.
         if (point.Properties.IsRightButtonPressed && CanEdit && CharacterAt(point.Position) is var place &&
             Editor.TextDocument.Selection is var chosen && (place < chosen.StartPosition || place > chosen.EndPosition)) chosen.SetRange(place, place);
         if (!CanEdit || parsedAt != serial || parsed == null) return;
+        if (prefs.Mode == "live" && point.Properties.IsMiddleButtonPressed)
+        {
+            if (LinkUnder(point.Position) is not { } under) return;
+            e.Handled = true;
+            Guard(under.Open);
+            return;
+        }
         if (!point.Properties.IsLeftButtonPressed) return;
         if (!IsKeyDown(VirtualKey.Control))
         {
+            if (!IsKeyDown(VirtualKey.Shift) && !IsKeyDown(VirtualKey.Menu)) HoldPress(point.Position);
             if (!IsKeyDown(VirtualKey.Shift) && DrawnCharacterAt(point.Position) is { } drawn) landing = (drawn, serial);
             return;
         }
@@ -2057,7 +2076,7 @@ public sealed partial class Workspace
     }
     private void EditorKeys(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key is not (VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu)) KeyPressed();
+        if (e.Key is not (VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu)) { KeyPressed(); LetPress(); }
         if (composing) return;
         if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown ||
             candidates.Length == 0 && e.Key is VirtualKey.Up or VirtualKey.Down) suggests = false;

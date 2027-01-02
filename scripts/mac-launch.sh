@@ -664,6 +664,22 @@ await closed
 await ui has AXTextArea '[[from the command line]]' within
 STAGE
 
+attempt 'Pasting a copied page as Markdown, and its words alone with the command for that' <<'STAGE'
+page="$(printf '<h2>15 copied</h2><p>a <b>strong</b> word</p>' | xxd -p | tr -d '\n')"
+osascript -e "set the clipboard to {«class HTML»:«data HTML${page}», string:\"16 plain words\"}"
+fresh
+keys paste
+keys menu '保存'
+await saved 'a **strong** word' "$vault"
+keys enter
+keys menu 'コマンド'
+await ui press AXButton '書式なしで貼り付け'
+await closed
+keys menu '保存'
+await saved '16 plain words' "$vault"
+pbcopy < /dev/null
+STAGE
+
 attempt 'Opening the first result of a search with Return, and closing the list with Escape' <<'STAGE'
 fresh
 keys menu 'ノートを開く'
@@ -701,6 +717,53 @@ await saved '<p>12 typed in the source</p>' "$vault/Board"
 ui press AXButton '表示'
 await ui has AXStaticText '12 typed in the source'
 ui dump
+await ui press AXButton '閉じる' last
+await closed
+STAGE
+
+attempt 'Running an HTML app, giving it a note, approving its edit, and taking the permission back' <<'STAGE'
+mkdir "$vault/Runner"
+printf 'before the app\n' > "$vault/Runner note.md"
+cat > "$vault/Runner/index.html" <<'HTML'
+<!doctype html>
+<title>Runner</title>
+<h1 id="out">18 without scripts</h1>
+<script>
+const out = document.getElementById('out');
+(async () => {
+  out.textContent = '18 with scripts';
+  sanukite.onEvent(event => { out.textContent = '18 ' + event.event; });
+  const note = await sanukite.pickNote();
+  const read = await sanukite.readNote(note.id);
+  await sanukite.proposeEdit(note.id, read.version, read.text + '18 written by the app\n');
+})();
+</script>
+HTML
+confirm '保管庫'
+await ui press AXButton 'HTML アプリとソース'
+await ui press AXButton 'Runner/index.html'
+await ui has AXStaticText 'スクリプト停止中'
+await ui has AXStaticText '18 without scripts'
+ui press AXButton 'この版を実行…'
+await ui has AXStaticText 'この保管庫で JavaScript を実行しますか？'
+ui dump
+await ui press AXButton 'この版を実行'
+await ui press AXButton 'Runner note.md'
+await ui press AXButton '全選択'
+ui dump
+if saved '18 written by the app' "$vault/Runner note.md"; then
+    echo 'The edit was saved before the approval'
+    exit 1
+fi
+await ui press AXButton '選択した変更を承認'
+await saved '18 written by the app' "$vault/Runner note.md"
+await ui press AXButton '閉じる' last
+await ui has AXStaticText '18 saved'
+await ui has AXStaticText '実行中'
+ui press AXButton '停止'
+await ui has AXStaticText '18 without scripts'
+await ui press AXButton '実行許可を取り消す'
+await ui has AXButton 'この版を実行…'
 await ui press AXButton '閉じる' last
 await closed
 STAGE

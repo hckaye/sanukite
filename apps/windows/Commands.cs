@@ -77,6 +77,7 @@ public sealed partial class Workspace
         Writing("Web link    Ctrl+Shift+K", "weblink", VirtualKey.K, CtrlShift),
         new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K) { Note = true },
         new("Attach file…", () => Attach()) { Note = true },
+        new("Paste as plain text    Ctrl+Shift+V", PastePlain, VirtualKey.V, CtrlShift) { Early = true, Writes = true },
         new("Toggle task    Ctrl+L", () => TickLine(), VirtualKey.L) { Known = "Toggle task   Ctrl+Enter", Early = true, Writes = true },
         new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : () => SaveOrTell(finished: true)), VirtualKey.S),
         new("Rename…    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None) { Known = "Rename" },
@@ -108,7 +109,7 @@ public sealed partial class Workspace
         new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Focus mode    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
         new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Outline and links    Ctrl+Shift+O", () => ToggleRight(), VirtualKey.O, CtrlShift),
+        new("Outline and links    Ctrl+Shift+O", GoToOutline, VirtualKey.O, CtrlShift),
         new("Collapse all", CollapseAll),
         new("Expand all", ExpandAll),
         new("Larger text    Ctrl++", () => ResizeText(1), KeyChord.Plus.Key, KeyChord.Plus.Modifiers) { Early = true },
@@ -467,10 +468,8 @@ public sealed partial class Workspace
     private static string MissingTitle => Tr("Restore deleted notes");
     private Task MissingNotes() => Navigate(async () =>
     {
-        var missing = await vault.Call<string[]>("missingNotes", new() { ["includeAttachments"] = true });
-        if (missing.Length == 0) { Message(Tr("No deleted notes. The notes that you delete can be restored here.")); return; }
-        var path = await Pick(MissingTitle, missing, NoteRow);
-        if (path == null) return;
+        if (await ChooseDeleted() is not var (folder, path)) return;
+        if (folder != null) { await RestoreFolder(folder); return; }
         var preview = await vault.Call<Missing>("missingNote", new() { ["path"] = path });
         bool erasing = false;
         var erase = new Button { Content = Tr("Erase for good…"), HorizontalAlignment = HorizontalAlignment.Right };

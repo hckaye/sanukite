@@ -49,6 +49,8 @@ internal data class Chord(val code: Int, val ctrl: Boolean = false, val shift: B
     }
 }
 
+/** Android knows these keys by itself, so nobody can change them. */
+internal val PASTE_PLAIN = Chord(KeyEvent.KEYCODE_V, ctrl = true, shift = true)
 private fun ctrl(code: Int, shift: Boolean = false, alt: Boolean = false) = Chord(code, true, shift, alt)
 private fun key(code: Int, shift: Boolean = false, alt: Boolean = false) = Chord(code, false, shift, alt)
 
@@ -173,6 +175,7 @@ internal fun shortcutLines(table: KeyTable, wide: Boolean = true): List<KeyLine>
     Shortcut.entries.filter { wide || !it.needsRoom }.map { KeyLine(tr(it.label), table.of(it).joinToString(" / "), it) } + listOf(
         KeyLine(tr("Tab by its number"), "Ctrl+1–8"),
         KeyLine(tr("Last tab"), "Ctrl+9"),
+        KeyLine(tr("Paste as plain text"), PASTE_PLAIN.toString()),
         KeyLine(tr("Indent"), "Tab"),
         KeyLine(tr("Outdent"), "Shift+Tab"),
         KeyLine(tr("Leave the text with the next Tab"), "Esc"),

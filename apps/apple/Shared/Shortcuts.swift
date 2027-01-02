@@ -12,6 +12,8 @@ struct KeyChord: Codable, Hashable {
     static let none = KeyChord("", [])
     /// A second key for the task at the caret, as long as nobody gives it to another command.
     static let tick = KeyChord("l", .command)
+    /// The system has it in the Edit menu, for a paste that leaves the form behind.
+    static let pastePlain = KeyChord("v", [.command, .option, .shift])
     var modifiers: EventModifiers { EventModifiers(rawValue: held) }
     var isEmpty: Bool { key.isEmpty }
     var shortcut: KeyboardShortcut? { key.first.map { KeyboardShortcut(KeyEquivalent($0), modifiers: modifiers) } }
@@ -28,7 +30,7 @@ struct KeyChord: Codable, Hashable {
         var keys = Set("acvxzqhmw,` ".map { KeyChord(String($0), .command) })
         keys.insert(AppCommand.task.usual)
         keys.formUnion([KeyChord("z", [.command, .shift]), KeyChord("h", [.command, .option]), KeyChord("\t", .command),
-                        KeyChord("\t", [.command, .shift]), KeyChord("f", [.command, .control]), KeyChord("q", [.command, .control])])
+                        KeyChord("\t", [.command, .shift]), KeyChord("f", [.command, .control]), KeyChord("q", [.command, .control]), pastePlain])
         #if os(iOS)
         keys.formUnion([KeyChord("s", [.command, .control]), KeyChord("g", .command), KeyChord("g", [.command, .shift])])
         #endif
@@ -119,6 +121,8 @@ enum AppCommand: String, CaseIterable {
         case .split: return KeyChord("e", [.command, .shift])
         case .focus: return KeyChord("f", [.command, .control, .shift])
         case .outline: return KeyChord("o", [.command, .shift])
+        // With Command, the key belongs to the next match in every app.
+        case .graph: return KeyChord("g", .control)
         case .find: return KeyChord("f", .command)
         case .replace: return KeyChord("f", [.command, .option])
         case .changes: return KeyChord("p", [.command, .shift])
@@ -157,7 +161,8 @@ enum Shortcuts {
         var rows = AppCommand.offered.map { Row(name: $0.rawValue, usual: $0.usual) }
         rows += NoteStyle.allCases.map { Row(name: $0.name, usual: $0.usual) }
         rows += [Row(name: "Indent", usual: KeyChord("\t", []), fixed: true),
-                 Row(name: "Outdent", usual: KeyChord("\t", .shift), fixed: true)]
+                 Row(name: "Outdent", usual: KeyChord("\t", .shift), fixed: true),
+                 Row(name: "Paste as plain text", usual: .pastePlain, fixed: true)]
         #if os(macOS)
         rows.append(Row(name: "Settings", usual: KeyChord(",", .command), fixed: true))
         #endif

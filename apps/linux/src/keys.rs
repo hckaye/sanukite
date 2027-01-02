@@ -159,6 +159,11 @@ impl Chord {
     }
 }
 
+const NEXT: Chord = Chord {
+    key: gdk::Key::g,
+    held: Held::CONTROL_MASK,
+};
+
 /// The plus is on the key of the equals sign on many keyboards, and the block of digits has keys of
 /// its own.
 fn more(name: &str) -> &'static [&'static str] {
@@ -234,6 +239,11 @@ impl Ui {
                 && let Some(number @ 1..=9) = key.to_unicode().and_then(|c| c.to_digit(10))
             {
                 ui.go_to_tab(number as usize);
+                return glib::Propagation::Stop;
+            }
+            // In the find bar it goes to the next match, as in other programs.
+            if chord == NEXT && ui.chord("graph") == Some(NEXT) && ui.find_has_focus() {
+                ui.find_next(true);
                 return glib::Propagation::Stop;
             }
             let Some(name) = ui.early_keys.borrow().get(&chord).copied() else {
@@ -500,19 +510,27 @@ mod tests {
         assert_eq!(of(&all, "numbers"), "Ctrl+Shift+7");
         assert_eq!(of(&all, "heading1"), "Ctrl+Alt+1");
         assert_eq!(of(&all, "help"), "F1");
+        // The same on every system.
+        assert_eq!(of(&all, "graph"), "Ctrl+G");
+        assert_eq!(of(&all, "details"), "Ctrl+Shift+O");
+        assert_eq!(of(&all, "paste-plain"), "Ctrl+Shift+V");
     }
 
     #[test]
     fn chosen_keys_go_before_those_that_a_command_came_with() {
         let all = chords(&chosen(&[
-            ("graph", "<Ctrl>o"),
+            ("tags", "<Ctrl>o"),
             ("bold", ""),
+            ("save", "<Ctrl>g"),
             ("italic", "<Ctrl>c"),
             ("gone", "<Ctrl>i"),
         ]));
-        assert_eq!(of(&all, "graph"), "Ctrl+O");
+        assert_eq!(of(&all, "tags"), "Ctrl+O");
         assert_eq!(of(&all, "open"), "");
         assert_eq!(of(&all, "bold"), "");
+        // Whoever gave Ctrl+G to something else before the graph had it keeps that.
+        assert_eq!(of(&all, "save"), "Ctrl+G");
+        assert_eq!(of(&all, "graph"), "");
         // Copy keeps its keys, whatever the file says.
         assert_eq!(of(&all, "italic"), "Ctrl+I");
     }

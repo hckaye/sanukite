@@ -4405,6 +4405,8 @@ final class BridgeTests: XCTestCase {
             defaults.set(Data([7]), forKey: "folder")
             defaults.set(try JSONEncoder().encode(Position(path: "読めない.md", index: 0, scroll: 0)), forKey: "position." + root.path)
             let desk = Desk(defaults: defaults) { _, _ in Core(root: root, external: false, selected: selected) }
+            // The first start on a busy machine takes long, and how long it waits is not what this looks at.
+            desk.patience = .seconds(15)
             func check(_ step: String) {
                 XCTAssertEqual(desk.core.root, root, step)
                 XCTAssertTrue(desk.ready && desk.note.version.isEmpty && desk.source.isEmpty && !desk.folderWaits, step)
@@ -4438,6 +4440,8 @@ final class BridgeTests: XCTestCase {
         defaults.set(Data([7]), forKey: "folder")
         defaults.set(try JSONEncoder().encode(Position(path: "読めない.md", index: 0, scroll: 0)), forKey: "position." + root.path)
         let desk = Desk(defaults: defaults) { _, _ in Core(root: root, external: false) }
+        // The first start on a busy machine takes long, and how long it waits is not what this looks at.
+        desk.patience = .seconds(15)
         await desk.start()
         try await waitForDesk(desk, inventory: true)
         XCTAssertTrue(desk.problem.contains("読めない"), desk.problem)

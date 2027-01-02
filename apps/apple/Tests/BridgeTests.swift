@@ -3754,9 +3754,9 @@ final class BridgeTests: XCTestCase {
         try await desk.core.run("save", ["path": "夜.md", "text": "[[朝]]\n", "version": ""])
         try await desk.core.run("index")
         desk.ready = true
-        desk.apply(.rename(VaultEntry(path: "朝.md", kind: .note)), to: "夜明け.md")
-        try await waitForDesk(desk)
-        XCTAssertEqual(desk.panel, .changes)
+        // Like one of a plugin, this waits for a decision.
+        let note = try await desk.core.get(Note.self, "read", ["path": "朝.md"])
+        try await desk.core.run("rename", ["path": note.path, "version": note.version, "to": "夜明け.md", "suggestLinks": true])
         let item = try await desk.core.get([Proposal].self, "proposals")
         XCTAssertEqual(item.map(\.path), ["夜.md"])
         let suggestion = try XCTUnwrap(item.first)

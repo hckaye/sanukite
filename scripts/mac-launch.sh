@@ -666,7 +666,7 @@ STAGE
 
 attempt 'Pasting a copied page as Markdown, and its words alone with the command for that' <<'STAGE'
 page="$(printf '<h2>15 copied</h2><p>a <b>strong</b> word</p>' | xxd -p | tr -d '\n')"
-osascript -e "set the clipboard to {«class HTML»:«data HTML$page», string:\"16 plain words\"}"
+osascript -e "set the clipboard to {«class HTML»:«data HTML${page}», string:\"16 plain words\"}"
 fresh
 keys paste
 keys menu '保存'

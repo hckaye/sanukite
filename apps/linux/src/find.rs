@@ -309,6 +309,10 @@ impl Ui {
         }
     }
 
+    pub fn find_has_focus(&self) -> bool {
+        self.holds_focus(&self.find.area)
+    }
+
     pub fn show_find(&self, replace: bool) {
         if self.busy.get() || self.composing.get() {
             return;

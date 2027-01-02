@@ -432,7 +432,7 @@ pub(crate) fn start(app: &gtk::Application) {
     let vault_line = gtk::Box::new(Horizontal, 4);
     vault_line.append(&vault_name);
     vault_line.append(&icon(Icon::Unfold));
-    let vault_button = button("", t("Switch vault   Ctrl+Shift+O"));
+    let vault_button = button("", t("Switch vault   Ctrl+Alt+O"));
     vault_button.set_child(Some(&vault_line));
     vault_button.set_hexpand(true);
     vault_button.add_css_class("vault");
@@ -534,7 +534,7 @@ pub(crate) fn start(app: &gtk::Application) {
     let left = icon_button(Icon::Sidebar, t("Sidebar   Ctrl+Shift+B"));
     let back = icon_button(Icon::Back, t("Back   Alt+←"));
     let forward = icon_button(Icon::Forward, t("Forward   Alt+→"));
-    let right = icon_button(Icon::Outline, t("Outline and links"));
+    let right = icon_button(Icon::Outline, t("Outline and links   Ctrl+Shift+O"));
     let focus = icon_button(Icon::Focus, t("Focus mode   F11"));
     let modes = gio::Menu::new();
     for variant in [Mode::Live, Mode::Source, Mode::Split, Mode::Read] {
@@ -1030,7 +1030,9 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&changes, "changes");
     ui.wire(&path_button, "rename");
     ui.wire(&left, "rail");
-    ui.wire(&right, "details");
+    ui.tip(&right, "details");
+    let view = ui.clone();
+    right.connect_clicked(move |_| view.show_panel(&view.summary, !view.summary.is_visible()));
     ui.wire(&focus, "focus");
     ui.wire(&back, "back");
     ui.wire(&forward, "forward");

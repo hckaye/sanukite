@@ -289,7 +289,7 @@ for page in 2 3 4 5; do
     xdotool key ctrl+Page_Down
     sleep 2
 done
-xdotool key --delay 100 ctrl+g Return
+xdotool key --delay 100 Down Return
 wait_for xdotool search --onlyvisible --name 'body-hit.md'
 sleep 2
 xdotool key ctrl+shift+f ctrl+a
@@ -876,6 +876,17 @@ for name in early middle late; do
     await focused "$name.md"
     sleep 1
 done
+echo 'Going to the outline with its keys, and from there to the heading'
+xdotool key ctrl+Home ctrl+shift+o
+sleep 1
+xdotool key Return
+sleep 1
+xdotool type --delay 60 here
+await grep -Fxq 'here# Far heading' links/later/late.md
+xdotool key ctrl+z
+await grep -Fxq '# Far heading' links/later/late.md
+xdotool key alt+Left
+sleep 1
 echo 'Opening the heading rather than a mention of it, then returning to the link'
 xdotool key ctrl+Home Right ctrl+Return
 sleep 1
@@ -1031,7 +1042,7 @@ setting 'new note location' space Down Return
 await kept '"new_note_in_folder":true'
 setting 'new note location' Tab space Up Return
 await kept '"new_note_in_folder":false'
-palette graph Commands
+xdotool key ctrl+g
 await focused '^Graph$'
 sleep 2
 xdotool type --delay 70 first
@@ -1308,7 +1319,7 @@ xdotool key Return
 await test -d shelf
 await focused '^Untitled .*Sanukite'
 sleep 1
-xdotool key ctrl+shift+o
+xdotool key ctrl+alt+o
 sleep 1
 xdotool key Return
 await focused '\.md .*Sanukite'

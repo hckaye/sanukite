@@ -15,7 +15,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("template", "Insert template…", ""),
     ("properties", "Properties", "<Ctrl>semicolon"),
     ("tags", "Tags", ""),
-    ("graph", "Graph", ""),
+    ("graph", "Graph", "<Ctrl>g"),
     ("mentions", "Unlinked mentions", ""),
     ("find", "Find in note", "<Ctrl>f"),
     ("replace", "Replace", "<Ctrl>h"),
@@ -68,13 +68,13 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("mode", "Toggle reading view", "<Ctrl>e"),
     ("focus", "Focus mode", "F11"),
     ("rail", "Sidebar", "<Ctrl><Shift>b"),
-    ("details", "Outline and links", ""),
+    ("details", "Outline and links", "<Ctrl><Shift>o"),
     ("collapse", "Collapse all", ""),
     ("expand", "Expand all", ""),
     ("larger", "Larger text", "<Ctrl>plus"),
     ("smaller", "Smaller text", "<Ctrl>minus"),
     ("default-size", "Default text size", "<Ctrl>0"),
-    ("vault", "Switch vault…", "<Ctrl><Shift>o"),
+    ("vault", "Switch vault…", "<Ctrl><Alt>o"),
     ("open-folder", "Open folder…", ""),
     ("new-vault", "New vault…", ""),
     ("export-vault", "Export vault…", ""),
@@ -365,7 +365,7 @@ impl Ui {
                 self.focus_document();
             }
             "rail" => self.show_panel(&self.rail, !self.rail.is_visible()),
-            "details" => self.show_panel(&self.summary, !self.summary.is_visible()),
+            "details" => self.go_to_outline(),
             "focus" => {
                 if let Some((a, b, c)) = self.focus_layout.take() {
                     self.rail.set_visible(a);

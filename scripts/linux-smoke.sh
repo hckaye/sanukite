@@ -289,7 +289,7 @@ for page in 2 3 4 5; do
     xdotool key ctrl+Page_Down
     sleep 2
 done
-xdotool key --delay 100 ctrl+g Return
+xdotool key --delay 100 Down Return
 wait_for xdotool search --onlyvisible --name 'body-hit.md'
 sleep 2
 xdotool key ctrl+shift+f ctrl+a
@@ -452,6 +452,20 @@ colour() {
     hexdump -s "$offset" -n 3 -e '3/1 "%02x" "\n"' sheet.xwd | awk '{print substr($1,5,2) substr($1,3,2) substr($1,1,2)}'
 }
 shows() { test "$(colour)" = "$1"; }
+# The button of the news, which lies over the lower edge of the page in the middle between the
+# list and the right edge. How wide the news is depends on the font, so this presses from the
+# middle to the right until the rest of the line holds.
+take_back() {
+    eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+    across=40
+    while [ "$across" -lt 340 ]; do
+        xdotool mousemove $((X + (WIDTH + 246) / 2 + across)) $((Y + HEIGHT - 71)) click 1
+        sleep 0.5
+        if "$@"; then return 0; fi
+        across=$((across + 30))
+    done
+    await "$@"
+}
 "$desktop/sanukite-desktop" "$work/apps" &
 client=$!
 await focused 'Sanukite'
@@ -593,71 +607,51 @@ test ! -e opened
 xdotool key Left ctrl+Return
 await test -s opened
 test "$(cat opened)" = "$work/links/pixel.png"
-echo 'Renaming the linked note and approving the link updates of three notes together'
+echo 'Renaming the linked note with the links in three notes, and taking back both'
 xdotool key ctrl+shift+f
 xdotool type --delay 50 destination
 sleep 2
 xdotool key Return
 await focused 'destination.md'
 sleep 1
-xdotool key F2
-await focused '^名前を変更$'
-sleep 1
-# The keyboard is on the field, with the old name selected.
-xdotool type --delay 50 moved
-sleep 1
-eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
-xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await focused '^変更の提案$'
-sleep 1
-# The keyboard starts on the button that selects every proposal of the group.
-xdotool key space
-sleep 1
-eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
-xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await grep -Fxq 'See [[moved]]' links/first.md
-await grep -Fxq 'Also [[moved]] here' links/second.md
-await grep -Fxq '[[moved]]' "$note"
-grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
-grep -Fxq '# Far heading' links/moved.md
-test ! -e links/destination.md
-xdotool key Escape
-
-echo 'Rejecting the link updates of a second rename, which leaves the three notes as they were'
+rename_to() {
+    xdotool key F2
+    await focused '^名前を変更$'
+    sleep 1
+    # The keyboard is on the field, with the old name selected.
+    xdotool type --delay 50 "$1"
+    sleep 1
+    eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+    xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+    await focused "$1.md"
+}
+# Every link leads to the note of this name, and no change waits for anybody.
 pending() { printf '{"op":"proposals","root":"%s/links"}' "$work" | "$bin/sanukite" call; }
-none() { test "$(pending)" = '{"data":[],"ok":true}'; }
-await none
-xdotool key F2
-await focused '^名前を変更$'
-sleep 1
-xdotool type --delay 50 again
-sleep 1
-eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
-xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await focused '^変更の提案$'
-sleep 1
-if none; then echo 'The second rename proposed no link update'; exit 1; fi
-xdotool key space
-sleep 1
-# Backwards from the first choice: Approve, then Reject. The words between are no stop.
-for step in 1 2; do
-    xdotool key shift+Tab
-    sleep 0.3
-done
-xdotool key space
-await none
-grep -Fxq 'See [[moved]]' links/first.md
-grep -Fxq 'Also [[moved]] here' links/second.md
-grep -Fxq '[[moved]]' "$note"
-grep -Fxq '# Far heading' links/again.md
+linked() {
+    grep -Fxq '# Far heading' "links/$1.md" &&
+        grep -Fxq "See [[$1]]" links/first.md &&
+        grep -Fxq "Also [[$1]] here" links/second.md &&
+        grep -Fxq "[[$1]]" "$note" &&
+        test "$(pending)" = '{"data":[],"ok":true}'
+}
+rename_to moved
+await linked moved
+grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
+test ! -e links/destination.md
+take_back linked destination
 test ! -e links/moved.md
-xdotool key Escape
+await focused 'destination.md'
+sleep 1
 
-echo 'Taking back the approved link updates from the list of approvals'
+echo 'Taking back the links of a second rename from the list of approvals'
+rename_to again
+await linked again
+test ! -e links/destination.md
 sleep 1
 palette 承認
 await focused '^承認履歴$'
 sleep 1
+# The keyboard starts on the button that selects every change of the group.
 xdotool key space
 sleep 1
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
@@ -666,6 +660,7 @@ await grep -Fxq 'See [[destination]]' links/first.md
 await grep -Fxq 'Also [[destination]] here' links/second.md
 await grep -Fxq '[[destination]]' "$note"
 grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
+grep -Fxq '# Far heading' links/again.md
 xdotool key Escape
 
 echo 'Loading what another program wrote to the open note'
@@ -881,6 +876,17 @@ for name in early middle late; do
     await focused "$name.md"
     sleep 1
 done
+echo 'Going to the outline with its keys, and from there to the heading'
+xdotool key ctrl+Home ctrl+shift+o
+sleep 1
+xdotool key Return
+sleep 1
+xdotool type --delay 60 here
+await grep -Fxq 'here# Far heading' links/later/late.md
+xdotool key ctrl+z
+await grep -Fxq '# Far heading' links/later/late.md
+xdotool key alt+Left
+sleep 1
 echo 'Opening the heading rather than a mention of it, then returning to the link'
 xdotool key ctrl+Home Right ctrl+Return
 sleep 1
@@ -1036,7 +1042,7 @@ setting 'new note location' space Down Return
 await kept '"new_note_in_folder":true'
 setting 'new note location' Tab space Up Return
 await kept '"new_note_in_folder":false'
-palette graph Commands
+xdotool key ctrl+g
 await focused '^Graph$'
 sleep 2
 xdotool type --delay 70 first
@@ -1073,6 +1079,37 @@ xdotool type --delay 80 books
 xdotool key Return
 await test -d editor/books
 await focused '^second\.md .*Sanukite'
+echo 'Deleting a folder with its note, and bringing it back at once and from the list'
+delete_books() {
+    xdotool key --delay 200 ctrl+shift+f Tab Tab Tab Home Delete
+    await focused '^Delete “books”?$'
+    sleep 1
+    xdotool key Return
+    await test ! -e editor/books
+    await focused '^second\.md .*Sanukite'
+    sleep 1
+}
+delete_books
+take_back test -f editor/books/first.md
+grep -Fxq 'sky red fox' editor/books/first.md
+sleep 1
+delete_books
+palette 'restore deleted' Commands
+await focused '^Restore deleted notes$'
+sleep 1
+# The folder is the first one, and Enter brings it back without another question.
+xdotool key Return
+await test -f editor/books/first.md
+await focused '^second\.md .*Sanukite'
+sleep 1
+echo 'Pasting the words of the clipboard with the keys for plain text'
+# The keyboard is still in the list of notes.
+xdotool key --delay 200 ctrl+shift+f Escape
+xdotool key --delay 150 ctrl+a ctrl+c ctrl+End ctrl+shift+v
+await grep -Fxq secondsecond editor/*.md
+xdotool key ctrl+a
+xdotool type --delay 80 second
+await grep -Fxq second editor/*.md
 xdotool key --delay 200 ctrl+shift+f Escape
 echo 'Opening a note by its name, and making the one that nobody has written yet'
 xdotool key ctrl+o
@@ -1156,6 +1193,31 @@ await focused '^later\.md .*Sanukite'
 await test -f editor/later.md
 test ! -s editor/later.md
 xdotool key alt+Left
+await focused '^second\.md .*Sanukite'
+echo 'Opening a link with one click while writing, and only selecting a word with two'
+printf '[[other]] leads on\n\nend' > editor/click.md
+xdotool key F5
+sleep 2
+xdotool key ctrl+o
+await focused '^Open note$'
+sleep 1
+xdotool type --delay 70 click
+sleep 1
+xdotool key Return
+await focused '^click\.md .*Sanukite'
+sleep 1
+xdotool key ctrl+End
+sleep 1
+# The link begins the first line of the page.
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + 300)) $((Y + 121)) click --repeat 2 --delay 90 1
+sleep 1
+focused '^click\.md .*Sanukite'
+xdotool type --delay 60 second
+await grep -Fxq '[[second]] leads on' editor/click.md
+xdotool key ctrl+End
+sleep 1
+xdotool mousemove $((X + 300)) $((Y + 121)) click 1
 await focused '^second\.md .*Sanukite'
 echo 'Bookmarking this note and inserting a template into the daily note'
 mkdir editor/Templates
@@ -1257,7 +1319,7 @@ xdotool key Return
 await test -d shelf
 await focused '^Untitled .*Sanukite'
 sleep 1
-xdotool key ctrl+shift+o
+xdotool key ctrl+alt+o
 sleep 1
 xdotool key Return
 await focused '\.md .*Sanukite'

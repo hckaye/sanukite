@@ -45,6 +45,7 @@ mod oauth;
 mod open;
 mod outline;
 mod panels;
+mod paste;
 mod presentation;
 mod properties;
 mod reader;

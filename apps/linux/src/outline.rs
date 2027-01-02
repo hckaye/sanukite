@@ -24,6 +24,26 @@ impl Ui {
         all.filter_map(|row| row.downcast().ok()).collect()
     }
 
+    /// The keyboard goes to the heading of the part on the screen, and the panel opens for it. From
+    /// there the same key closes the panel.
+    pub fn go_to_outline(&self) {
+        let shown = self.summary.is_visible();
+        let held = shown && self.holds_focus(&self.summary);
+        if !shown {
+            self.show_panel(&self.summary, true);
+        }
+        let entries = self.entries();
+        let current = entries.iter().find(|entry| entry.has_css_class("current"));
+        let place = current.or(entries.first()).cloned().map(Cast::upcast);
+        // A note without headings can have links.
+        let place = place.or_else(|| focus::first_control(self.summary.upcast_ref()));
+        if held || shown && place.is_none() {
+            self.show_panel(&self.summary, false);
+        } else if let Some(place) = place {
+            place.grab_focus();
+        }
+    }
+
     /// What stands in a part of the panel that has nothing to show yet.
     pub fn hint(area: &gtk::Box, words: &str) {
         let label = gtk::Label::builder()

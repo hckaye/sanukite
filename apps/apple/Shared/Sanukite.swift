@@ -362,12 +362,14 @@ struct Workspace: View {
             #endif
             guard desk.ready else { return }
             if mode == .active {
+                desk.pageReturned()
                 desk.checkSource()
                 desk.resumeSync()
                 if desk.core.selectedFolder { desk.refreshLibrary() }
             } else {
                 desk.editor?.capture()
                 desk.keepSource()
+                if mode == .background { desk.pageLeft() }
                 // Another app in front does not end the first line of a new note.
                 desk.checkpoint(finished: mode == .background)
             }

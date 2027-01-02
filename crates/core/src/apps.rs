@@ -104,6 +104,7 @@ Display
 - The page is first displayed without scripts, so its HTML should say what it does.
 - JavaScript runs only after the person grants this exact set of files in the application. Any changed file ends the grant.
 - A running page has no network, no worker, no popup or dialog, no download, no clipboard and no device feature. Every display gets a new origin, so localStorage, IndexedDB and cookies of an earlier display are gone. Keep data in a note.
+- The same page runs on phones, tablets and computers, so fit it to a narrow screen and to touch. Frames, eval, WebGL, WebAssembly and Web Audio are missing on some of them.
 
 Notes (window.sanukite, present only while scripts run)
 - pickNote() -> Promise<{id, name}>. The person chooses one Markdown note in a native list. The id works while the page stays open, for at most 32 notes.

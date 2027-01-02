@@ -55,7 +55,7 @@ Windows では本文とプレビューにペインの幅を使う。「設定」
 | --- | --- | --- |
 | Codex、Claude Code、Gemini CLI を AI パネルで使う | Windows、Linux、Mac の直接配布版 | スマートフォンとタブレットの OS は、アプリがほかのプログラムを起動することを認めない。代わりに OpenAI 互換 API を使える。 |
 | JavaScript のプラグイン、MCP | Windows、Linux、Mac の直接配布版 | 別のプロセスで動かすため、同じ理由で使えない。箇条書きの変換など、同梱の 2 つはどの OS でも使える。 |
-| 保管庫内の HTML アプリのスクリプト | Windows、Linux | Mac は準備中。スマートフォンでは、スクリプトを止めた表示とソースの編集まで。[実装の状況](vault-apps.md#実装の状況) |
+| 保管庫内の HTML アプリでの WebGL、WebAssembly、Web Audio | Windows、Linux、Android | スクリプトはどの OS でも動く。Mac と iPhone、iPad では、外への通信を止めるために使う設定が、これらも止める。[実装の状況](vault-apps.md#実装の状況) |
 | 分割表示、集中表示、サイドバー | 幅のある画面 | 幅が足りない画面では、一覧と見出しをシートで開く。iPad と Android のタブレットでは PC と同じ。 |
 | 「長い行を折り返す」と、文字数や書式ボタンの表示を切り替える設定 | PC | 手に持つ画面では常に折り返す。Android では文字数を「見出しとリンク」に出す。 |
 | 行番号 | Linux | Windows の RichEditBox と、Mac と iPhone の TextKit、Android の EditText に標準の部品がない。 |

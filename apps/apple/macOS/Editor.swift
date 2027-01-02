@@ -7,6 +7,8 @@ private final class NoteTextView: NSTextView {
     var resize: ((Int) -> Void)?
     /// Takes files and pictures, at a place of the text or at the caret.
     var receive: (([AttachmentSource], Int?) -> Void)?
+    /// Takes the page on the clipboard as Markdown. False where the plain text is pasted.
+    var pastePage: (() -> Bool)?
     /// Where something is put in that is let go over a place.
     var opening: ((NSPoint) -> Int?)?
     /// A click on the title of a callout that folds, or on a link in a drawn row of the reading view.
@@ -106,8 +108,10 @@ private final class NoteTextView: NSTextView {
         super.acceptableDragTypes + (receive != nil ? AttachmentSource.pasteTypes : [])
     }
     override func paste(_ sender: Any?) {
-        let sources = isEditable && !hasMarkedText() ? AttachmentSource.from(.general) : []
-        if let receive, !sources.isEmpty { receive(sources, nil) } else { super.paste(sender) }
+        let writes = isEditable && !hasMarkedText()
+        let sources = writes ? AttachmentSource.from(.general) : []
+        if let receive, !sources.isEmpty { receive(sources, nil) }
+        else if !writes || pastePage?() != true { super.paste(sender) }
     }
     private func takes(_ drag: NSDraggingInfo) -> Bool {
         isEditable && receive != nil && !hasMarkedText() && AttachmentSource.offered(by: drag.draggingPasteboard)
@@ -277,6 +281,7 @@ struct Editor: NSViewRepresentable {
             editor.press = { [weak coordinator = context.coordinator] in coordinator?.press(at: $0, command: $1) ?? false }
             editor.aim = { [weak coordinator = context.coordinator] in coordinator?.aim(at: $0) }
             editor.opening = { [weak coordinator = context.coordinator] in coordinator?.opening(at: $0) }
+            editor.pastePage = { [weak coordinator = context.coordinator] in coordinator?.pastePage() ?? false }
             editor.receive = { [weak desk = self.desk] sources, place in desk?.attach(sources, at: place) }
         }
         editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
@@ -467,8 +472,13 @@ struct Editor: NSViewRepresentable {
         /// The rows and columns of the table with the caret, in the menu of the text. The system may bring the same
         /// menu again, with what was added the last time.
         func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
-            let own = NSUserInterfaceItemIdentifier("table")
-            for item in menu.items where item.identifier == own { menu.removeItem(item) }
+            let own = NSUserInterfaceItemIdentifier("table"), plain = NSUserInterfaceItemIdentifier("plain")
+            for item in menu.items where item.identifier == own || item.identifier == plain { menu.removeItem(item) }
+            if reading == nil, !preview, let paste = menu.items.firstIndex(where: { $0.action == #selector(NSText.paste(_:)) }) {
+                let item = NSMenuItem(title: tr("Paste as plain text"), action: #selector(NSTextView.pasteAsPlainText(_:)), keyEquivalent: "")
+                item.identifier = plain
+                menu.insertItem(item, at: paste + 1)
+            }
             if let aimed { view.setSelectedRange(NSRange(location: aimed, length: 0)) }
             guard reading == nil, !preview, desk.editor === self, !view.hasMarkedText(), desk.inTable else { return menu }
             let steps = NSMenu(title: tr("Table"))
@@ -669,6 +679,11 @@ struct Editor: NSViewRepresentable {
             if applied || !storage.string.utf8.elementsEqual(desk.source.utf8) { desk.changed() }
             capture()
             return applied
+        }
+        func pastePlain() {
+            guard reading == nil, let view, !view.hasMarkedText(), desk.editable else { return }
+            if !view.isEditable { view.isEditable = true }
+            view.pasteAsPlainText(nil)
         }
         var undoing: UndoManager? { view?.undoManager }
         func takeBack(_ step: TextJournal.Step) -> Bool {

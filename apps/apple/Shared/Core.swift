@@ -685,7 +685,7 @@ struct Core {
     }
     private func perform(_ operation: String, _ fields: [String: Any]) throws -> Any {
         let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite", "edit", "compare",
-                         "attachmentTypes", "agentOptions"].contains(operation)
+                         "attachmentTypes", "agentOptions", "pasteMarkdown"].contains(operation)
         if !stateless { try prepare() }
         var request = fields
         request["op"] = operation

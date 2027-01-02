@@ -16,6 +16,8 @@ private final class NoteTextView: UITextView {
     weak var desk: Desk?
     /// Makes the text larger or smaller by steps, or gives it the default size for 0.
     var resize: ((Int) -> Void)?
+    /// Takes the page on the clipboard as Markdown. False where the plain text is pasted.
+    var pastePage: (() -> Bool)?
     /// Escape goes back one step.
     var escape: (() -> Void)?
     /// Goes to the next title that folds, or to the one before, or folds it for 0. Only while the text is read.
@@ -114,12 +116,20 @@ private final class NoteTextView: UITextView {
     // A text view offers Paste for words only.
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)), isEditable, desk != nil, UIPasteboard.general.hasImages { return true }
+        if action == #selector(pasteAndMatchStyle(_:)), desk != nil {
+            // Without a form to lose, the menu of a finger has one item less.
+            let board = UIPasteboard.general
+            return isEditable && board.hasStrings && (RealKeys.ready || board.contains(pasteboardTypes: [UTType.html.identifier]))
+        }
         return super.canPerformAction(action, withSender: sender)
     }
     override func paste(_ sender: Any?) {
         let sources = isEditable && desk != nil && markedTextRange == nil ? AttachmentSource.fromClipboard() : []
-        if let desk, !sources.isEmpty { desk.attach(sources) } else { super.paste(sender) }
+        if let desk, !sources.isEmpty { desk.attach(sources) }
+        else if !isEditable || markedTextRange != nil || pastePage?() != true { super.paste(sender) }
     }
+    // This view keeps no form of a text, so its own paste brings the words alone.
+    override func pasteAndMatchStyle(_ sender: Any?) { super.paste(sender) }
     @objc private func followOrTick() { desk?.toggleOrFollow() }
     @objc private func tickTask() { desk?.tickTask() }
     @objc private func changeSize(_ command: UIKeyCommand) {
@@ -203,6 +213,7 @@ struct Editor: UIViewRepresentable {
             desk.reader = context.coordinator
         } else {
             context.coordinator.buffer.observe(editor.textStorage)
+            editor.pastePage = { [weak coordinator = context.coordinator] in coordinator?.pastePage() ?? false }
             editor.addInteraction(UIDropInteraction(delegate: context.coordinator))
             // A large iPhone gets another view for the text when it turns. It goes on with the keyboard of the one
             // before, which has no time to tell that it lost it.
@@ -542,9 +553,20 @@ struct Editor: UIViewRepresentable {
                 self.desk.attach(sources, at: TextMove(from: before, to: view.textStorage.string)?.place(place) ?? place)
             }
         }
+        /// Gives the command of the system the name that it has on the other clients.
+        private func namePlainPaste(in items: [UIMenuElement]) {
+            for item in items {
+                if let menu = item as? UIMenu { namePlainPaste(in: menu.children) }
+                else if let command = item as? UICommand, command.action == #selector(NoteTextView.pasteAndMatchStyle(_:)) {
+                    command.title = tr("Paste as plain text")
+                }
+            }
+        }
         /// The rows and columns of the table with the caret, in the menu of the text.
         func textView(_ editor: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard reading == nil, !preview, desk.editor === self, editor.markedTextRange == nil, desk.inTable else { return nil }
+            guard reading == nil, !preview, desk.editor === self, editor.markedTextRange == nil else { return nil }
+            namePlainPaste(in: suggestedActions)
+            guard desk.inTable else { return UIMenu(children: suggestedActions) }
             let free = TableStep.allCases.filter { desk.offers($0) }
             let groups = TableStep.groups.map { group in
                 UIMenu(options: .displayInline, children: group.map { step in
@@ -709,6 +731,12 @@ struct Editor: UIViewRepresentable {
             if applied || !view.textStorage.string.utf8.elementsEqual(desk.source.utf8) { desk.changed() }
             capture()
             return applied
+        }
+        func pastePlain() {
+            guard reading == nil, let view, view.markedTextRange == nil, desk.editable else { return }
+            if !view.isEditable { view.isEditable = true }
+            view.becomeFirstResponder()
+            (view as? NoteTextView)?.pasteAndMatchStyle(nil)
         }
         var undoing: UndoManager? { view?.undoManager }
         func takeBack(_ step: TextJournal.Step) -> Bool {

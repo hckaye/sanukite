@@ -134,6 +134,8 @@ private struct VaultSnapshot {
     func take(_ change: TextMove) -> Bool
     func insert(_ value: String, completion: Bool)
     @discardableResult func replace(_ edit: NoteEdit) -> Bool
+    /// Pastes the words of the clipboard without their form.
+    func pastePlain()
     /// Writes into the box of a task and moves neither the caret nor the page.
     func tick(_ range: NSRange, _ value: String) -> Bool
     func undo()
@@ -164,6 +166,7 @@ extension EditorLink {
     func follow(_ spot: PageSpot) {}
     func restyle(_ change: LookChange?) {}
     func letGo() {}
+    func pastePlain() {}
     var hasKeyboard: Bool { false }
     func endFind() {}
 }

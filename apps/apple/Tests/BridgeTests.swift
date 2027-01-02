@@ -207,7 +207,7 @@ final class BridgeTests: XCTestCase {
             "Numbered List", "Bulleted List", "Insert Task", "Quote", "Code Block", "Table",
             "Insert Row Above", "Insert Row Below", "Delete Row", "Insert Column Before", "Insert Column After", "Delete Column",
             "Align Left", "Align Center", "Align Right", "Horizontal Line", "Web Link",
-            "Insert Link", "Attach File…", "Add Photo…", "Toggle Task", "Move Line Up", "Move Line Down",
+            "Insert Link", "Attach File…", "Add Photo…", "Paste as plain text", "Toggle Task", "Move Line Up", "Move Line Down",
             "Save", "Rename…", "Move to…", "Duplicate", "Copy Link", "Copy Path", "Share Text…", "Share File…",
             "Export as PDF…", "Delete…",
             "Next Tab", "Previous Tab", "Move Tab Left", "Move Tab Right", "Pin Tab", "Close Other Tabs", "All Open Tabs",
@@ -882,6 +882,11 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(Shortcuts.usual("Heading 1").label, "⌥⌘1")
         XCTAssertEqual(NoteStyle.strike.usual.label, "⇧⌘X")
         XCTAssertEqual(AppCommand.previousTab.usual.label, "⌃⇧⇥")
+        // The next match has ⌘G in every app, so the graph has another key.
+        XCTAssertEqual(AppCommand.graph.usual.label, "⌃G")
+        XCTAssertEqual(AppCommand.outline.usual.label, "⇧⌘O")
+        XCTAssertEqual(Shortcuts.usual("Paste as plain text").label, "⌥⇧⌘V")
+        XCTAssertFalse(KeyChord.pastePlain.assignable)
         for row in Shortcuts.rows { XCTAssertNotNil(AppLanguage.japanese[row.name], row.name) }
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -3910,6 +3915,82 @@ final class BridgeTests: XCTestCase {
                                     (NSRange(location: 0, length: 4), false), (NSRange(location: 0, length: 5), true)] {
             XCTAssertEqual(link.isTouched(by: selection), inside)
         }
+    }
+
+    @MainActor
+    func testACopiedPageIsPastedAsMarkdown() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let html = "<h2>海</h2><p><b>波</b>と<a href=\"https://example.com/\">浜</a></p>"
+        XCTAssertEqual(CopiedPage(data: Data(html.utf8), plain: nil)?.html, html)
+        XCTAssertEqual(CopiedPage(data: try XCTUnwrap(html.data(using: .utf16)), plain: nil)?.html, html)
+        XCTAssertEqual(CopiedPage(data: try XCTUnwrap(html.data(using: .utf16LittleEndian)), plain: nil)?.html, html)
+        XCTAssertNil(CopiedPage(data: Data(count: CopiedPage.largest + 1), plain: "海"))
+        XCTAssertTrue(CopiedPage(html: html, plain: " https://example.com/a\n").isAddress)
+        XCTAssertFalse(CopiedPage(html: html, plain: "海 https://example.com/a").isAddress)
+
+        let desk = Desk(defaults: defaults), editor = InsertRecorder(), page = CopiedPage(html: html, plain: "海\r\n波と浜")
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.editor = editor
+        desk.note = Note(path: "a.md", text: "", version: "")
+        func write(_ text: String, caret: Int, length: Int = 0) {
+            desk.source = text
+            desk.selection = NSRange(location: caret, length: length)
+        }
+        func paste(_ page: CopiedPage) async throws -> NoteEdit? {
+            let before = editor.edits.count
+            guard desk.paste(page, over: desk.selection, in: desk.source as NSString) else { return nil }
+            let deadline = ContinuousClock.now + .seconds(15)
+            while editor.edits.count == before && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(editor.edits.count, before + 1)
+            return editor.edits.last
+        }
+        write("前\n\n", caret: 3)
+        let pasted = "## 海\n\n**波**と[浜](https://example.com/)"
+        var edit = try await paste(page)
+        XCTAssertEqual(edit?.replacement, pasted)
+        XCTAssertEqual(edit?.range, NSRange(location: 3, length: 0))
+        XCTAssertEqual(edit?.selection, NSRange(location: 3 + pasted.utf16.count, length: 0))
+        // A page that says no more than its words comes as they are.
+        edit = try await paste(CopiedPage(html: "<p>海</p>", plain: "海\r\n"))
+        XCTAssertEqual(edit?.replacement, "海\n")
+        // So it does in some code, in the properties and in a table.
+        for (text, part) in [("```\nlet a\n```\n", "a\n"), ("```\nlet a\n", "a\n"), ("文 `code` と\n", "ode"), ("---\na: b\n---\n", "b\n"),
+                             ("| a | b |\n|--|--|\n| c | d |\n", "d |")] {
+            write(text, caret: (text as NSString).range(of: part).location)
+            edit = try await paste(page)
+            XCTAssertEqual(edit?.replacement, "海\n波と浜", text)
+        }
+        for (text, part) in [("```\nlet a\n```\n後\n", "後"), ("文 `code` と\n", "と"), ("---\na: b\n---\n後\n", "後")] {
+            write(text, caret: (text as NSString).range(of: part).location)
+            edit = try await paste(page)
+            XCTAssertEqual(edit?.replacement, pasted, text)
+        }
+        // What was written while the page was read keeps its place, and the words come to the caret.
+        write("前\n", caret: 2)
+        XCTAssertTrue(desk.paste(page, over: desk.selection, in: desk.source as NSString))
+        write("前に\n", caret: 3)
+        let deadline = ContinuousClock.now + .seconds(15), count = editor.edits.count
+        while editor.edits.count == count && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(editor.edits.last?.replacement, "海\n波と浜")
+        XCTAssertEqual(editor.edits.last?.range, NSRange(location: 3, length: 0))
+        // An address over some words, and a page for who wants none of this, are left to the system.
+        write("海の記録", caret: 0, length: 1)
+        edit = try await paste(CopiedPage(html: "<a href=\"https://example.com\">海</a>", plain: "https://example.com"))
+        XCTAssertNil(edit)
+        write("", caret: 0)
+        var choices = WritingChoices(defaults)
+        XCTAssertTrue(choices.pastesPages)
+        choices.pastesPages = false
+        choices.save(to: defaults)
+        edit = try await paste(page)
+        XCTAssertNil(edit)
     }
 
     @MainActor

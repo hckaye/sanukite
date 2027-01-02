@@ -108,6 +108,11 @@ struct CommandItem: Identifiable {
             add(.writing, "Take a Photo…", enabled: editable) { desk.overNote { desk.chooseAttachment(.camera) } }
         }
         #endif
+        add(.writing, "Paste as plain text", enabled: editable) {
+            desk.closePanel()
+            desk.pastePlain()
+            desk.editor?.focus()
+        }
         add(.writing, "Toggle Task", enabled: !desk.source.isEmpty) {
             desk.closePanel()
             desk.toggleOrFollow()

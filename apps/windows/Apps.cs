@@ -40,6 +40,8 @@ public sealed partial class Workspace
     private sealed class Sheet(Vault owner, string path, Note file)
     {
         public Vault Owner { get; } = owner;
+        // How often the person closed the list that the page asked for, one after the other.
+        public int Refused { get; set; }
         public string Path { get; } = path;
         public bool Html { get; } = IsEntry(path);
         public Note File = file;                    // the file in the source editor
@@ -468,7 +470,10 @@ public sealed partial class Workspace
             JsonNode? data;
             if (call == "pickNote")
             {
-                var note = await ChooseNote(s) ?? throw new IOException(Tr("No note selected."));
+                // A page that asks again and again must not keep the person in the list.
+                var note = s.Refused < 2 ? await ChooseNote(s) : null;
+                s.Refused = note == null ? s.Refused + 1 : 0;
+                if (note == null) throw new IOException(Tr("No note selected."));
                 data = new JsonObject { ["id"] = note.Id, ["name"] = note.Name };
             }
             else
@@ -507,7 +512,9 @@ public sealed partial class Workspace
     }
     private void AppNoteClick(object sender, RoutedEventArgs e) => Guard(async () =>
     {
-        if (sheet is not { Running: true } s || await ChooseNote(s) is not { } note) return;
+        if (sheet is not { Running: true } s) return;
+        s.Refused = 0;
+        if (await ChooseNote(s) is not { } note) return;
         Post(s, new JsonObject { ["event"] = "note", ["id"] = note.Id, ["name"] = note.Name });
     });
 

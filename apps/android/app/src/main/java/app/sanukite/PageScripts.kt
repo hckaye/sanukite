@@ -84,6 +84,9 @@ class PageDisplay(val page: HtmlPage, val scripts: Boolean) {
     internal val proposals = mutableStateListOf<String>()
     /** The person left a change undecided. Later ones wait in the list and open nothing. */
     internal var quiet = false
+    /** How often the person closed the list of notes that the page asked for, one after the other. */
+    internal var refused = 0
+    internal var declined = 0
 
     internal var port: WebMessagePort? = null
         private set
@@ -265,7 +268,12 @@ class PageScripts(private val d: Desk) {
         }
     }
     private suspend fun answer(display: PageDisplay, call: PageCall, request: JSONObject): JSONObject {
-        if (call.name == "pickNote") return checkNotNull(pick(display)) { tr("No note selected.") }
+        if (call.name == "pickNote") {
+            // A page that asks again and again must not keep the person in the list.
+            val note = if (display.refused < 2) pick(display) else null
+            if (note == null) display.refused++ else display.refused = 0
+            return checkNotNull(note) { tr("No note selected.") }
+        }
         val page = display.page
         val asked = JSONObject().put("call", call.name)
         for (field in listOf("id", "version", "text")) (request.opt(field) as? String)?.let { asked.put(field, it) }
@@ -292,6 +300,7 @@ class PageScripts(private val d: Desk) {
     internal fun choose(path: String?) { picking?.chosen?.complete(path) }
     /** The button of the app, which needs no request of the page. */
     fun share(display: PageDisplay) = work {
+        display.refused = 0
         pick(display)?.let { post(display, it.put("event", "note")) }
     }
 
@@ -315,7 +324,11 @@ class PageScripts(private val d: Desk) {
                 val event = JSONObject().put("event", if (done == null) "rejected" else "saved").put("proposalId", id)
                 if (done != null) event.put("version",
                     withContext(Dispatchers.IO) { vault.obj("read", "path" to done.path).getString("version") })
-                if (display.proposals.remove(id)) post(display, event)
+                if (!display.proposals.remove(id)) continue
+                // The same for a page that answers every no with the next change.
+                display.declined = if (done == null) display.declined + 1 else 0
+                if (display.declined >= 2) display.quiet = true
+                post(display, event)
             }
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) { d.problem = error.forDisplay() }
@@ -422,9 +435,10 @@ private const val PAGE_PROBE = """
   look(() => { box.innerHTML = frame; });
   look(() => box.insertAdjacentHTML('beforeend', frame));
   look(() => box.append(new DOMParser().parseFromString('<h:p xmlns:h="' + xhtml + '"><h:ifr' + 'ame src="a"/></h:p>', 'text/xml').documentElement));
+  look(() => box.setHTML('<link rel=preconnect href=//127.0.0.1>' + frame, { sanitizer: {} }));
   look(() => box.append(document.implementation.createDocument(xhtml, 'iframe').documentElement));
   const open = windows.filter(one => { try { return 'RTCPeerConnection' in one; } catch (_) { return true; } });
-  const link = document.createElement('link') instanceof HTMLLinkElement;
+  const link = document.createElement('link') instanceof HTMLLinkElement || box.querySelector('link') !== null;
   await Promise.all([
     ...open.map(one => attempt(async () => {
       const peer = new one.RTCPeerConnection({ iceServers: [{ urls: stun }] });
@@ -471,6 +485,7 @@ internal const val PAGE_GUARD = """
   const find = text.indexOf, cut = text.slice, code = text.charCodeAt, small = text.toLowerCase;
   const barred = { __proto__: null, iframe: 1, frame: 1, frameset: 1, object: 1, embed: 1, fencedframe: 1, portal: 1, link: 1 };
   const named = c => c > 127 || c === 45 || c === 46 || c === 95 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122;
+  const opens = c => c > 127 || c === 58 || c === 95 || c >= 65 && c <= 90 || c >= 97 && c <= 122;
   let held = '';
   const html = (value, _, sink) => {
     const writes = apply(find, '' + sink, ['write']) >= 0;
@@ -480,15 +495,23 @@ internal const val PAGE_GUARD = """
     let out = '', from = 0;
     for (let at = apply(find, all, ['<']); at >= 0; at = apply(find, all, ['<', at + 1])) {
       let start = apply(code, all, [at + 1]) === 47 ? at + 2 : at + 1, end = start;
+      const first = apply(code, all, [start]);
+      // No name begins like this, as in "3 < 5" and "I <3".
+      if (start < all.length && !opens(first)) continue;
+      if (start >= all.length && !writes) break;
       for (let c = apply(code, all, [end]); c === 58 || named(c); c = apply(code, all, [end])) { end++; if (c === 58) start = end; }
       if (end >= all.length) {
         // document.write can go on with this name.
         if (writes) held = apply(cut, all, [at]);
+        // Without that, a browser drops a tag that does not end, and keeps anything else.
+        else if (first > 127) break;
         return out + apply(cut, all, [from, at]);
       }
       if (barred[apply(small, apply(cut, all, [start, end]), [])] === 1) {
-        out += apply(cut, all, [from, start]) + 'x-';
-        from = start;
+        const link = apply(small, apply(cut, all, [start, end]), []) === 'link';
+        // A head can have this element, and it has no inside, like the one it stands for.
+        out += apply(cut, all, [from, start]) + (link ? 'meta' : 'x-');
+        from = link ? end : start;
       }
     }
     return out + apply(cut, all, [from]);
@@ -516,12 +539,20 @@ internal const val PAGE_GUARD = """
   define(XMLHttpRequest.prototype, 'responseXML', { get: () => null, enumerable: true, configurable: false });
   for (const key of Object.getOwnPropertyNames(window))
     if (/^(webkit)?RTC|^XSLTProcessor|^documentPictureInPicture/.test(key)) delete window[key];
+  // Newer ways to turn a text into elements do not ask the policy.
+  const asked = { __proto__: null, innerHTML: 1, outerHTML: 1, insertAdjacentHTML: 1, getHTML: 1, setHTMLUnsafe: 1, parseHTMLUnsafe: 1 };
+  for (const owner of [Element, ShadowRoot, Document])
+    for (const place of [owner, owner.prototype])
+      for (const key of Object.getOwnPropertyNames(place))
+        if (/HTML/.test(key) && asked[key] !== 1) delete place[key];
   window.trustedTypes.createPolicy('default', {
     createHTML: html,
     createScriptURL: value => value,
     // An address with a script in it could put a new window in the place of this one.
     createScript: (value, _, sink) => apply(find, '' + sink, ['ocation']) >= 0 ? null : value
   });
+  // The policy stays. A library that finds no types uses plain texts, and those come here.
+  delete window.trustedTypes;
 })();
 """
 
@@ -544,7 +575,8 @@ internal fun tamePage(bytes: ByteArray): ByteArray {
     val scripts = SCRIPT_TEXT.findAll(page).map { it.range }.toList()
     return LINK_TAG.replace(page) { tag ->
         val sheet = if (scripts.any { tag.range.first in it }) null else styleSheet(tag.value)
-        sheet ?: ("<" + tag.groupValues[1] + "x-" + tag.value.drop(1 + tag.groupValues[1].length))
+        // An unknown element would end the head of the page and take all the rest into it. This one may stand there.
+        sheet ?: ("<" + tag.groupValues[1] + "meta" + tag.value.drop(1 + tag.groupValues[1].length + "link".length))
     }.toByteArray(Charsets.ISO_8859_1)
 }
 /** The same style sheet without a link element, or null when [tag] is anything else. */

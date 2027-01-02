@@ -95,7 +95,7 @@ class PageRunTest {
     }
 
     @Test fun aPageRunsOnlyTheAllowedVersionAndChangesANoteOnlyAfterApproval() = page(
-        "index.html" to "<!doctype html>\n<meta charset=\"utf-8\">\n<link rel=\"stylesheet\" href=\"style.css\">\n" +
+        "index.html" to "<!doctype html>\n<meta charset=\"utf-8\">\n<link rel=\"icon\" href=\"none.png\">\n<link rel=\"stylesheet\" href=\"style.css\">\n" +
             "<p id=\"state\">静的</p>\n<script src=\"main.js\"></script>\n",
         "style.css" to "p { color: rgb(1, 2, 3) }\n",
         "記録.md" to "# 記録\n",
@@ -114,6 +114,10 @@ class PageRunTest {
         assertEquals("実行", ask("document.getElementById('state').textContent"))
         assertEquals("rgb(1, 2, 3)", ask("getComputedStyle(document.getElementById('state')).color"))
         assertEquals("onEvent,pickNote,proposeEdit,readNote", ask("Object.keys(sanukite).sort().join()"))
+        // What pages usually do.
+        assertEquals("BODY", ask("document.getElementById('state').parentNode.tagName"))
+        assertEquals("3<5 BUTTON", ask("(one => { one.innerHTML = '3<5<button onclick=\"1\">x</button>'; return one.firstChild.data + ' ' + one.lastChild.tagName; })(document.createElement('div'))"))
+        assertEquals("b", ask("localStorage.setItem('a', 'b'), localStorage.getItem('a')"))
 
         // It knows no note before the person chose one, and none that it names itself.
         ask("look('$name/記録.md'), 0")
@@ -130,6 +134,21 @@ class PageRunTest {
         until("its text") { ask("window.read && read.text") == "# 記録\n" }
 
         val display = onMain { desk.page!!.display }
+        // Whoever closes the list twice is not asked again, until they press the button.
+        repeat(2) {
+            ask("pick(), 0")
+            until("the list of notes") { onMain { desk.scripts.picking != null } }
+            onMain { desk.scripts.choose(null) }
+            until("the closed list") { onMain { desk.scripts.picking == null } }
+        }
+        ask("window.kept = window.picked, sanukite.pickNote().catch(() => { window.tired = true; }), 0")
+        until("the refusal without a list") { ask("String(window.tired)") == "true" }
+        ask("sanukite.onEvent(one => { if (one.event === 'note') window.picked = one; }), 0")
+        onMain { desk.scripts.share(display!!) }
+        until("the list of the button") { onMain { desk.scripts.picking != null } }
+        onMain { desk.scripts.choose("$name/記録.md") }
+        until("the note of the button") { ask("window.picked && picked.name") == "記録" }
+        ask("log.length = 0, 0")
         ask("suggest(), 0")
         until("the review") { onMain { desk.panel == Panel.REVIEW && desk.reviewItems.size == 1 && !desk.busy } }
         assertEquals("# 記録\n", File(folder, "記録.md").readText())
@@ -151,6 +170,7 @@ class PageRunTest {
         until("the closed page") { onMain { desk.page == null } && shown == null }
         onMain { desk.openSource("$name/index.html") }
         until("the allowed page") { running && ask("window.log && log.length") == "0" }
+        assertEquals("Every showing finds it empty", "true", ask("localStorage.getItem('a') === null"))
 
         File(folder, "main.js").appendText("// 変更\n")
         until("the stop") { onMain { desk.page?.run { !granted && display?.scripts == false } == true } && shown != null }

@@ -55,6 +55,9 @@ struct PageRun {
     var leaky = false
     /// A suggestion was left undecided, so later ones wait without a window of their own.
     var quiet = false
+    /// How often the person closed the list of notes that the page asked for, and how often they said no to a
+    /// suggestion, one after the other.
+    var refused = 0, declined = 0
     var sheet: PageSheet? {
         didSet { if sheet == nil, let last = oldValue { closing = last } }
     }
@@ -200,7 +203,11 @@ extension Desk {
         guard pageRun.running, pageDisplay == display, let shown = page,
               let vault = sourceVault, vault.root == core.root else { return nil }
         if message.call == "pickNote" {
-            guard let note = try await pickNote() else { throw Failure(tr("No note selected.")) }
+            // A page that asks again and again must not keep the person in the list.
+            let note = try await pageRun.refused < 2 ? pickNote() : nil
+            guard pageDisplay == display else { return nil }
+            pageRun.refused = note == nil ? pageRun.refused + 1 : 0
+            guard let note else { throw Failure(tr("No note selected.")) }
             return ["id": note.id, "name": note.name]
         }
         let answer = try await vault.get(PageAnswer.self, "appMessage",
@@ -232,6 +239,7 @@ extension Desk {
     }
     func sharePageNote() {
         let display = pageDisplay
+        pageRun.refused = 0
         perform {
             guard let note = try await self.pickNote(), self.pageDisplay == display else { return }
             self.pageBridge?.post(["event": "note", "id": note.id, "name": note.name])
@@ -266,6 +274,8 @@ extension Desk {
                 // Another look at the same time may have told it already.
                 guard let place = self.pageRun.waiting.firstIndex(of: id) else { continue }
                 self.pageRun.waiting.remove(at: place)
+                self.pageRun.declined = event["event"] as? String == "rejected" ? self.pageRun.declined + 1 : 0
+                if self.pageRun.declined > 1 { self.pageRun.quiet = true }
                 self.pageBridge?.post(event)
             }
             if reviewed && !self.pageRun.waiting.isEmpty { self.pageRun.quiet = true }

@@ -301,6 +301,8 @@ pub(crate) struct Sheet {
     app: RefCell<Option<AppInfo>>,
     view: RefCell<Option<gtk::Widget>>,
     host: RefCell<String>,
+    /// How often the person closed the list that the page asked for, one after the other.
+    refused: Cell<u8>,
     probe: RefCell<Option<Probe>>,
     failure: RefCell<Option<String>>,
     waiting: RefCell<Vec<String>>,
@@ -401,6 +403,7 @@ impl Sheet {
             app: Default::default(),
             view: Default::default(),
             host: Default::default(),
+            refused: Default::default(),
             probe: Default::default(),
             failure: Default::default(),
             waiting: Default::default(),
@@ -1139,7 +1142,12 @@ impl Sheet {
             .map(|app| app.session.clone())
             .context(t("Reopen the app."))?;
         if message["call"] == "pickNote" {
-            return self.choose_note().await?.context(t("No note selected."));
+            // A page that asks again and again must not keep the person in the list.
+            ensure!(self.refused.get() < 2, t("No note selected."));
+            let note = self.choose_note().await?;
+            self.refused
+                .set(if note.is_some() { 0 } else { self.refused.get() + 1 });
+            return note.context(t("No note selected."));
         }
         let mut result = self
             .call("appMessage", json!({"session":session,"message":message}))
@@ -1195,6 +1203,7 @@ impl Sheet {
         ))
     }
     async fn send_note(self: &Rc<Self>) -> Result<()> {
+        self.refused.set(0);
         if let Some(note) = self.choose_note().await? {
             self.post(&json!({"event":"note","id":note["id"],"name":note["name"]}));
         }

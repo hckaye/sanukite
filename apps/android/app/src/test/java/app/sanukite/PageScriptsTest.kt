@@ -48,11 +48,11 @@ class PageScriptsTest {
         for (other in listOf("<link rel=dns-prefetch href=//x>", "<link rel=icon href=a.png>", "<link rel=\"style&#115;heet\" href=a.css>",
             "<link href=a.css>", "<link rel=stylesheet href=a.css disabled>", "<link rel=stylesheet href='a\\62.css'>",
             "<link rel=preconnect rel=stylesheet href=//x>"))
-            assertEquals("<x-" + other.drop(1), tamed(other))
+            assertEquals("<meta" + other.drop(5), tamed(other))
         // The end of this one is not where it seems to be.
-        assertEquals("<x-link title=\"> rel=stylesheet href=a.css \" rel=dns-prefetch href=//x>",
+        assertEquals("<meta title=\"> rel=stylesheet href=a.css \" rel=dns-prefetch href=//x>",
             tamed("<link title=\"> rel=stylesheet href=a.css \" rel=dns-prefetch href=//x>"))
-        assertEquals("<script>add(\"<x-link rel=stylesheet href=a.css>\")</script>", tamed("<script>add(\"<link rel=stylesheet href=a.css>\")</script>"))
+        assertEquals("<script>add(\"<meta rel=stylesheet href=a.css>\")</script>", tamed("<script>add(\"<link rel=stylesheet href=a.css>\")</script>"))
         val bytes = ByteArray(256) { it.toByte() }
         assertArrayEquals("Everything else stays as it is", bytes, tamePage(bytes))
     }

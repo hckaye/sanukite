@@ -273,7 +273,8 @@ internal fun confine(view: WebView, scripts: Boolean) {
         blockNetworkLoads = true
         allowFileAccess = false
         allowContentAccess = false
-        domStorageEnabled = false
+        // A page finds its storage empty: every showing has another origin, and forgetPages empties what is left.
+        domStorageEnabled = scripts
         safeBrowsingEnabled = false
         mediaPlaybackRequiresUserGesture = true
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -298,7 +299,9 @@ private fun pageView(context: Context, d: Desk, display: PageDisplay): WebView {
     view.webViewClient = object : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) = pageResponse(display, request)
         // A link leads to another file of this page or nowhere.
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = !local(display, request.url)
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = !local(display, request.url) ||
+            // Anything but a page would end the one that runs and show nothing.
+            display.scripts && !Regex("(?i).*\\.html?").matches(request.url.path.orEmpty())
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = display.started(url)
         override fun onPageFinished(view: WebView, url: String) =
             display.finished(url) { port, message -> d.scripts.receive(display, port, message) }

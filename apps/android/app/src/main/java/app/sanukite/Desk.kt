@@ -2507,6 +2507,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Gives the editor the Markdown of what was copied from a page, or null when its plain words say as much. By then the text was
+     *  read as well, which tells code from words, and no other note is on its way. */
+    internal fun readPage(html: String, done: (String?) -> Unit) = viewModelScope.launch {
+        val found = try { io { it.markdownOf(html) } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { null }
+        snapshotFlow { busy }.first { !it }
+        withTimeoutOrNull(MOMENT) { snapshotFlow { structure; annotationsReady }.first { it } }
+        done(found)
+    }
+
     fun command(command: BundledCommand, start: Int, end: Int) = transition {
         val base = note
         val generation = display

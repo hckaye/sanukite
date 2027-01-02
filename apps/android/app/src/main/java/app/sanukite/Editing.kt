@@ -222,6 +222,26 @@ internal fun wordAt(text: CharSequence, at: Int): IntRange? {
  *  the words of other languages as well, which are right as they stand. */
 internal fun converts(words: CharSequence) = words.any { it.isLetter() && it >= '\u1100' }
 
+/** Whether a copied text is one address of a page and nothing else. */
+internal fun addressAlone(words: String) = words.trim().let { text -> text.none { it.isWhitespace() } && webAddress(text) }
+
+/** Whether a place is in a block of code between fences, for a text that was not read yet. The fences belong to it. */
+internal fun inFence(text: CharSequence, at: Int): Boolean {
+    var fence = ""
+    var start = 0
+    while (start <= text.length) {
+        val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+        val line = text.subSequence(start, minOf(end, start + 200)).toString().trim()
+        val sign = line.takeWhile { it == line[0] && it in "`~" }
+        val open = fence.isNotEmpty()
+        if (open) { if (sign.length >= fence.length && sign[0] == fence[0] && sign.length == line.length) fence = "" }
+        else if (sign.length >= 3 && (sign[0] == '~' || '`' !in line.drop(sign.length))) fence = sign
+        if (at <= end) return open || fence.isNotEmpty()
+        start = end + 1
+    }
+    return false
+}
+
 /** The prefix and suffix untouched by every EditText change since the last capture.
  * Only the middle needs copying from the live Editable, even after IME rewrites.
  * The immutable pieces can be joined off the UI thread without sharing an Editable. */

@@ -148,6 +148,13 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
     /** Whether a place is in a block or a piece of code. The properties look like one, and links are links there. */
     fun inCode(text: CharSequence, place: Int) = styles.at(place) { it.kind == "code" && (it.start > 0 || text[0] != '-') } != null
     fun blockAt(start: Int) = if (start < 0) null else blocks.at(start) { it.start == start }
+    /** Whether what is written at a place becomes a part of code, also at the end of a line of it. */
+    fun takesCode(text: CharSequence, place: Int): Boolean {
+        val first = text.lastIndexOf('\n', place - 1) + 1
+        val last = text.indexOf('\n', place).let { if (it < 0) text.length else it }
+        return styles.at(place) { it.kind == "code" && it.start < place && (it.start > 0 || text[0] != '-') } != null ||
+            place > first && live.at(place - 1) { it.kind == "block" } != null || live.codeAround(text, first, last) != first..last
+    }
     /** The blocks of the live preview that a selection reaches, whose source it opens. */
     fun touched(text: CharSequence, first: Int, last: Int): List<LiveBlock> {
         val found = mutableListOf<LiveBlock>()
@@ -281,6 +288,8 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             File(found.getString("file")))
     }
     fun sources() = list("sourceList").strings()
+    /** What was copied from a page as Markdown, or null when its plain words say as much. */
+    internal fun markdownOf(html: String) = obj("pasteMarkdown", "html" to html).opt("text") as? String
     /** Keeps a note without a name. The reply has no version until its first line names the file. */
     fun saveNew(path: String, text: String, finished: Boolean = true) =
         obj("saveNew", "path" to path, "text" to text, "finished" to finished).note()

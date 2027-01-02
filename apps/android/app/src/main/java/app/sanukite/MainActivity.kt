@@ -774,7 +774,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         if (it != null) { d.closePanel(); d.export(it) }
     }
-    val hints: Map<String, Chord?> = if (hasKeyboard()) Shortcut.entries.associate { tr(it.label) to d.preferences.keys.of(it).firstOrNull() }
+    val hints: Map<String, Chord?> = if (hasKeyboard()) Shortcut.entries.associate { tr(it.label) to d.preferences.keys.of(it).firstOrNull() } +
+        (tr("Paste as plain text") to PASTE_PLAIN)
         else emptyMap()
     val all = mutableListOf<PaletteAction>()
     fun command(label: String, enabled: Boolean = true, detail: String = "", keys: String = label, table: Boolean = false, words: String = "", run: () -> Unit) {
@@ -827,6 +828,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         // Without the keyboard on the screen, the buttons above it are gone as well.
         write(EditorTool.UNDO)
         write(EditorTool.REDO)
+        command(tr("Paste as plain text")) { d.closePanel(); editor.pasteAsPlainText() }
         if (!d.preferences.toolbar) { write(EditorTool.INDENT); write(EditorTool.OUTDENT) }
     }
 

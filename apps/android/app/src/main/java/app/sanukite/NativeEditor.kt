@@ -61,6 +61,8 @@ private val ATTACHED_TYPES = arrayOf("image/*", "audio/*", "video/*", "applicati
 private val WAITING = Any()
 /** Live preview keeps drawings out of sight only as long as it has no more than this [Placed.weight]. */
 private const val MOST_PLACED = 300
+/** What was copied from a page and has more letters than this is pasted as plain text. */
+private const val MOST_HTML = 8 * 1024 * 1024
 /** The part of the page above a place that someone jumps to. */
 private const val JUMP = .12f
 
@@ -814,8 +816,11 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         return true
     }
     override fun onTextContextMenuItem(id: Int): Boolean {
-        if (Build.VERSION.SDK_INT < 31 && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) &&
-            receive(context.getSystemService(ClipboardManager::class.java)?.primaryClip, null)) return true
+        val pastes = id == android.R.id.paste || id == android.R.id.pasteAsPlainText
+        val clip = if (pastes) context.getSystemService(ClipboardManager::class.java)?.primaryClip else null
+        val page = if (id == android.R.id.paste && showing != Mode.READ && isEnabled) pageOf(clip) else null
+        if (page != null) return pastePage(page, clip)
+        if (Build.VERSION.SDK_INT < 31 && pastes && receive(clip, null)) return true
         if (id == android.R.id.copy && showing == Mode.READ && hasSelection()) {
             val (from, to) = minOf(selectionStart, selectionEnd) to maxOf(selectionStart, selectionEnd)
             context.copyText(tr("Reading view"), shownText(from, to))
@@ -824,6 +829,45 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             return true
         }
         return byApp { super.onTextContextMenuItem(id) }
+    }
+    /** The command, which also works while the text has no focus. */
+    fun pasteAsPlainText() {
+        settle()
+        requestFocus()
+        onTextContextMenuItem(android.R.id.pasteAsPlainText)
+    }
+    private fun pasteWords(): Boolean = byApp { super.onTextContextMenuItem(android.R.id.pasteAsPlainText) }
+    /** Pastes what was copied from a page or a document as Markdown. The core reads it beside the main thread, and the place is
+     *  looked at again by then. */
+    private fun pastePage(html: String, clip: ClipData?): Boolean {
+        val (from, to) = minOf(selectionStart, selectionEnd) to maxOf(selectionStart, selectionEnd)
+        // An address takes the place of a word as it always did.
+        val address = from in 0 until to && text.indexOf('\n', from).let { it < 0 || it >= to } && addressAlone(wordsOf(clip))
+        if (!desk.preferences.pastePages || html.length > MOST_HTML || address || onlyWords()) return pasteWords()
+        settle()
+        val path = desk.texts.shown
+        desk.readPage(html) { markdown ->
+            if (!isAttachedToWindow || path != desk.texts.shown || showing == Mode.READ) return@readPage
+            if (markdown == null || onlyWords()) pasteWords() else insert(markdown)
+        }
+        return true
+    }
+    /** Puts words in the place of the selection, in one step to undo, with the caret behind them. */
+    private fun insert(words: String) {
+        settle()
+        val start = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        val end = maxOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        val rest = length() - end
+        text.replace(start, end, words)
+        setSelection((length() - rest).coerceIn(0, length()))
+        snapshot(immediate = false)
+    }
+    /** The signs of Markdown would only be letters where the selection begins or ends: in the properties, in code and in a cell. */
+    private fun onlyWords(): Boolean {
+        val (from, to) = minOf(selectionStart, selectionEnd).coerceAtLeast(0) to maxOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        if (from < afterProperties(text.toString()) || rowAt(from) || rowAt(to)) return true
+        return if (desk.annotationsReady && bufferRevision == desk.revision) desk.structure.run { takesCode(text, from) || takesCode(text, to) }
+            else inFence(text, from) || inFence(text, to)
     }
     /** The words of a part of the reading view, without the marks and lines that it leaves out. */
     private fun shownText(from: Int, to: Int): String {

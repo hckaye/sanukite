@@ -2,6 +2,7 @@ package app.sanukite
 
 import android.app.Application
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
@@ -2314,6 +2315,45 @@ class DeskTest {
             assertEquals(text.replace("x\n```", "x\n```\n![[浜.png]]\n![[空.png]]"), put(text.indexOf("\n終わり")))
             onMain { editor.snapshot() }
             until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun aCopiedPageIsPastedAsMarkdownWhereThatIsRead() {
+        val text = "前\n後\n\n```\nx\n```\n\n| a | b |\n|--|--|\n| 1 | 2 |\n\n`短い` 終わり\n"
+        val page = "<h1>題</h1><ul><li>一</li><li><b>二</b></li></ul>"
+        val words = "題 一 二"
+        val markdown = "# 題\n\n- 一\n- **二**"
+        withNote(text) { desk, editor, _ ->
+            val prefs = desk.preferences
+            val clipboard = editor.context.getSystemService(ClipboardManager::class.java)
+            fun copy(clip: ClipData) = onMain { clipboard.setPrimaryClip(clip) }
+            /** Pastes over a part of the note, gives the text and the place of the caret, and takes the step back. */
+            fun paste(from: Int, to: Int = from, expected: String, id: Int = android.R.id.paste) {
+                onMain { editor.requestFocus(); editor.setSelection(from, to); editor.onTextContextMenuItem(id) }
+                until("the pasted words") { onMain { editor.text.toString() == text.replaceRange(from, to, expected) } }
+                assertEquals("The caret is behind them", from + expected.length, onMain { editor.selectionStart })
+                onMain { editor.onTextContextMenuItem(android.R.id.undo); editor.snapshot() }
+                assertEquals("One step takes it back", text, onMain { editor.text.toString() })
+                until("the looks") { onMain { desk.annotationsReady } }
+            }
+            try {
+                copy(ClipData.newHtmlText("", words, page))
+                paste(2, expected = markdown)
+                paste(0, 1, markdown)
+                paste(2, expected = words, id = android.R.id.pasteAsPlainText)
+                for (place in listOf("x\n", " | 2", "い` ")) paste(text.indexOf(place) + 1, expected = words)
+                paste(text.indexOf(" 終わり") + 1, expected = markdown)
+                onMain { prefs.readPages(false) }
+                paste(2, expected = words)
+                onMain { prefs.readPages(true) }
+                // The words say as much here, and an address takes the place of a word as it always did.
+                copy(ClipData.newHtmlText("", "ただの文", "<p>ただの<span>文</span></p>"))
+                paste(2, expected = "ただの文")
+                copy(ClipData.newHtmlText("", "https://example.com/", "<a href=\"https://example.com/\"><b>例</b></a>"))
+                paste(2, 3, "https://example.com/")
+                onMain { editor.snapshot() }
+                until("the end") { onMain { !desk.dirty } }
+            } finally { onMain { prefs.readPages(true) } }
         }
     }
 

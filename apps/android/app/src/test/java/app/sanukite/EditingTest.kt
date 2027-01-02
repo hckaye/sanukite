@@ -401,6 +401,39 @@ class EditingTest {
         assertNull(wordAt("", 0))
     }
 
+    @Test fun aFenceKeepsWhatIsInItAsWords() {
+        val text = "前\n```sh\nx\n~~~\n```\n後\n~~~\n\n開いたまま"
+        for (place in listOf("```sh", "x\n", "~~~\n```", "```\n後", "~~~\n\n", "\n開", "まま"))
+            assertTrue(place, inFence(text, text.indexOf(place) + 1))
+        for (place in listOf("前", "後")) assertFalse(place, inFence(text, text.indexOf(place)))
+        assertFalse(inFence("", 0) || inFence("``二``", 3) || inFence("```二``` 三\n四", 11))
+    }
+
+    @Test fun codeTakesWordsAlsoBehindItsLastLetter() {
+        val text = "文 `a b` 文\n\n```\nx\n```\n後"
+        val block = text.indexOf("```")
+        val end = text.lastIndexOf("```") + 3
+        val inline = text.indexOf("`a") to text.indexOf("b`") + 2
+        val structure = Structure(listOf(Span("code", inline.first, inline.second), Span("code", block, end)), emptyList(), emptyList(),
+            drawn = listOf(Span("block", block, end)))
+        for (place in listOf(inline.first + 1, inline.second - 1, text.indexOf("x"), text.indexOf("x") + 1, end))
+            assertTrue("$place", structure.takesCode(text, place))
+        for (place in listOf(0, inline.first, inline.second, text.length - 1, text.length))
+            assertFalse("$place", structure.takesCode(text, place))
+    }
+
+    @Test fun anAddressIsOneOnlyWhenItStandsAlone() {
+        assertTrue(addressAlone("https://example.com/a?b=c") && addressAlone(" http://e.com\n") && addressAlone("mailto:a@e.com"))
+        assertFalse(addressAlone("https://e.com と") || addressAlone("file:///etc") || addressAlone("言葉") || addressAlone(""))
+    }
+
+    @Test fun theKeysForTheGraphTheOutlineAndPlainWordsStay() {
+        assertEquals(Shortcut.GRAPH, KeyTable().find(Chord(KeyEvent.KEYCODE_G, ctrl = true)))
+        assertEquals(Shortcut.OUTLINE, KeyTable().find(Chord(KeyEvent.KEYCODE_O, ctrl = true, shift = true)))
+        assertFalse("The system pastes with these", PASTE_PLAIN.assignable)
+        assertTrue(shortcutLines(KeyTable()).any { it.label == "Paste as plain text" && it.keys == "Ctrl+Shift+V" && it.shortcut == null })
+    }
+
     @Test fun onlyLettersThatAreStillChosenHoldATapBack() {
         assertTrue(converts("きょう") && converts("kyoう") && converts("한"))
         assertFalse(converts("today") || converts("don’t") || converts("naïve") || converts(""))

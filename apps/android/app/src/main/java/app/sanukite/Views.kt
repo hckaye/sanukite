@@ -29,7 +29,8 @@ internal fun trailTo(trail: List<Panel>, from: Panel, to: Panel): List<Panel> = 
     from == to -> trail
     from == Panel.CLOSED || to == Panel.CLOSED -> emptyList()
     to in trail -> trail.take(trail.indexOf(to))
-    from in PLACES -> trail + from
+    // A page goes on below the review of what it asked for.
+    from in PLACES || from == Panel.APP && to == Panel.REVIEW -> trail + from
     else -> trail
 }
 

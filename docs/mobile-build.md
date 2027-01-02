@@ -6,9 +6,9 @@
 
 ### HTML アプリとソース
 
-保管庫の「HTML アプリとソース」やノート内のリンクから HTML を開く。「ソース」に切り替えると編集して保存できる。iPhone、iPad、Mac では、許可した版に限ってページの JavaScript を実行する。Android では実行しない。どれも外部と通信しない。
+保管庫の「HTML アプリとソース」やノート内のリンクから HTML を開く。「ソース」に切り替えると編集して保存できる。許可した版のページだけが JavaScript を実行し、どのページも外部とは通信しない。
 
-- **Android**　システム WebView を JavaScript 無効で使う。ページからの要求にはすべてアプリが応答し、スナップショットにないファイルと外部の URL には 404 を返す。ネットワーク読み込みも WebView の設定で止めている。
+- **Android**　システム WebView を使い、許可した版を表示するときだけ JavaScript を有効にする。ページからの要求にはすべてアプリが応答し、スナップショットにないファイルには 404、外部の URL には 403 を返す。ネットワーク読み込みも WebView の設定で止めている。実行するページとは、表示ごとに作る `MessageChannel` だけでやりとりし、ネイティブのオブジェクトは渡さない。WebRTC と、ほかのページを作る要素は、ページの最初のスクリプトと Trusted Types のポリシーで取り除く（[PageScripts.kt](../apps/android/app/src/main/java/app/sanukite/PageScripts.kt)）。プロセスで最初に実行する前に、同じ設定の試験用ページから端末内のソケットへの接続を試み、1 件でも届くか、結果が得られなければ、スクリプトを止めて表示する。[端末上の試験](../apps/android/app/src/androidTest/java/app/sanukite/PageRunTest.kt)は、許可、ノートの受け渡し、提案の承認、ファイルの変更による停止、通信、応答しないページからの復帰を確かめる。
 - **iPhone・iPad・Mac**　WKWebView に専用スキームでファイルを渡す。専用スキームと `data:` 以外の要求を止めるコンテンツルールを読み込めたときだけ表示する。スクリプトを動かすときの設定は [スクリプトの隔離](apple.md#スクリプトの隔離)にまとめた。
 
 [制約と確認状況](vault-apps.md#実装の状況)。Android は API 36 のエミュレータで表示を確かめた。Apple 向けは CI でビルドし、Mac と、iPhone・iPad のシミュレータの XCTest で調べる。

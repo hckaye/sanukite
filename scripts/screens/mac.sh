@@ -91,9 +91,13 @@ tour() {
     picture live
     try script command 3
     picture read
+    try script code 121
+    picture read-end
     try script command 2
     picture source
     try script command 1
+    try script code 121
+    picture live-end
     try script command f
     picture find
     try script code 53

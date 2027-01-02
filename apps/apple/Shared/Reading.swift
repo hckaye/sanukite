@@ -147,8 +147,8 @@ enum CodeColors {
     }
 
     /// Lines the columns up. The space in front of a cell is added to the hidden bar before it. With `wrapping`, the
-    /// columns of a table that is too wide wrap. With `breaking`, a cell can have lines of its own. Returns the left edges of the columns and the text of the cells,
-    /// from the start of the table.
+    /// columns of a table that is too wide wrap. With `breaking`, a cell can have lines of its own. Returns the left
+    /// edges of the columns and the text of the cells, from the start of the table.
     @discardableResult
     static func draw(_ table: NoteTable, in window: NSRange, storage: NSTextStorage, base: NSParagraphStyle,
                      accent: NoteColor, width: CGFloat, wrapping: Bool = false, breaking: Bool = false) -> (columns: [CGFloat], cells: [[NSRange]])? {
@@ -221,8 +221,7 @@ enum CodeColors {
             let stop = min(NSMaxRange(line), table.end)
             let style = NSMutableParagraphStyle()
             style.setParagraphStyle(base)
-            style.paragraphSpacing = 5
-            if !aligned { style.headIndent += hang }
+            if aligned { style.lineSpacing = 2 * RowLines.margin } else { style.paragraphSpacing = 5; style.headIndent += hang }
             storage.addAttribute(.paragraphStyle, value: style, range: line)
             for (column, cell) in row.enumerated() where column < widths.count {
                 defer { edge += widths[column] }
@@ -243,8 +242,11 @@ enum CodeColors {
                 let rest = NSRange(location: cursor, length: stop - cursor)
                 storage.addAttributes(clear, range: rest)
             }
-            if index % 2 == 0 {
-                storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(index == 0 ? 0.14 : 0.05),
+            // Columns that do not stand in line have no lines between them.
+            if aligned {
+                storage.addAttribute(.tableRow, value: RowLines(widths, heading: index == 0, last: index == rows.count - 1), range: line)
+            } else if index == 0 {
+                storage.addAttribute(.backgroundColor, value: Look.codeBlock,
                                      range: NSRange(location: max(line.location, table.start), length: stop - max(line.location, table.start)))
             }
         }
@@ -288,7 +290,11 @@ enum CodeColors {
             if style.tailIndent == 0 { style.tailIndent = -outset }
             styles.append((style, place))
         }
-        storage.enumerateAttribute(.backgroundColor, in: range) { value, place, _ in if value == nil { bare.append(place) } }
+        storage.enumerateAttribute(.backgroundColor, in: range) { value, place, _ in
+            guard value == nil else { return }
+            // The rows of a table have lines and no ground.
+            storage.enumerateAttribute(.tableRow, in: place) { row, part, _ in if row == nil { bare.append(part) } }
+        }
         var bars: [(QuoteBars, NSRange)] = []
         storage.enumerateAttribute(.quoted, in: range) { value, place, _ in
             if let value = value as? QuoteBars { bars.append((QuoteBars(value.count, left: value.left + inset), place)) }

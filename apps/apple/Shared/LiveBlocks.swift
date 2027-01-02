@@ -209,17 +209,20 @@ final class LineDrawing: NSObject {
         var marks: (kinds: CalloutMarks, area: CGRect)?
         /// The same for the quotes.
         var bars: QuoteBars?
+        /// The lines of a table around it.
+        var row: (lines: RowLines, area: CGRect)?
     }
     let pieces: [Piece]
-    let ground: NoteColor?
+    /// The lines around the cells. They do not become thinner with a smaller drawing.
+    let row: RowLines?
     /// The size on the page. What is wider is cut.
     let size: CGSize
     let zoom: CGFloat
     let attachment = NSTextAttachment()
 
-    @MainActor init(_ pieces: [Piece], ground: NoteColor? = nil, size: CGSize, zoom: CGFloat = 1) {
+    @MainActor init(_ pieces: [Piece], row: RowLines? = nil, size: CGSize, zoom: CGFloat = 1) {
         self.pieces = pieces
-        self.ground = ground
+        self.row = row
         self.size = size
         self.zoom = zoom
         super.init()
@@ -240,10 +243,12 @@ final class LineDrawing: NSObject {
     @MainActor static func card(_ words: NSAttributedString, width: CGFloat) -> LineDrawing {
         let text = words.string as NSString
         var pieces: [Piece] = [], top: CGFloat = 0
-        var runs: [(callouts: CalloutMarks?, bars: QuoteBars?, place: NSRange)] = []
+        var runs: [(callouts: CalloutMarks?, bars: QuoteBars?, row: RowLines?, place: NSRange)] = []
         words.enumerateAttribute(.callout, in: NSRange(location: 0, length: words.length)) { value, place, _ in
             words.enumerateAttribute(.quoted, in: place) { bars, part, _ in
-                runs.append((callouts: value as? CalloutMarks, bars: bars as? QuoteBars, place: part))
+                words.enumerateAttribute(.tableRow, in: part) { row, line, _ in
+                    runs.append((callouts: value as? CalloutMarks, bars: bars as? QuoteBars, row: row as? RowLines, place: line))
+                }
             }
         }
         for run in runs {
@@ -253,6 +258,20 @@ final class LineDrawing: NSObject {
             let part = NSMutableAttributedString(attributedString: words.attributedSubstring(from: place))
             if place.length == 0 {
                 part.append(NSAttributedString(string: " ", attributes: words.attributes(at: place.location, effectiveRange: nil)))
+            }
+            if let row = run.row {
+                // One line, whose room is given here.
+                let style = NSMutableParagraphStyle()
+                if let now = part.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle { style.setParagraphStyle(now) }
+                style.lineSpacing = 0
+                part.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: part.length))
+                let high = height(of: part, width: width) + 2 * RowLines.margin
+                let lines = CGRect(x: style.firstLineHeadIndent, y: top, width: row.width, height: high)
+                pieces.append(Piece(text: part, area: CGRect(x: 0, y: top + RowLines.margin, width: width, height: high - 2 * RowLines.margin),
+                                    marks: run.callouts.map { (kinds: $0, area: CGRect(x: ReadingLayout.inset, y: top, width: width - ReadingLayout.inset, height: high)) },
+                                    row: (lines: row, area: lines)))
+                top += high + (row.last ? 1 : 0)
+                continue
             }
             let area = CGRect(x: 0, y: top, width: width, height: height(of: part, width: width))
             let inner = area.divided(atDistance: ReadingLayout.inset, from: .minXEdge).remainder
@@ -278,11 +297,8 @@ final class LineDrawing: NSObject {
     func draw(at point: CGPoint, in context: CGContext) {
         context.saveGState()
         context.translateBy(x: point.x, y: point.y)
-        context.clip(to: CGRect(origin: .zero, size: size))
-        if let ground {
-            context.setFillColor(ground.cgColor)
-            context.fill(CGRect(origin: .zero, size: size))
-        }
+        context.clip(to: CGRect(x: 0, y: 0, width: size.width, height: size.height + (row == nil ? 0 : 1)))
+        row?.draw(in: CGRect(x: 0, y: 0, width: size.width, height: size.height - (row?.last == true ? 1 : 0)), context)
         context.scaleBy(x: zoom, y: zoom)
         #if os(iOS)
         UIGraphicsPushContext(context)
@@ -293,6 +309,7 @@ final class LineDrawing: NSObject {
         for piece in pieces {
             if let marks = piece.marks { marks.kinds.draw(in: marks.area, context) }
             piece.bars?.draw(in: piece.area, besides: piece.marks?.kinds.kinds.count ?? 0, context)
+            if let row = piece.row { row.lines.draw(in: row.area, context) }
             piece.text.draw(with: piece.area, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
         #if os(iOS)
@@ -333,9 +350,15 @@ extension ReadingLayout {
     /// and what is still too wide is cut. Returns the left edges of the columns.
     static func wrap(_ table: NoteTable, rows: [[NSRange]], wanted: [CGFloat], room: CGFloat, storage: NSTextStorage,
                      base: NSParagraphStyle, accent: NoteColor, clear: [NSAttributedString.Key: Any]) -> [CGFloat] {
-        let padding: CGFloat = 10, edge: CGFloat = 5
-        let widths = share(wanted.map { $0.rounded(.up) + 1 }, in: room), total = widths.reduce(0, +)
-        let zoom = min(1, max(smallest, room / max(total, 1)))
+        let padding: CGFloat = 10, edge = RowLines.margin
+        // The line at the right needs its room too.
+        let widths = share(wanted.map { $0.rounded(.up) + 1 }, in: room - 1), total = widths.reduce(0, +)
+        let zoom = min(1, max(smallest, (room - 1) / max(total, 1)))
+        // One row stands on the next, so that their lines meet.
+        let close = NSMutableParagraphStyle()
+        close.setParagraphStyle(base)
+        close.lineSpacing = 0
+        close.paragraphSpacing = 0
         var edges: [CGFloat] = [], next: CGFloat = 0
         for width in widths {
             edges.append(next)
@@ -360,10 +383,11 @@ extension ReadingLayout {
                 LineDrawing.Piece(text: cell.0, area: CGRect(x: edges[column] + padding, y: ((height - cell.1) / 2).rounded(.down),
                                                              width: widths[column] - 2 * padding, height: cell.1))
             }
-            let drawing = LineDrawing(pieces, ground: index % 2 == 0 ? accent.withAlphaComponent(index == 0 ? 0.14 : 0.05) : nil,
-                                      size: CGSize(width: min(room, total * zoom), height: (height * zoom).rounded(.up)), zoom: zoom)
+            let lines = RowLines(widths.map { $0 * zoom }, heading: index == 0, last: index == rows.count - 1)
+            let size = CGSize(width: min(room, lines.width), height: (height * zoom).rounded(.up) + (lines.last ? 1 : 0))
+            let drawing = LineDrawing(pieces, row: lines, size: size, zoom: zoom)
             let line = text.paragraphRange(for: NSRange(location: begin, length: 0)), start = max(line.location, table.start)
-            place(drawing, at: NSRange(location: start, length: min(NSMaxRange(line), table.end) - start), base: base,
+            place(drawing, at: NSRange(location: start, length: min(NSMaxRange(line), table.end) - start), base: close,
                   storage: storage, clear: clear)
         }
         return edges.map { $0 * zoom }
@@ -458,7 +482,7 @@ extension ReadingLayout {
 
     /// Whether text that is written now would look like a part of a drawn block beside it.
     static func belongsToBlock(_ attributes: [NSAttributedString.Key: Any]) -> Bool {
-        if attributes[.folded] != nil { return true }
+        if attributes[.folded] != nil || attributes[.tableRow] != nil { return true }
         guard let style = attributes[.paragraphStyle] as? NSParagraphStyle else { return false }
         return style.maximumLineHeight > 0 || style.lineBreakMode == .byClipping || style.alignment == .center
     }
@@ -482,10 +506,10 @@ extension NotePage {
         guard let layout = textLayoutManager,
               let storage = (layout.textContentManager as? NSTextContentStorage)?.textStorage else { return nil }
         let x = point.x - textLeft, y = point.y - textTop
-        guard y >= 0, let fragment = layout.textLayoutFragment(for: CGPoint(x: 0, y: y)) else { return nil }
-        let frame = fragment.layoutFragmentFrame
+        guard y >= 0, let fragment = layout.fragment(at: y) else { return nil }
+        let frame = fragment.layoutFragmentFrame, lines = (fragment as? BlockFragment)?.rowArea
         let start = layout.offset(from: layout.documentRange.location, to: fragment.rangeInElement.location)
-        guard frame.minY <= y, y < frame.maxY, start >= 0, start < storage.length,
+        guard lines != nil || (frame.minY <= y && y < frame.maxY), start >= 0, start < storage.length,
               let run = fragment.textLineFragments.first(where: { y - frame.minY < $0.typographicBounds.maxY })
                 ?? fragment.textLineFragments.last else { return nil }
         let line = storage.mutableString.paragraphRange(for: NSRange(location: start, length: 0))
@@ -506,7 +530,7 @@ extension NotePage {
         var whole = NSRange(location: found.at, length: 0)
         _ = storage.attribute(.folded, at: found.at, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
         // A line of the text comes in the place of something high, below the pointer. A row of a table stays where it is.
-        let height = found.block.line, high = run.typographicBounds.height > height * 1.8
+        let height = found.block.line, high = lines == nil && run.typographicBounds.height > height * 1.8
         let below = high ? point.y - pageTop - height / 2 : top + textTop - pageTop
         guard let (row, column) = found.block.cell(line: found.at - whole.location, across: x - left) else {
             return BlockHit(place: NSMaxRange(whole), table: false, below: below)

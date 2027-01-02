@@ -3,6 +3,7 @@ import SwiftUI
 struct MissingNotes: View {
     @ObservedObject var desk: Desk
     @State private var names: [String] = []
+    @State private var folders: [DeletedFolder] = []
     @State private var path: String?
     @State private var preview: MissingFile?
     @State private var loading = true
@@ -36,11 +37,13 @@ struct MissingNotes: View {
                     }
                 }
             } else {
+                // A folder comes back as a whole, so its notes do not stand below it once more.
+                ForEach(folders) { folder in line(folder) }
                 ForEach(names, id: \.self) { name in Button { path = name } label: { EntryName(name) } }
             }
         }
         .overlay {
-            if !loading, path == nil, names.isEmpty, desk.problem.isEmpty {
+            if !loading, path == nil, names.isEmpty, folders.isEmpty, desk.problem.isEmpty {
                 EmptyLine(tr("No deleted notes. The notes that you delete can be restored here."))
             }
         }
@@ -56,14 +59,30 @@ struct MissingNotes: View {
                     preview = note
                 } else {
                     let paths = try await desk.core.get([String].self, "missingNotes", ["includeAttachments": true])
+                    let gone = try await desk.core.get([DeletedFolder].self, "deletedFolders")
                     guard !Task.isCancelled, session == desk.panelSession else { return }
-                    names = paths
+                    names = DeletedFolder.others(paths, besides: gone)
+                    folders = gone
                 }
             } catch {
                 guard !Task.isCancelled, session == desk.panelSession else { return }
                 desk.problem = error.localizedDescription
             }
             loading = false
+        }
+    }
+    private func line(_ folder: DeletedFolder) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "folder").foregroundStyle(.muted).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: folder.path).oneLine()
+                Text(verbatim: [folder.size, folder.date].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.muted)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            Button(tr("Restore")) { desk.restoreFolder(folder) }
+                .buttonStyle(.borderless).accessibilityLabel(tr("Restore “{0}”", folder.path))
         }
     }
     private func ask(_ path: String) {

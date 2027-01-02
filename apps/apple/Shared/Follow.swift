@@ -19,6 +19,18 @@ extension Markdown {
         guard let file = parts.first, file.lowercased().hasSuffix(".md"), file.count > 3 else { return link }
         return String(file.dropLast(3)) + (parts.count > 1 ? "#" + String(parts[1]) : "")
     }
+    /// The link, address or tag at a place of the text that a click opens also while somebody writes. A picture and
+    /// another note are drawn, and show their source instead.
+    func opened(at index: Int, in text: NSString) -> NSRange? {
+        func range(_ start: Int, _ end: Int) -> NSRange? { end <= text.length ? NSRange(location: start, length: end - start) : nil }
+        if let link = links.first(where: { $0.start <= index && index < $0.end }) {
+            return link.start < text.length && text.character(at: link.start) == 33 ? nil : range(link.start, link.end)
+        }
+        if let link = webLink(at: index) { return range(link.start, link.end) }
+        guard tag(at: index, in: text) != nil,
+              let span = spans.first(where: { $0.kind == "tag" && $0.start <= index && index < $0.end }) else { return nil }
+        return range(span.start, span.end)
+    }
     func webLink(at offset: Int) -> WebLink? { web.first { $0.start <= offset && offset < $0.end } }
     /// The box of the task on the line of an offset.
     func box(onLineOf offset: Int, in text: NSString) -> Int? {
@@ -26,6 +38,14 @@ extension Markdown {
         let line = text.lineRange(for: NSRange(location: offset, length: 0))
         return spans.first { $0.kind == "task" && $0.start >= line.location && $0.end <= NSMaxRange(line) && $0.end >= $0.start + 3 }
             .map { $0.end - 3 }
+    }
+}
+
+extension NSRange {
+    /// Whether the caret is inside, and not only beside, or something here is selected.
+    func isTouched(by selection: NSRange) -> Bool {
+        selection.length == 0 ? location < selection.location && selection.location < NSMaxRange(self)
+            : NSIntersectionRange(self, selection).length > 0
     }
 }
 

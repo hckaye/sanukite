@@ -492,6 +492,8 @@ extension EditorLink {
     private var syncAnswers = false
     let defaults: UserDefaults
     private let restore: @Sendable (Data, Bool) throws -> Core
+    /// How long a start waits for its folder.
+    var patience = Duration.milliseconds(1100)
     init(defaults: UserDefaults = .standard,
          restore: @escaping @Sendable (Data, Bool) throws -> Core = { try Core.restore($0, osSync: $1) }) {
         self.defaults = defaults
@@ -718,7 +720,7 @@ extension EditorLink {
         if automatic { startup = completion }
         let timer = Task {
             guard selected else { return }
-            do { try await Task.sleep(for: automatic ? .milliseconds(1100) : .seconds(8)) }
+            do { try await Task.sleep(for: automatic ? patience : .seconds(8)) }
             catch { return }
             completion.finish(throwing: Failure(tr("The storage location did not respond.")))
         }

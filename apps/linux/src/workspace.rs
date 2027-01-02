@@ -110,6 +110,8 @@ pub(crate) struct Desktop {
     pub injecting: Cell<bool>,
     /// The next paste takes only the plain text of the clipboard.
     pub plain_paste: Cell<bool>,
+    /// The press of the pointer that may open a link, until it is clear whether it does.
+    pub pressed: RefCell<Option<presentation::Press>>,
     pub scrolling: crate::scroll::Holds,
     pub live: crate::live::Live,
     /// Cells of drawn tables in the reading view that wait for their pictures.
@@ -867,6 +869,7 @@ pub(crate) fn start(app: &gtk::Application) {
         committed: Default::default(),
         injecting: Default::default(),
         plain_paste: Default::default(),
+        pressed: Default::default(),
         scrolling: Default::default(),
         live: Default::default(),
         folding: Default::default(),

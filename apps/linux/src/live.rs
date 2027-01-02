@@ -235,11 +235,13 @@ impl Grid {
         let room = self.rows[row + 1] - self.rows[row] - 1.;
         self.rows[row] + 1. + ((room - layout.pixel_size().1 as f32) / 2.).floor()
     }
-    fn way_at(&self, x: f32, y: f32) -> Option<Way> {
+    /// The link at a place, or that of a picture where those are wanted.
+    fn way_at(&self, x: f32, y: f32, pictures: bool) -> Option<Way> {
         let (row, column) = self.cell_at(x, y);
         let (layout, left, ways) = self.cells.get(row)?.get(column)?;
         if self.framed(row, column) {
-            return ways.first().map(|(_, way)| way.clone());
+            let way = ways.first().filter(|_| pictures);
+            return way.map(|(_, way)| way.clone());
         }
         let units = |at: f32| (at * pango::SCALE as f32) as i32;
         let (inside, byte, _) = layout.xy_to_index(
@@ -896,8 +898,8 @@ impl Ui {
         }
     }
 
-    /// Where a link in a drawn table at this place leads.
-    pub fn block_link(&self, x: i32, y: i32) -> Option<Way> {
+    /// Where a link in a drawn table at this place leads, or a picture in its place.
+    pub fn block_link(&self, x: i32, y: i32, pictures: bool) -> Option<Way> {
         if self.mode.get() != Mode::Live {
             return None;
         }
@@ -912,7 +914,7 @@ impl Ui {
                     if (area.x()..area.x() + grid.width()).contains(&x)
                         && (area.y()..area.y() + area.height()).contains(&y) =>
                 {
-                    grid.way_at(x - area.x(), y - area.y())
+                    grid.way_at(x - area.x(), y - area.y(), pictures)
                 }
                 _ => None,
             })

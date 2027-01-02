@@ -1183,6 +1183,31 @@ await test -f editor/later.md
 test ! -s editor/later.md
 xdotool key alt+Left
 await focused '^second\.md .*Sanukite'
+echo 'Opening a link with one click while writing, and only selecting a word with two'
+printf '[[other]] leads on\n\nend' > editor/click.md
+xdotool key F5
+sleep 2
+xdotool key ctrl+o
+await focused '^Open note$'
+sleep 1
+xdotool type --delay 70 click
+sleep 1
+xdotool key Return
+await focused '^click\.md .*Sanukite'
+sleep 1
+xdotool key ctrl+End
+sleep 1
+# The link begins the first line of the page.
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + 300)) $((Y + 121)) click --repeat 2 --delay 90 1
+sleep 1
+focused '^click\.md .*Sanukite'
+xdotool type --delay 60 second
+await grep -Fxq '[[second]] leads on' editor/click.md
+xdotool key ctrl+End
+sleep 1
+xdotool mousemove $((X + 300)) $((Y + 121)) click 1
+await focused '^second\.md .*Sanukite'
 echo 'Bookmarking this note and inserting a template into the daily note'
 mkdir editor/Templates
 printf '{{title}} {{date}} {{time}}\n' > editor/Templates/entry.md

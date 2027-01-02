@@ -378,7 +378,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** A new try takes away what went wrong before, but not what still waits for the person, such as text that is not saved. */
     private fun forgetProblem() { if (failure.action == null) problem = "" }
     var news by mutableStateOf<Notice?>(null)
-    private fun inform(text: String, action: String? = null, run: () -> Unit = {}) { news = Notice(text, action, run = run) }
+    private fun inform(text: String, action: String? = null, other: Pair<String, () -> Unit>? = null, run: () -> Unit = {}) {
+        news = Notice(text, action, other, run)
+    }
     var note by mutableStateOf(Note("", "", ""), referentialEqualityPolicy())
     var ready by mutableStateOf(false)
     var cursor by mutableIntStateOf(0)
@@ -418,6 +420,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var missingLink by mutableStateOf<String?>(null)
         private set
     private var choiceHeading: String? = null
+    private var choiceTab = false
     var backlinks by mutableStateOf(LinkedMentions())
     private var backlinksFor: String? = null
     var records by mutableStateOf<List<JSONObject>>(emptyList())
@@ -836,6 +839,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             structure = Structure(emptyList(), emptyList(), emptyList())
         }
         hand()
+        handed = null
         persist()
         analyze(heading)
         refresh()
@@ -1094,7 +1098,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         ahead.clear()
         if (!position.blank || position.search != null) stack.add(position)
     }
-    fun go(path: String? = null, origin: SearchPosition? = null, heading: String? = null, mention: Hit? = null) = transition(leaving = true) {
+    /** Opens a note from a list or a link in the tab of the open one. A pinned tab stays, and then, or when someone wants a
+     *  [newTab], the note gets one of its own. */
+    fun visit(path: String, origin: SearchPosition? = null, heading: String? = null, mention: Hit? = null, newTab: Boolean = false) =
+        go(path, origin, heading, mention, here = !newTab)
+    /** Goes to a note in its tab, or to a new one without a path. [here] gives it the tab of the open note if it has none. */
+    fun go(path: String? = null, origin: SearchPosition? = null, heading: String? = null, mention: Hit? = null,
+           here: Boolean = false) = transition(leaving = true) {
         if (path == note.path && origin == null && heading == null) { closePanel(); return@transition }
         val from = current.copy(search = origin ?: searchBeside())
         val parent = if (preferences.sameFolder) note.path.substringBeforeLast('/', "") else ""
@@ -1105,10 +1115,25 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val selected = match?.let { Position(destination.path, it.first, 0, it.last + 1) }
             ?: tabPositions[destination.path]?.takeIf { heading == null && origin?.query.isNullOrBlank() }
         rememberVisit(from)
+        if (here) handTab(destination)
         show(destination, selected, heading)
         leaveSearch()
         if (match != null) { if (annotationsReady) unfold(match.first) else wanted = match.first }
         if (path == null) focusText(type = true)
+    }
+    /** The note whose tab went to the one that opens, until the editor put its text away. */
+    private var handed: String? = null
+    /** The steps to undo stay for the notes of the tabs, and for one that the way back leads to. */
+    internal fun keepsSteps(path: String) = path in tabs || path == handed
+    /** Gives the tab of the open note to the [next] one, unless that has a tab already. */
+    private fun handTab(next: Note) {
+        val at = tabs.indexOf(note.path)
+        if (at < 0 || next.version.isEmpty() || next.path in tabs || note.path in pinned) return
+        known.keep(note.path, note.text.length, note)
+        handed = note.path
+        recentlyClosed.removeAll { it.path == next.path }
+        tabs[at] = next.path
+        saveTabs()
     }
     /** The search in the sidebar, which the way back brings again. */
     private fun searchBeside() = if (!sidebarShown || query.isBlank()) null
@@ -1279,6 +1304,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val destination = if (position.blank) found else prepare(found)
         from.removeAt(from.lastIndex)
         to.add(current.copy(search = searchBeside()))
+        handTab(destination)
         show(destination, position)
         // Without the sidebar, a search that only stood beside the note does not come forward.
         val search = position.search?.takeIf { it.anchor != null || sidebarShown }
@@ -1689,13 +1715,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         if (opened.isFailure) problem = tr("No app can open this link.")
     }
-    fun chooseLink(path: String) = go(path, heading = choiceHeading)
+    fun chooseLink(path: String, newTab: Boolean = choiceTab) = visit(path, heading = choiceHeading, newTab = newTab)
     fun settleMissingLink(create: Boolean) {
         val path = missingLink ?: return
         missingLink = null
         if (create) createNote(path)
     }
-    fun resolve(target: String) = task {
+    fun resolve(target: String, newTab: Boolean = false) = task {
         val origin = panel
         val heading = target.substringAfter('#', "").takeIf { it.isNotEmpty() }
         if (target.startsWith("#")) {
@@ -1721,6 +1747,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             return@task
         }
         choiceHeading = heading
+        choiceTab = newTab
         choices = found
         when (choices.size) {
             0 -> {
@@ -1999,14 +2026,97 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         leaveSearch()
         refreshLibrary(index = false)
     }
+    /** What goes with a folder. Names that begin with a dot are not counted. */
+    internal suspend fun folderContents(path: String) = io { db ->
+        val found = db.obj("folderContents", "path" to path)
+        val notes = found.getInt("notes")
+        // The notes are files as well.
+        FolderContents(notes, found.getInt("files") - notes, found.getInt("folders"))
+    }
+    /** Deletes a folder with all that is in it. Its tabs close, and the undo opens them again. */
     fun deleteFolder(path: String) = transition {
-        fun remove(db: Bridge) { db.run("deleteFolder", "path" to path) }
-        if (external) inFolder { db ->
-            folders.deleteFolder(db, path, here = { remove(db) }, back = { db.run("createFolder", "path" to path) })
-        } else io { remove(it) }
-        if (note.version.isEmpty() && note.path.startsWith("$path/")) show(untitled(), keepPanel = true)
-        inform(tr("Deleted {0}.", path), tr("Undo")) { createFolder(path) }
+        fun inside(other: String) = other.startsWith("$path/")
+        fun tab(other: String, position: Position) = position.copy(tab = tabs.indexOf(other), pin = other in pinned)
+        val open = inside(note.path)
+        val shown = if (open && note.version.isNotEmpty()) tab(note.path, current) else null
+        val closed = tabs.filter { inside(it) && it != note.path }.map { tab(it, tabPositions[it] ?: Position(it, 0, 0)) }
+        val marked = bookmarks.filter(::inside)
+        fun remove(db: Bridge): String? {
+            if (db.vault.resolve(path).list().isNullOrEmpty()) { db.run("deleteFolder", "path" to path); return null }
+            return db.obj("deleteFolder", "path" to path, "contents" to true).getString("id")
+        }
+        val id = if (!external) io { remove(it) } else holding(tr("Comparing files"), tr("The folder is deleted afterwards."), tr("Comparison stopped")) { step ->
+            inFolder { db ->
+                folders.deleteFolder(db, path, step, here = { remove(db) }) { gone ->
+                    if (gone == null) db.run("createFolder", "path" to path) else db.run("restoreFolder", "id" to gone)
+                }
+            }
+        }
+        // What another program changed there meanwhile has stayed, and comes back with the next look.
+        if (external) looksAgain = true
+        folderIssues = folderIssues.filterNot { inside(it.path) }
+        closed.forEach { forgetDeleted(it.path) }
+        for (history in listOf(stack, ahead, recentlyClosed)) history.removeAll { inside(it.path) && it.path != note.path }
+        inform(tr("Deleted “{0}”.", Entry(path, folder = true).title), tr("Undo")) {
+            if (id == null) createFolder(path) else restoreFolder(id, marked, closed, shown)
+        }
+        if (shown != null) closeDeleted(neighbour(note.path), keepPanel = panel == Panel.NOTES)
+        else if (open) show(untitled(), keepPanel = true)
         refreshLibrary(index = false)
+        if (linked) sync()
+    }
+    /** Brings a deleted folder back with all that was in it, the bookmarks of the notes that were [marked], and the tabs that were
+     *  [closed] with the one that was [shown]. From the [list] of what was deleted, it says what came back. */
+    internal fun restoreFolder(id: String, marked: List<String> = emptyList(), closed: List<Position> = emptyList(), shown: Position? = null,
+                               list: Boolean = false) = transition(leaving = true) {
+        val answer = io { it.obj("restoreFolder", "id" to id) }
+        val path = answer.getString("path")
+        val skipped = answer.getJSONArray("skipped").length()
+        if (external) giveFolder(path)
+        val (notes, back) = io { db ->
+            fun there(other: String) = db.vault.resolve(other).isFile
+            marked.filter(::there).forEach { db.run("setBookmark", "path" to it, "enabled" to true) }
+            closed.filter { there(it.path) } to shown?.takeIf { there(it.path) }
+        }
+        for (tab in (notes + listOfNotNull(back)).sortedBy { it.tab }) {
+            tabPositions[tab.path] = tab
+            putTab(tab)
+        }
+        if (back != null) {
+            val found = prepare(read(back.path))
+            rememberVisit()
+            show(found, back, keepPanel = panel == Panel.NOTES)
+        }
+        if (list) closePanel()
+        when {
+            skipped == 1 -> inform(tr("1 file has a newer file in its place and was not restored."))
+            skipped > 1 -> inform(tr("{0} files have a newer file in their place and were not restored.", skipped))
+            list -> inform(tr("Restored {0}.", Entry(path, folder = true).title))
+        }
+        reveal("$path/")
+        refreshLibrary(index = false)
+        if (linked) sync()
+    }
+    /** Puts a folder that came back into the opened folder as well. What a break in the middle leaves out follows with the
+     *  comparison of all files that the mark asks for. */
+    private suspend fun giveFolder(path: String) {
+        val owed = folderAway.noted
+        folderAway.note()
+        try {
+            holding(tr("Copying files"), tr("The opened folder gets its files back."), tr("Stopped. The whole folder is compared next.")) { step ->
+                inFolder { folders.give(it, path, step) }
+            }
+            if (!owed) folderAway.forget()
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (error !is CancellationException) problem = error.forDisplay("Check the destination.")
+            looksAgain = true
+        }
+    }
+    internal suspend fun deletedFolders() = io { db ->
+        db.list("deletedFolders").objects().map {
+            DeletedFolder(it.getString("id"), it.getString("path"), it.getInt("files"), it.getLong("deleted"))
+        }
     }
     fun bookmarkAction(path: String) = if (path in bookmarks) tr("Remove bookmark") else tr("Add bookmark")
     fun toggleBookmark(path: String) = task {
@@ -2136,22 +2246,34 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         refreshLibrary(index = false)
         if (linked) sync()
     }
-    fun rename(path: String, origin: String = note.path, folder: Boolean = false,
-               undoable: Boolean = true, withdrawn: List<String> = emptyList(), done: () -> Unit = {}): Unit = transition {
+    /** What a move did to the links that lead there: the notes that changed, by the id of the change, the changes that wait for a
+     *  decision, and the number of notes that could not be changed. */
+    private class Relinked(answer: JSONObject) {
+        val updated = answer.optJSONArray("updated")?.objects().orEmpty().map { it.getString("id") to it.getString("path") }
+        val waiting = answer.optJSONArray("proposals")?.objects().orEmpty().map { it.getString("id") }
+        val skipped = answer.optJSONArray("skipped")?.length() ?: 0
+    }
+    fun rename(path: String, origin: String = note.path, folder: Boolean = false, done: () -> Unit = {}) =
+        move(path, origin, folder, null, done)
+    /** Gives a note, a file or a folder another path, and the links that lead there as well. With [back] it takes back the move
+     *  that did this to the links. */
+    private fun move(path: String, origin: String, folder: Boolean, back: Relinked?, done: () -> Unit = {}): Unit = transition {
         val from = if (folder) origin else settled(origin)
         val to = if (folder) path else filePath(path, from)
         if (to == from) { done(); return@transition }
         val unnamed = from == note.path && note.version.isEmpty()
-        if (!unnamed) settleOutside(from, folder)
+        if (!unnamed) {
+            settleLinking(from, to, folder)
+            settleOutside(from, folder)
+        }
         val base = if (folder) null else version(from)
         fun change(db: Bridge) = when {
-            base == null -> db.obj("moveFolder", "path" to from, "to" to to)
-            unnamed -> db.obj("save", "path" to to, "version" to "", "text" to base.text)
-            else -> db.obj("rename", "path" to from, "version" to base.version, "to" to to, "suggestLinks" to true)
+            unnamed -> db.obj("save", "path" to to, "version" to "", "text" to base?.text.orEmpty())
+            back != null -> db.undoMove(from, to, base?.version, back.updated.map { it.first } + back.waiting)
+            base == null -> db.obj("moveFolder", "path" to from, "to" to to, "links" to "update")
+            else -> db.obj("rename", "path" to from, "version" to base.version, "to" to to, "links" to "update")
         }
         val renamed = if (external && !unnamed) inFolder { folders.move(it, from, to, folder) { change(it) } } else io { change(it) }
-        // Those that were approved meanwhile are no longer there to be withdrawn.
-        if (withdrawn.isNotEmpty()) io { db -> for (id in withdrawn) runCatching { db.run("reject", "id" to id) } }
         done()
         folderIssues = folderIssues.filterNot { it.path == from || it.path.startsWith("$from/") }
         fun moved(old: String) = movedPath(old, from, to, folder)
@@ -2160,29 +2282,52 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             collapse(collapsedFolders.map(::moved).toSet())
             moved(attachmentFolder).let { if (it != attachmentFolder) attachTo(it) }
         }
+        val links = Relinked(renamed)
+        // The answer does not name the notes whose links went back.
+        val changed = (back?.updated.orEmpty().map { moved(it.second) } + links.updated.map { it.second }).distinct()
         val active = moved(note.path)
         if (active != note.path) {
-            val page = if (folder) note.copy(path = active) else renamed.note()
-            show(page, current, keepPanel = panel == Panel.NOTES)
-        } else if (panel == Panel.COMMANDS) closePanel()
+            val page = if (folder) read(active) else renamed.note()
+            show(page, currentIn(page.text), keepPanel = panel == Panel.NOTES)
+        } else {
+            if (panel == Panel.COMMANDS) closePanel()
+            if (active in changed) reloadCurrent(resolving = true)
+        }
         reveal(to)
         refreshLibrary(index = false)
         if (linked) sync()
-        // Links in other notes change only after each proposal is approved.
-        val suggested = renamed.optJSONArray("proposals")?.objects()?.map(::Proposal).orEmpty()
-        val skipped = renamed.optJSONArray("skipped")?.length() ?: 0
-        if (suggested.isNotEmpty()) offer(suggested)
-        if (undoable && !unnamed) inform(when (val parent = Entry(to).parent) {
-            Entry(from).parent -> tr("Renamed to {0}.", Entry(to, folder).title)
-            "" -> tr("Moved to the top of the vault.")
-            else -> tr("Moved to {0}.", parent)
-        }, tr("Undo")) {
-            // The changes to links that wait for approval belong to the new name.
+        if (external) changed.forEach(::reconcile)
+        if (links.waiting.isNotEmpty() || back != null) countChanges()
+        if (back == null && !unnamed) inform(movedNotice(from, to, folder, links.updated.size), tr("Undo"),
+            if (links.waiting.isEmpty()) null else tr("Suggested changes") to { openReview(false) }) {
+            // The changes that wait belong to the new name.
             if (panel == Panel.REVIEW) closePanel()
-            rename(from, to, folder, undoable = false, withdrawn = suggested.map { it.id })
+            move(from, to, folder, links)
         }
-        if (skipped > 0) problem = if (skipped == 1) tr("Links couldn’t be updated in 1 file.")
-            else tr("Links couldn’t be updated in {0} files.", skipped)
+        if (links.skipped > 0) problem = if (links.skipped == 1) tr("Links couldn’t be updated in 1 file.")
+            else tr("Links couldn’t be updated in {0} files.", links.skipped)
+    }
+    /** Where the person is in the open note, once it has this [text]: at the same words. */
+    private fun currentIn(text: String): Position {
+        if (text == source) return current
+        val (start, end, line) = carried(source, text, listOf(cursor, cursorEnd, place?.line ?: 0))
+        return current.copy(offset = start, end = end, place = place?.copy(line = line))
+    }
+    /** Another program may have changed the notes whose links change now. Their text comes from the opened folder first. */
+    private suspend fun settleLinking(from: String, to: String, folder: Boolean) {
+        if (!external) return
+        // What does not work here is a matter of that note and is said with it.
+        suspend fun attempt(work: suspend () -> Unit) {
+            try { work() }
+            catch (error: Exception) { if (error is CancellationException || error is SecurityException) throw error }
+        }
+        inFolder { db ->
+            attempt {
+                if (folder) for (file in folders.outside(db)) attempt { folders.take(db, file, ::editing) }
+                else for (change in db.list("renamePreview", "path" to from, "to" to to).objects())
+                    attempt { folders.settle(db, change.getString("path")) }
+            }
+        }
     }
     /** Tabs and the places to go back to follow a note or a folder to its new path. */
     private fun movePlaces(from: String, to: String, folder: Boolean = false) {
@@ -2246,7 +2391,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private suspend fun settleOutside(path: String, folder: Boolean, leaving: Boolean = false) {
         if (!external) return
         if (folder) holding(tr("Comparing files"), tr("The folder gets its new name or place afterwards."), tr("Comparison stopped")) { step ->
-            inFolder { folders.settleAll(it, path, step) }
+            inFolder { folders.settleAll(it, path, step = step) }
         } else inFolder { folders.settle(it, path, leaving) }
         // The open note can be another one now.
         reloadCurrent(resolving = true)
@@ -2261,7 +2406,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             fun remove(db: Bridge) { db.run("delete", "path" to base.path, "version" to base.version) }
             if (external) inFolder { db ->
                 folders.delete(db, path, here = { remove(db) },
-                    back = { db.run("restoreMissing", "path" to base.path, "version" to base.version) })
+                    back = { db.restoreGone(base) })
             } else io { remove(it) }
             folderIssues = folderIssues.filterNot { it.path == path }
             inform(tr("Deleted {0}.", Entry(path).title), tr("Undo")) { undelete(base, open, marked) }
@@ -2274,7 +2419,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
      *  its tab and the caret are back as well. */
     private fun undelete(gone: Note, open: Boolean, marked: Boolean, place: Position? = null) = transition(leaving = true) {
         io {
-            if (place != null) it.bringBack(gone) else it.run("restoreMissing", "path" to gone.path, "version" to gone.version)
+            if (place != null) it.bringBack(gone) else it.restoreGone(gone)
             if (marked) it.run("setBookmark", "path" to gone.path, "enabled" to true)
         }
         if (open) {
@@ -2360,6 +2505,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (told.isNotEmpty()) inform(told.joinToString("\n"))
             } finally { attaching = false }
         }
+    }
+
+    /** Gives the editor the Markdown of what was copied from a page, or null when its plain words say as much. By then the text was
+     *  read as well, which tells code from words, and no other note is on its way. */
+    internal fun readPage(html: String, done: (String?) -> Unit) = viewModelScope.launch {
+        val found = try { io { it.markdownOf(html) } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { null }
+        snapshotFlow { busy }.first { !it }
+        withTimeoutOrNull(MOMENT) { snapshotFlow { structure; annotationsReady }.first { it } }
+        done(found)
     }
 
     fun command(command: BundledCommand, start: Int, end: Int) = transition {
@@ -2558,14 +2714,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         return saved
     }
     suspend fun missingNotes() = io { it.list("missingNotes", "includeAttachments" to true).strings() }
-    /** The last copy of a deleted file. An attachment has a size in the place of a text. */
-    suspend fun missingNote(path: String): Pair<Note, Long> = io {
+    /** The last copy of a deleted file. One that is no note has a size in the place of a text. */
+    suspend fun missingNote(path: String): Pair<Note, Long?> = io {
         val found = it.obj("missingNote", "path" to path)
-        if (isAttachment(path)) Note(path, "", found.getString("version")) to found.optLong("size") else found.note() to 0L
+        if (found.isNull("text")) Note(path, "", found.getString("version")) to found.optLong("size") else found.note() to null
     }
     fun restoreMissing(preview: Note) = transition(leaving = true) {
         io { it.run("restoreMissing", "path" to preview.path, "version" to preview.version) }
-        if (isAttachment(preview.path)) {
+        if (noteName(preview.path) == preview.path) {
             closePanel()
             inform(tr("Restored {0}.", Entry(preview.path).title))
         } else show(prepare(read(preview.path)))

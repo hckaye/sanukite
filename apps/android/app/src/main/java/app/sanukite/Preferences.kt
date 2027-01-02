@@ -70,6 +70,9 @@ class EditorPreferences(private val prefs: SharedPreferences) {
     /** Spaces for one level of a list. */
     var indent by mutableIntStateOf(prefs.getInt("indent", DEFAULT_INDENT).takeIf { it in indents } ?: DEFAULT_INDENT)
         private set
+    /** What was copied from a page keeps its form. Otherwise only its words are pasted. */
+    var pastePages by mutableStateOf(prefs.getBoolean("pastePages", true))
+        private set
     var spelling by mutableStateOf(prefs.getBoolean("spelling", true))
         private set
     var sidebar by mutableStateOf(prefs.getBoolean("sidebar", true))
@@ -97,6 +100,7 @@ class EditorPreferences(private val prefs: SharedPreferences) {
     fun indentBy(value: Int) {
         if (value in indents) { indent = value; prefs.edit().putInt("indent", value).apply() }
     }
+    fun readPages(value: Boolean) { pastePages = value; prefs.edit().putBoolean("pastePages", value).apply() }
     fun checkSpelling(value: Boolean) { spelling = value; prefs.edit().putBoolean("spelling", value).apply() }
     fun showSidebar(value: Boolean) { sidebar = value; prefs.edit().putBoolean("sidebar", value).apply() }
     fun showOutline(value: Boolean) { outline = value; prefs.edit().putBoolean("outline", value).apply() }
@@ -324,12 +328,16 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
         }) return
         options.getOrPut(group) { mutableListOf() }.add(Option(title, changed, reset, field))
     }
-    fun toggle(group: String, title: String, enabled: Boolean, default: Boolean, change: (Boolean) -> Unit) {
-        add(group, title, enabled != default, { change(default) }) { label ->
+    fun toggle(group: String, title: String, enabled: Boolean, default: Boolean, help: String = "", change: (Boolean) -> Unit) {
+        add(group, title, enabled != default, { change(default) }, aliases = listOf(help)) { label ->
             // The whole line switches, and a screen reader says its name with its state.
             Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = change)
                 .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(label)
+                    if (help.isNotEmpty()) Text(tr(help), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 ResetArrow(label)
                 Switch(enabled, null)
             }
@@ -356,19 +364,21 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
     add("Appearance", "Line spacing", prefs.spacing != DEFAULT_SPACING, { prefs.lineHeight(DEFAULT_SPACING) }) {
         Stepper(it, prefs.spacing, 10..22, "%.1f".format(Messages.locale, prefs.spacing / 10f), prefs::lineHeight)
     }
-    toggle("Appearance", "Limit line width", prefs.limitWidth, false, prefs::readableWidth)
-    toggle("Appearance", "Show editing toolbar", prefs.toolbar, true, prefs::showToolbar)
+    toggle("Appearance", "Limit line width", prefs.limitWidth, false, change = prefs::readableWidth)
+    toggle("Appearance", "Show editing toolbar", prefs.toolbar, true, change = prefs::showToolbar)
     add("Editor", "Default view", prefs.view != Mode.LIVE, { prefs.defaultView(Mode.LIVE); d.mode = Mode.LIVE }) { label ->
         Choice(label, prefs.view.takeIf { it in d.modes }?.name ?: Mode.LIVE.name, d.modes.associate { it.name to it.title }) {
             prefs.defaultView(Mode.valueOf(it))
             d.mode = Mode.valueOf(it)
         }
     }
-    toggle("Editor", "Continue lists on Enter", prefs.smartLists, true, prefs::continueLists)
+    toggle("Editor", "Continue lists on Enter", prefs.smartLists, true, change = prefs::continueLists)
     add("Editor", "Indent size", prefs.indent != DEFAULT_INDENT, { prefs.indentBy(DEFAULT_INDENT) }) { label ->
         Choice(label, prefs.indent.toString(), indents.associate { it.toString() to it.toString() }) { prefs.indentBy(it.toInt()) }
     }
-    toggle("Editor", "Spell check", prefs.spelling, true, prefs::checkSpelling)
+    toggle("Editor", "Paste web pages as Markdown", prefs.pastePages, true,
+        "Headings, lists, links and tables keep their form.", prefs::readPages)
+    toggle("Editor", "Spell check", prefs.spelling, true, change = prefs::checkSpelling)
     add("Editor", "Auto-save delay", prefs.saveDelay != delays.first(), { prefs.autoSave(delays.first()) }) { label ->
         Choice(label, prefs.saveDelay.toString(), (delays + prefs.saveDelay).distinct().sorted().associate {
             it.toString() to if (it < 1000) tr("{0} ms", it) else tr("{0} s", it / 1000)

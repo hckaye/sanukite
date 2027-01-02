@@ -2,6 +2,7 @@ package app.sanukite
 
 import android.app.Application
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
@@ -31,6 +32,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.UUID
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -411,6 +413,127 @@ class DeskTest {
             assertTrue(!File(files, folder).exists())
             undo()
             assertTrue(File(files, folder).isDirectory)
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
+    @Test fun theLinksFollowANewNameAtOnceAndGoBackWithIt() {
+        val folder = "旅-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun text(name: String) = File(files, "$folder/$name.md").readText()
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            action { desk.createFolder(folder) }
+            File(files, "$folder/朝.md").writeText("# 朝\n")
+            File(files, "$folder/一.md").writeText("[[$folder/朝]] と [[$folder/朝|あの朝]]\n")
+            File(files, "$folder/二.md").writeText("[朝](朝.md)\n")
+            action { desk.go("$folder/二.md") }
+            action { desk.go("$folder/一.md") }
+            onMain { desk.cursor = 3; desk.cursorEnd = 3 }
+            action { desk.rename("$folder/昼", "$folder/朝.md") }
+            assertEquals("[[$folder/昼]] と [[$folder/昼|あの朝]]\n", text("一"))
+            assertEquals("[朝](昼.md)\n", text("二"))
+            assertEquals("The open note is read again", text("一"), onMain { desk.source })
+            assertEquals(Panel.CLOSED, onMain { desk.panel })
+            assertEquals(tr("Renamed “{0}” and updated links in {1} notes.", "昼", 2), onMain { desk.news?.text })
+            undo()
+            assertEquals("[[$folder/朝]] と [[$folder/朝|あの朝]]\n", text("一"))
+            assertEquals("[朝](朝.md)\n", text("二"))
+            assertEquals(text("一"), onMain { desk.source })
+            assertEquals("Taking back offers nothing more", null, onMain { desk.news })
+            // A whole folder takes the links from outside of it along.
+            File(files, "外-$folder.md").writeText("[[$folder/一]]\n")
+            action { desk.rename("新-$folder", folder, folder = true) }
+            assertEquals("[[新-$folder/一]]\n", File(files, "外-$folder.md").readText())
+            assertEquals("新-$folder/一.md", onMain { desk.note.path })
+            assertEquals(File(files, "新-$folder/一.md").readText(), onMain { desk.source })
+            undo()
+            assertEquals("[[$folder/一]]\n", File(files, "外-$folder.md").readText())
+            assertEquals(text("一"), onMain { desk.source })
+            assertEquals(0, Bridge(instrumentation.targetContext, onMain { desk.vaultName }).list("proposals").objects()
+                .count { folder in it.getString("path") })
+            action { desk.trash("外-$folder.md") }
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
+    @Test fun aFolderGoesWithWhatIsInItAndComesBackWithItsTabs() {
+        val folder = "片付け-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            File(files, "$folder/図/空").mkdirs()
+            File(files, "$folder/朝.md").writeText("# 朝\n")
+            File(files, "$folder/昼.md").writeText("# 昼\n")
+            File(files, "$folder/図/表.xlsx").writeText("表")
+            assertEquals(FolderContents(2, 1, 2), onMain { runBlocking { desk.folderContents(folder) } })
+            action { desk.go("$folder/朝.md") }
+            action { desk.go("$folder/昼.md") }
+            val tabs = onMain { desk.pinTab("$folder/朝.md"); desk.toggleBookmark("$folder/朝.md"); desk.tabs.toList() }
+            until("the bookmark") { onMain { "$folder/朝.md" in desk.bookmarks } }
+            action { desk.deleteFolder(folder) }
+            assertFalse(File(files, folder).exists())
+            assertTrue(onMain { desk.tabs.none { it.startsWith(folder) } && !desk.note.path.startsWith(folder) })
+            assertEquals(tr("Deleted “{0}”.", folder), onMain { desk.news?.text })
+            val listed = onMain { runBlocking { desk.deletedFolders() } }.single { it.path == folder }
+            assertEquals(3, listed.files)
+            val missing = onMain { runBlocking { desk.missingNotes() } }.filter { it.startsWith(folder) }
+            assertEquals(listOf("$folder/図/表.xlsx", "$folder/昼.md", "$folder/朝.md"), missing.sorted())
+            assertEquals("表".toByteArray().size.toLong(), onMain { runBlocking { desk.missingNote("$folder/図/表.xlsx") } }.second)
+            undo()
+            assertEquals(tabs, onMain { desk.tabs.toList() })
+            assertEquals("$folder/昼.md", onMain { desk.note.path })
+            assertTrue(onMain { "$folder/朝.md" in desk.pinned })
+            assertTrue(File(files, "$folder/図/空").isDirectory && File(files, "$folder/図/表.xlsx").readText() == "表")
+            until("the bookmark again") { onMain { "$folder/朝.md" in desk.bookmarks } }
+            // A newer file of the same name stays.
+            action { desk.deleteFolder(folder) }
+            File(files, folder).mkdirs()
+            File(files, "$folder/朝.md").writeText("新しい朝\n")
+            val id = onMain { runBlocking { desk.deletedFolders() } }.single { it.path == folder }.id
+            action { desk.restoreFolder(id, list = true) }
+            assertEquals(tr("1 file has a newer file in its place and was not restored."), onMain { desk.news?.text })
+            assertEquals("新しい朝\n", File(files, "$folder/朝.md").readText())
+            assertEquals("# 昼\n", File(files, "$folder/昼.md").readText())
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
+    @Test fun aLargeFileGetsAnotherNameGoesAndComesBack() {
+        val folder = "動画-" + UUID.randomUUID()
+        val size = 50L * 1024 * 1024 + 1
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            action { desk.createFolder(folder) }
+            RandomAccessFile(File(files, "$folder/海.mp4"), "rw").use { it.setLength(size) }
+            action { desk.rename("$folder/浜", "$folder/海.mp4") }
+            assertEquals(size, File(files, "$folder/浜.mp4").length())
+            undo()
+            assertEquals(size, File(files, "$folder/海.mp4").length())
+            action { desk.trash("$folder/海.mp4") }
+            assertFalse(File(files, "$folder/海.mp4").exists())
+            assertEquals(size, onMain { runBlocking { desk.missingNote("$folder/海.mp4") } }.second)
+            undo()
+            assertEquals(size, File(files, "$folder/海.mp4").length())
+            // For good, as nobody wants it on the device of the next test.
+            action { desk.trash("$folder/海.mp4") }
+            runBlocking { desk.eraseMissing(desk.missingNote("$folder/海.mp4").first) }
             action { desk.deleteFolder(folder) }
         }
     }
@@ -952,6 +1075,55 @@ class DeskTest {
         send(MotionEvent.ACTION_UP, heights.size)
     }
 
+    @Test fun aTapOpensALinkUntilTheCaretIsInIt() {
+        val target = "行き先-" + UUID.randomUUID()
+        val text = "前の行\n\n[[$target|行き先]] の後\n\n終わり\n"
+        withNote(text) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val first = onMain { desk.note.path }
+            val other = File(file.parentFile, "$target.md")
+            val link = text.indexOf("[[")
+            val word = text.indexOf("行き先]]")
+            fun tap() {
+                val lines = editor.layout
+                val line = lines.getLineForOffset(word)
+                editor.finger(editor.totalPaddingLeft + lines.getPrimaryHorizontal(word + 1) + 2,
+                    listOf(editor.totalPaddingTop - editor.scrollY + (lines.getLineTop(line) + lines.getLineBottom(line)) / 2f))
+            }
+            fun signs(shown: Boolean) = until("the signs", 10) {
+                onMain { editor.isEnabled && desk.annotationsReady && editor.text.getSpans(link, link + 1, HiddenSpan::class.java).isEmpty() == shown }
+            }
+            try {
+                other.writeText("着いた\n")
+                onMain { desk.refreshLibrary(); desk.mode = Mode.LIVE; editor.requestFocus(); editor.setSelection(text.indexOf("終")) }
+                until("the list") { onMain { !desk.indexing && "$target.md" in desk.notePaths } }
+                signs(shown = false)
+                Thread.sleep(1000)
+                val caret = onMain { tap(); editor.selectionStart }
+                assertEquals("The caret stays", text.indexOf("終"), caret)
+                until("the other note") { onMain { !desk.busy && desk.note.path == "$target.md" && first !in desk.tabs } }
+                onMain { desk.back() }
+                until("the way back") { onMain { !desk.busy && desk.note.path == first && editor.text.toString() == text } }
+                signs(shown = false)
+                Thread.sleep(1000)
+                // The time between the two is that of a finger.
+                onMain { tap(); Thread.sleep(80); tap() }
+                Thread.sleep(1000)
+                assertEquals("Two taps open nothing", first, onMain { desk.note.path })
+                assertTrue(onMain { editor.selectionStart >= link && editor.selectionEnd <= text.indexOf(" の後") })
+                onMain { editor.setSelection(word + 1) }
+                signs(shown = true)
+                Thread.sleep(1000)
+                onMain { tap() }
+                Thread.sleep(1000)
+                assertEquals("A tap into the open source places the caret", first, onMain { desk.note.path })
+            } finally {
+                other.delete()
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
     @Test fun aFlickCarriesThePageOnUntilAFingerStopsIt() {
         val text = (1..600).joinToString("\n") { "行 $it" }
         withNote(text) { desk, editor, _ ->
@@ -1431,6 +1603,45 @@ class DeskTest {
                 assertEquals(text, onMain { editor.text.toString() })
                 assertFalse(onMain { desk.dirty })
             } finally { onMain { desk.mode = mode } }
+        }
+    }
+
+    @Test fun aNoteFromAListOpensInTheTabOfTheOpenOneAndThePinnedOneStays() {
+        withNote("一\n") { desk, editor, file ->
+            val first = onMain { desk.note.path }
+            val others = List(2) { "$it-$first" }
+            others.forEach { File(file.parentFile, it).writeText("ほか\n") }
+            fun step(what: String, run: () -> Unit) {
+                onMain(run)
+                until(what) { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == desk.source } }
+                assertEquals("", onMain { desk.problem })
+            }
+            val tabs = onMain { desk.tabs.toList() }
+            fun changed(to: String) = tabs.map { if (it == first) to else it }
+            // What was just written is saved before the tab changes its note.
+            step("the other note") { editor.append("書いた"); desk.visit(others[0]) }
+            assertEquals(others[0], onMain { desk.note.path })
+            assertEquals(changed(others[0]), onMain { desk.tabs.toList() })
+            assertEquals("一\n書いた", file.readText())
+            step("the way back") { desk.back() }
+            assertEquals(first, onMain { desk.note.path })
+            assertEquals(tabs, onMain { desk.tabs.toList() })
+            step("the step before") { editor.onTextContextMenuItem(android.R.id.undo); editor.snapshot() }
+            assertEquals("The way back keeps the steps to undo", "一\n", onMain { editor.text.toString() })
+            step("the way forward") { desk.forward() }
+            assertEquals(changed(others[0]), onMain { desk.tabs.toList() })
+            step("a new tab") { desk.visit(others[1], newTab = true) }
+            assertEquals(changed(others[0]) + others[1], onMain { desk.tabs.toList() })
+            step("the tab that has the note") { desk.visit(others[0]) }
+            assertEquals(changed(others[0]) + others[1], onMain { desk.tabs.toList() })
+            onMain { desk.pinTab(others[0]) }
+            step("another note") { desk.visit(first) }
+            assertTrue(onMain { desk.note.path == first && others[0] in desk.pinned && desk.tabs.containsAll(others + first) })
+            // A new note stands beside the others, and a note from a list takes its place.
+            step("a new note") { desk.go() }
+            step("the note") { desk.visit(first) }
+            assertEquals(tabs.size + 2, onMain { desk.tabCount })
+            for (path in others) step("the deletion") { desk.trash(path) }
         }
     }
 
@@ -2104,6 +2315,45 @@ class DeskTest {
             assertEquals(text.replace("x\n```", "x\n```\n![[浜.png]]\n![[空.png]]"), put(text.indexOf("\n終わり")))
             onMain { editor.snapshot() }
             until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun aCopiedPageIsPastedAsMarkdownWhereThatIsRead() {
+        val text = "前\n後\n\n```\nx\n```\n\n| a | b |\n|--|--|\n| 1 | 2 |\n\n`短い` 終わり\n"
+        val page = "<h1>題</h1><ul><li>一</li><li><b>二</b></li></ul>"
+        val words = "題 一 二"
+        val markdown = "# 題\n\n- 一\n- **二**"
+        withNote(text) { desk, editor, _ ->
+            val prefs = desk.preferences
+            val clipboard = editor.context.getSystemService(ClipboardManager::class.java)
+            fun copy(clip: ClipData) = onMain { clipboard.setPrimaryClip(clip) }
+            /** Pastes over a part of the note, gives the text and the place of the caret, and takes the step back. */
+            fun paste(from: Int, to: Int = from, expected: String, id: Int = android.R.id.paste) {
+                onMain { editor.requestFocus(); editor.setSelection(from, to); editor.onTextContextMenuItem(id) }
+                until("the pasted words") { onMain { editor.text.toString() == text.replaceRange(from, to, expected) } }
+                assertEquals("The caret is behind them", from + expected.length, onMain { editor.selectionStart })
+                onMain { editor.onTextContextMenuItem(android.R.id.undo); editor.snapshot() }
+                assertEquals("One step takes it back", text, onMain { editor.text.toString() })
+                until("the looks") { onMain { desk.annotationsReady } }
+            }
+            try {
+                copy(ClipData.newHtmlText("", words, page))
+                paste(2, expected = markdown)
+                paste(0, 1, markdown)
+                paste(2, expected = words, id = android.R.id.pasteAsPlainText)
+                for (place in listOf("x\n", " | 2", "い` ")) paste(text.indexOf(place) + 1, expected = words)
+                paste(text.indexOf(" 終わり") + 1, expected = markdown)
+                onMain { prefs.readPages(false) }
+                paste(2, expected = words)
+                onMain { prefs.readPages(true) }
+                // The words say as much here, and an address takes the place of a word as it always did.
+                copy(ClipData.newHtmlText("", "ただの文", "<p>ただの<span>文</span></p>"))
+                paste(2, expected = "ただの文")
+                copy(ClipData.newHtmlText("", "https://example.com/", "<a href=\"https://example.com/\"><b>例</b></a>"))
+                paste(2, 3, "https://example.com/")
+                onMain { editor.snapshot() }
+                until("the end") { onMain { !desk.dirty } }
+            } finally { onMain { prefs.readPages(true) } }
         }
     }
 

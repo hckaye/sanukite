@@ -203,6 +203,45 @@ internal fun countText(text: String): Pair<Int, Int> {
     return words to text.count { it != '\n' && !it.isLowSurrogate() }
 }
 
+/** The word around a place, as the system divides the words of its line. Null where there is none. */
+internal fun wordAt(text: CharSequence, at: Int): IntRange? {
+    if (at !in 0..text.length) return null
+    val first = text.lastIndexOf('\n', at - 1) + 1
+    val last = text.indexOf('\n', at).let { if (it < 0) text.length else it }
+    val line = text.substring(maxOf(first, at - 1000), minOf(last, at + 1000))
+    val from = at - maxOf(first, at - 1000)
+    val breaks = BreakIterator.getWordInstance()
+    breaks.setText(line)
+    fun word(start: Int, end: Int) = (start until end).takeIf { start >= 0 && it.any { place -> line[place].isLetterOrDigit() } }
+    val behind = if (from < line.length) breaks.following(from).let { word(breaks.previous(), it) } else null
+    val before = if (from > 0) breaks.preceding(from).let { word(it, breaks.next()) } else null
+    return (behind ?: before)?.let { it.first + at - from..it.last + at - from }
+}
+
+/** Whether words that a keyboard still composes wait for a choice between other letters, as in Japanese. Most keyboards compose
+ *  the words of other languages as well, which are right as they stand. */
+internal fun converts(words: CharSequence) = words.any { it.isLetter() && it >= '\u1100' }
+
+/** Whether a copied text is one address of a page and nothing else. */
+internal fun addressAlone(words: String) = words.trim().let { text -> text.none { it.isWhitespace() } && webAddress(text) }
+
+/** Whether a place is in a block of code between fences, for a text that was not read yet. The fences belong to it. */
+internal fun inFence(text: CharSequence, at: Int): Boolean {
+    var fence = ""
+    var start = 0
+    while (start <= text.length) {
+        val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+        val line = text.subSequence(start, minOf(end, start + 200)).toString().trim()
+        val sign = line.takeWhile { it == line[0] && it in "`~" }
+        val open = fence.isNotEmpty()
+        if (open) { if (sign.length >= fence.length && sign[0] == fence[0] && sign.length == line.length) fence = "" }
+        else if (sign.length >= 3 && (sign[0] == '~' || '`' !in line.drop(sign.length))) fence = sign
+        if (at <= end) return open || fence.isNotEmpty()
+        start = end + 1
+    }
+    return false
+}
+
 /** The prefix and suffix untouched by every EditText change since the last capture.
  * Only the middle needs copying from the live Editable, even after IME rewrites.
  * The immutable pieces can be joined off the UI thread without sharing an Editable. */

@@ -148,6 +148,13 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
     /** Whether a place is in a block or a piece of code. The properties look like one, and links are links there. */
     fun inCode(text: CharSequence, place: Int) = styles.at(place) { it.kind == "code" && (it.start > 0 || text[0] != '-') } != null
     fun blockAt(start: Int) = if (start < 0) null else blocks.at(start) { it.start == start }
+    /** Whether what is written at a place becomes a part of code, also at the end of a line of it. */
+    fun takesCode(text: CharSequence, place: Int): Boolean {
+        val first = text.lastIndexOf('\n', place - 1) + 1
+        val last = text.indexOf('\n', place).let { if (it < 0) text.length else it }
+        return styles.at(place) { it.kind == "code" && it.start < place && (it.start > 0 || text[0] != '-') } != null ||
+            place > first && live.at(place - 1) { it.kind == "block" } != null || live.codeAround(text, first, last) != first..last
+    }
     /** The blocks of the live preview that a selection reaches, whose source it opens. */
     fun touched(text: CharSequence, first: Int, last: Int): List<LiveBlock> {
         val found = mutableListOf<LiveBlock>()
@@ -281,6 +288,8 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             File(found.getString("file")))
     }
     fun sources() = list("sourceList").strings()
+    /** What was copied from a page as Markdown, or null when its plain words say as much. */
+    internal fun markdownOf(html: String) = obj("pasteMarkdown", "html" to html).opt("text") as? String
     /** Keeps a note without a name. The reply has no version until its first line names the file. */
     fun saveNew(path: String, text: String, finished: Boolean = true) =
         obj("saveNew", "path" to path, "text" to text, "finished" to finished).note()
@@ -315,10 +324,18 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         if (kept == note.version) run("restoreMissing", "path" to note.path, "version" to note.version)
         else run("save", "path" to note.path, "version" to "", "text" to note.text)
     }
+    /** Brings back what was just deleted. A file that is too large for the history has another version by then. */
+    internal fun restoreGone(gone: Note) {
+        val version = if (isAttachment(gone.path)) obj("missingNote", "path" to gone.path).getString("version") else gone.version
+        run("restoreMissing", "path" to gone.path, "version" to version)
+    }
     /** The version of an attachment, which the core asks for before it takes the file away. */
-    internal fun attachmentVersion(path: String): String = obj("attachmentFile", "path" to "./$path", "version" to true).let {
-        check(!it.isNull("version")) { tr("Files over 50 MiB cannot be renamed, moved or deleted here.") }
-        it.getString("version")
+    internal fun attachmentVersion(path: String): String =
+        obj("attachmentFile", "path" to "./$path", "version" to true).getString("version")
+    /** Takes back a move from [to] to [from], together with the changes to [links]. A folder has no [version]. */
+    internal fun undoMove(from: String, to: String, version: String?, links: List<String>): JSONObject {
+        val what = if (version == null) "folder" to true else "version" to version
+        return obj("undoMove", "path" to from, "to" to to, what, "links" to JSONArray(links))
     }
     /** False once a file of the page differs from the copy on display. */
     fun pageCurrent(page: HtmlPage) = obj("appStatus", "session" to page.session).getBoolean("current")

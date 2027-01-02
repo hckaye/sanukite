@@ -1,6 +1,7 @@
 package app.sanukite
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -148,5 +149,43 @@ class FolderMovesTest {
         shelf.stuck = { it == "日誌/朝.md" }
         shelf.relocate(folder, 0, target, "日誌")
         assertEquals(mapOf("日誌/朝.md" to "朝", "保管/日誌/朝.md" to "朝", "保管/日誌/昼.md" to "昼"), shelf.files)
+    }
+
+    private fun goes(shelf: Memory, folder: Int, copies: Map<String, String> = shelf.files.mapKeys { it.key.removePrefix("日誌/") }
+        .mapValues { it.value!! }) = shelf.removeTree(folder, copies)
+    @Test fun aFolderGoesFromTheInsideWithEverythingInIt() {
+        val shelf = Memory(*all)
+        val folder = shelf.add("日誌")
+        shelf.add("日誌/十二月")
+        shelf.add("日誌/十二月/朝.md", "朝")
+        shelf.add("日誌/.隠し", "印")
+        shelf.add("残る.md", "残る")
+        assertEquals(listOf("十二月", "十二月/朝.md", ".隠し"), shelf.below(folder).map { it.first })
+        assertTrue(goes(shelf, folder))
+        assertEquals(mapOf("残る.md" to "残る"), shelf.files)
+        assertEquals(emptySet<String>(), shelf.folders)
+        assertTrue("A folder goes only once it is empty", shelf.log.indexOf("delete 日誌/十二月/朝.md") < shelf.log.indexOf("delete 日誌/十二月"))
+    }
+    @Test fun whatHasNoCopyHereStaysWithItsFolder() {
+        val shelf = Memory(*all)
+        val folder = shelf.add("日誌")
+        shelf.add("日誌/十二月")
+        shelf.add("日誌/十二月/朝.md", "ほかで変わった朝")
+        shelf.add("日誌/昼.md", "昼")
+        shelf.add("日誌/新しい.md", "新しい")
+        assertFalse(goes(shelf, folder, mapOf("十二月/朝.md" to "朝", "昼.md" to "昼")))
+        assertEquals(mapOf("日誌/十二月/朝.md" to "ほかで変わった朝", "日誌/新しい.md" to "新しい"), shelf.files)
+        assertEquals(setOf("日誌", "日誌/十二月"), shelf.folders)
+    }
+    @Test fun aFolderThatKeepsEverythingSaysSo() {
+        val shelf = Memory(*all)
+        val folder = shelf.add("日誌")
+        shelf.add("日誌/朝.md", "朝")
+        val before = shelf.files
+        shelf.stuck = { true }
+        assertThrows(FolderRefused::class.java) { goes(shelf, folder) }
+        assertEquals(before, shelf.files)
+        shelf.add("日誌/朝.md", "同じ名前")
+        assertThrows("One of the two could not be told from the other", IllegalStateException::class.java) { shelf.below(folder) }
     }
 }

@@ -1153,7 +1153,7 @@ if [ -n "$(find /usr/lib /lib -name 'libenchant-2.so.2' 2>/dev/null)" ] && [ -n 
         test "$(LC_ALL=C grep -aoF "$(printf '\036\046\263')" marks.xwd | wc -l)" -gt 5
     }
     plain() { ! marks; }
-    printf 'We arived by sunrise.' > editor/spelling.md
+    printf 'We recieve it daily.' > editor/spelling.md
     cp editor/spelling.md before-spelling.md
     sleep 2
     xdotool key ctrl+o
@@ -1172,7 +1172,7 @@ if [ -n "$(find /usr/lib /lib -name 'libenchant-2.so.2' 2>/dev/null)" ] && [ -n 
     xdotool key --delay 120 ctrl+Home ctrl+Right Right Right shift+F10
     sleep 3
     xdotool key Return
-    await grep -Fxq 'We arrived by sunrise.' editor/spelling.md || { cat editor/spelling.md; exit 1; }
+    await grep -Fxq 'We receive it daily.' editor/spelling.md || { cat editor/spelling.md; exit 1; }
     await plain
     xdotool key ctrl+z
     await cmp -s before-spelling.md editor/spelling.md

@@ -1,4 +1,6 @@
-import Foundation
+import Network
+import SwiftUI
+import WebKit
 
 /// One message of a page whose scripts run, or nothing when any part of it is not as it must be.
 /// The core checks the session, the permission, the code and the note after this.
@@ -45,14 +47,6 @@ struct PageMessage {
     }
 }
 
-// The scripts of a page run on the Mac. Phones and tablets get the same with this condition,
-// once their stores allow it: the core has a switch of its own for them.
-#if os(macOS)
-import AppKit
-import Network
-import SwiftUI
-import WebKit
-
 /// The run of the page on display. It starts anew with every display.
 struct PageRun {
     var starting = false
@@ -71,6 +65,15 @@ struct PageRun {
     var free: Bool { sheet == nil && next == nil }
     /// Suggestions whose outcome the page has not heard.
     var waiting: [String] = []
+}
+
+/// Where the person is, for a page whose process ends: while another app is in front, iOS ends
+/// processes that did nothing wrong, and the word of it can come a moment after the return.
+struct PageRest {
+    enum Place { case here, away, back }
+    var place = Place.here
+    /// Whether the page that is gone ran its scripts.
+    var lost: Bool?
 }
 
 /// What lies over the page. One at a time.
@@ -113,7 +116,7 @@ extension Desk {
         if pageRun.running { return tr("Running") }
         if pageRun.starting { return tr("Loading…") }
         if pageRun.leaky { return tr("Scripts disabled. WebKit could not block network access.") }
-        return tr("Scripts stopped")
+        return tr("Scripts paused")
     }
 
     /// Only from displayPage, which gives every display a web view of its own.
@@ -146,9 +149,10 @@ extension Desk {
     func runPage() {
         guard let shown = page, shown.scripts, shown.canGrant,
               !pageRun.running, !pageRun.starting, !pageRun.leaky else { return }
+        sourceNotice = ""
         if shown.granted { displayPage(run: true) } else { showPageSheet(.grant) }
     }
-    /// Only the button of the native sheet records that this Mac may run this version.
+    /// Only the button of the native sheet records that this device may run this version.
     func grantPage() {
         guard case .grant? = pageRun.sheet, let shown = page, let vault = sourceVault else { return }
         let display = pageDisplay
@@ -176,7 +180,10 @@ extension Desk {
         if case .review? = closed { notifyPage(reviewed: true) } else { notifyPage() }
         if let next { showPageSheet(next) }
     }
-    func stopPage() { displayPage(run: false) }
+    func stopPage() {
+        sourceNotice = ""
+        displayPage(run: false)
+    }
     func revokePage() {
         guard let shown = page, shown.granted, let vault = sourceVault else { return }
         displayPage(run: false)
@@ -264,14 +271,50 @@ extension Desk {
             if reviewed && !self.pageRun.waiting.isEmpty { self.pageRun.quiet = true }
         }
     }
-    /// A running page stops soon after its code changes, whoever changed it.
+    /// A running page stops soon after its code changes, whoever changed it, and when it gives no
+    /// sign of life for more than ten seconds.
     func watchPage() async {
+        var silent = 0
         while !Task.isCancelled, pageRun.running {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, pageRun.running else { return }
+            // The rounds are counted and not the time, which goes on while the whole app sleeps.
+            silent = pageRest.place != .here || pageBridge?.answers != false ? 0 : silent + 1
+            if silent > 5, let shown = page {
+                pageFailed(shown.session, "")
+                return
+            }
+            pageBridge?.knock()
             checkSource()
             notifyPage()
         }
+    }
+
+    /// The window goes out of sight. The system stops the page together with the app.
+    func pageLeft() {
+        guard page != nil, pageRest.place != .away else { return }
+        pageRest = PageRest(place: .away)
+    }
+    func pageReturned() {
+        guard pageRest.place == .away else { return }
+        pageRest.place = .back
+        if pageRest.lost != nil {
+            restorePage()
+        } else if pageRun.leaky, PageProbe.undecided {
+            // The look at the web view can have been cut short.
+            displayPage(run: true)
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if pageRest.place == .back { pageRest.place = .here }
+        }
+    }
+    /// Shows the page again after the system ended it, from its beginning and with the same permission.
+    func restorePage() {
+        guard let ran = pageRest.lost else { return }
+        pageRest.lost = nil
+        displayPage(run: ran)
+        if ran { sourceNotice = tr("The system ended the page in the background. It started again from the beginning.") }
     }
 }
 
@@ -288,7 +331,6 @@ extension PageView {
             PageBridge.arm($0, for: bridge, shim: page.shim)
         }
         bridge.view = view
-        view.uiDelegate = bridge
         desk.pageBridge = bridge
         return view
     }
@@ -296,7 +338,7 @@ extension PageView {
 
 /// The only way between a running page and the app. The page sends messages and gets data.
 /// It holds no native object.
-@MainActor final class PageBridge: NSObject, WKScriptMessageHandler, WKUIDelegate {
+@MainActor final class PageBridge: NSObject, WKScriptMessageHandler {
     static let name = "sanukite"
     static let rules = (id: "sanukite-running-page", text: """
     [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
@@ -304,7 +346,8 @@ extension PageView {
      {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
      {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}]
     """)
-    // WKWebView has no switch for these. The commands of the person, such as ⌘C, stay.
+    // WKWebView has no switch for these. The commands of the person, such as ⌘C, stay. The choice
+    // of files and the sensors are refused by the handler of the page too, where the system asks it.
     private static let guards = """
     (() => {
       for (const name of ['clipboard', 'share'])
@@ -315,6 +358,21 @@ extension PageView {
         if (command === 'copy' || command === 'cut' || command === 'paste') return false;
         return apply(run, this, [command, shows, value]);
       } });
+      const input = HTMLInputElement.prototype, kind = Object.getOwnPropertyDescriptor(input, 'type').get;
+      const picks = target => target instanceof HTMLInputElement && apply(kind, target, []) === 'file';
+      for (const [owner, name] of [[HTMLElement.prototype, 'click'], [input, 'showPicker']]) {
+        const press = owner[name];
+        if (press) Object.defineProperty(owner, name, { value: function () {
+          if (!picks(this)) return apply(press, this, []);
+        } });
+      }
+      window.addEventListener('click', event => {
+        if (!event.composedPath().some(picks)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }, true);
+      for (const name of ['DeviceMotionEvent', 'DeviceOrientationEvent'])
+        if (window[name]) Object.defineProperty(window[name], 'requestPermission', { value: async () => 'denied' });
     })();
     """
 
@@ -335,8 +393,10 @@ extension PageView {
         configuration.allowsAirPlayForMediaPlayback = false
         let content = configuration.userContentController
         content.add(receiver, name: name)
-        for source in [guards, shim] where !source.isEmpty {
-            content.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // An empty frame has globals of its own. Only the page itself talks to the app.
+        content.addUserScript(WKUserScript(source: guards, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        if !shim.isEmpty {
+            content.addUserScript(WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
     }
 
@@ -345,6 +405,8 @@ extension PageView {
     weak var view: WKWebView?
     var closed = false
     var document = 0
+    /// False while the page has not answered the last knock.
+    private(set) var answers = true
     init(host: String, answer: @escaping @MainActor (PageMessage) async throws -> [String: Any]?) {
         self.host = host
         self.answer = answer
@@ -376,17 +438,19 @@ extension PageView {
         view.callAsyncJavaScript("window.__sanukiteReceive(data); return true", arguments: ["data": data],
                                  in: nil, in: .page) { _ in }
     }
-
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
-    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
-                 initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
+    /// A page in an endless loop cannot run this.
+    func knock() {
+        guard answers, !closed, let view else { return }
+        answers = false
+        view.evaluateJavaScript("0") { [weak self] _, _ in self?.answers = true }
+    }
 }
 
 /// Before the first script of a page runs, a page of this app has tried to get out of a web view
 /// with the same settings, and a socket of this process has seen nothing of it.
 @MainActor enum PageProbe {
     private static var known: Bool?
+    static var undecided: Bool { known == nil }
     private static let page = """
     <!doctype html><meta charset="utf-8"><body><script>
     (async () => {
@@ -419,8 +483,9 @@ extension PageView {
 
     static func isolated(_ rules: PageAsset) async -> Bool {
         if let known { return known }
-        let found = await look(rules)
-        // Without an answer nothing is known yet, and the next run asks again.
+        var found = await look(rules)
+        // Without an answer nothing is known yet. A phone that left the app cut the look short.
+        if found == nil { found = await look(rules) }
         if let found { known = found }
         return found ?? false
     }
@@ -434,7 +499,11 @@ extension PageView {
         let view = PageView.web(handler, start: start, rules: PageBridge.rules) {
             PageBridge.arm($0, for: ear, shim: "")
         }
-        defer { PageView.dismantle(view, handler) }
+        hold(view)
+        defer {
+            PageView.dismantle(view, handler)
+            view.removeFromSuperview()
+        }
         for _ in 0..<200 where ear.report == nil { try? await Task.sleep(for: .milliseconds(40)) }
         guard let report = ear.report else { return nil }
         // A connection opened before the report would be here by now.
@@ -444,13 +513,25 @@ extension PageView {
             && tried.count == 3 && tried.allSatisfy { $0 == "blocked" || $0 == "silent" }
     }
 
+    /// An iPhone slows and suspends a page that is in no window. This one stands behind everything.
+    static func hold(_ view: WKWebView) {
+        #if os(iOS)
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        guard let window = windows.first(where: \.isKeyWindow) ?? windows.first else { return }
+        view.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        window.insertSubview(view, at: 0)
+        #endif
+    }
+
     @MainActor private final class Ear: NSObject, WKScriptMessageHandler {
         var report: [String: String]?
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             report = message.body as? [String: String]
         }
     }
-    /// A socket of this Mac that nobody should reach.
+    /// A socket of this device that nobody should reach.
     private final class Trap {
         let port: UInt16
         private let descriptor: Int32
@@ -497,18 +578,40 @@ struct PageButtons: View {
     }
 }
 
+/// What goes on beside the page while it is on display.
+struct PageCare: ViewModifier {
+    @ObservedObject var desk: Desk
+    func body(content: Content) -> some View {
+        content
+            .task(id: desk.pageRuns) { await desk.watchPage() }
+            .sheet(item: $desk.pageRun.sheet, onDismiss: { desk.pageSheetClosed() }) { PageSheetView(desk: desk, sheet: $0) }
+            .onChange(of: desk.sourceNotice) { _, words in if !words.isEmpty { announce(words) } }
+            .onChange(of: desk.pageRuns) { _, _ in
+                if desk.page != nil, desk.sourceNotice.isEmpty { announce(desk.runState) }
+            }
+            // A swipe down in a running page scrolls it, and must not end it.
+            .interactiveDismissDisabled(desk.sourceDirty || desk.pageRuns)
+    }
+}
+
 struct PageSheetView: View {
     @ObservedObject var desk: Desk
     let sheet: PageSheet
     var body: some View {
         NavigationStack {
-            content.toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(asks ? tr("Cancel") : tr("Close")) { desk.pageRun.sheet = nil }.disabled(desk.busy)
+            content
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(asks ? tr("Cancel") : tr("Close")) { desk.pageRun.sheet = nil }.disabled(desk.busy)
+                    }
                 }
-            }
         }
+        #if os(macOS)
         .frame(minWidth: 520, minHeight: 420)
+        #endif
     }
     private var asks: Bool {
         switch sheet {
@@ -579,12 +682,3 @@ private struct NoteChoice: View {
         .searchable(text: $query, prompt: Text(tr("Search Notes")))
     }
 }
-
-/// The menu of WebKit offers downloads, new windows and sharing. A page has none of them.
-final class PageWebView: WKWebView {
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        super.willOpenMenu(menu, with: event)
-        menu.removeAllItems()
-    }
-}
-#endif

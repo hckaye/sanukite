@@ -122,12 +122,12 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
     dependencies:
       - target: Sanukite-iOS
-  # What only the Mac has: the scripts of HTML apps.
+  # The scripts of HTML apps run in the web view of each system, so the same tests run on the Mac too.
   SanukiteMacTests:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - MacTests
+      - Tests/PageScriptTests.swift
     settings:
       base:
         PRODUCT_NAME: SanukiteMacTests

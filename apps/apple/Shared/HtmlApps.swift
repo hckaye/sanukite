@@ -7,8 +7,8 @@ import AppKit
 #endif
 
 // HTML pages of the Vault and their source files. A page is drawn without scripts until the
-// person allows this version to run them, on the Mac only: see PageScripts.swift. The source is
-// edited in a native view.
+// person allows this version to run them: see PageScripts.swift. The source is edited in a
+// native view.
 
 struct HtmlPage: Decodable {
     struct File: Decodable {
@@ -184,18 +184,10 @@ extension Desk {
     // stays behind. Scripts run only where this version already has the permission.
     func displayPage(run: Bool) {
         pageDisplay = UUID()
-        #if os(macOS)
         endRun()
         if run { startRun() }
-        #endif
     }
-    var pageRuns: Bool {
-        #if os(macOS)
-        return pageRun.running
-        #else
-        return false
-        #endif
-    }
+    var pageRuns: Bool { pageRun.running }
     private func load(_ file: Note) {
         sourceFile = file
         sourceText = file.text
@@ -210,10 +202,9 @@ extension Desk {
         }
         page = nil
         displayPage(run: false)
-        #if os(macOS)
         // What lay over the page goes with its panel.
         pageRun = PageRun()
-        #endif
+        pageRest = PageRest()
         pageEntry = nil
         pageError = ""
         sourceFile = nil
@@ -333,6 +324,12 @@ extension Desk {
     }
     func pageFailed(_ session: String, _ reason: String) {
         guard let shown = page, shown.session == session else { return }
+        // Nobody saw the page, and it did nothing wrong: iOS takes the memory of apps out of sight.
+        if pageRest.place != .here {
+            pageRest.lost = pageRuns
+            if pageRest.place == .back { restorePage() }
+            return
+        }
         if pageRuns {
             displayPage(run: false)
             sourceNotice = tr("The page stopped responding and reloaded without scripts.")
@@ -364,20 +361,7 @@ struct HtmlApp: View {
     var body: some View {
         let source = desk.showsSource
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text((source ? desk.sourceFile?.path : desk.pageEntry) ?? "")
-                        .font(.subheadline).lineLimit(1).truncationMode(.middle)
-                    Text(state(source)).font(.caption).foregroundStyle(.muted)
-                }
-                Spacer()
-                #if os(macOS)
-                if !source { PageButtons(desk: desk) }
-                #endif
-                if source { Button(tr("Save")) { desk.saveSource() }.disabled(!desk.sourceDirty) }
-                if desk.pageEntry != nil { Button(source ? tr("View") : tr("Source")) { desk.showPage(source) } }
-            }
-            .padding(.horizontal).padding(.vertical, 6)
+            bar(source).padding(.horizontal).padding(.vertical, 6)
             if source, let page = desk.page, page.sources.count > 1 {
                 Picker(tr("File"), selection: Binding(get: { desk.sourceFile?.path ?? "" },
                                                     set: { desk.editSource($0) })) {
@@ -399,15 +383,20 @@ struct HtmlApp: View {
                     .allowsHitTesting(source).accessibilityHidden(!source)
                 // A running page keeps its state behind the source.
                 if !source || desk.pageRuns {
-                    if starting {
+                    if desk.pageRun.starting {
                         ProgressView(tr("Loading…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let page = desk.page, let vault = desk.sourceVault {
                         PageView(desk: desk, page: page, vault: vault, run: desk.pageRuns, shown: !source)
                             .id(desk.pageDisplay)
+                            #if os(iOS)
+                            // WebKit itself keeps the text clear of the edges and of the keyboard.
+                            .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+                            #endif
                             .opacity(source ? 0 : 1).allowsHitTesting(!source).accessibilityHidden(source)
                     } else {
                         VStack(spacing: 12) {
                             Text(desk.pageError.isEmpty ? tr("Cannot display this page.") : desk.pageError)
+                            Button(tr("Reload")) { desk.checkSource() }
                             Button(tr("Open Source")) { desk.showPage(false) }
                         }
                         .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -422,11 +411,10 @@ struct HtmlApp: View {
                 }
             }
         }
-        #if os(macOS)
-        .task(id: desk.pageRuns) { await desk.watchPage() }
-        .sheet(item: $desk.pageRun.sheet, onDismiss: { desk.pageSheetClosed() }) { PageSheetView(desk: desk, sheet: $0) }
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
         #endif
-        .interactiveDismissDisabled(desk.sourceDirty)
+        .modifier(PageCare(desk: desk))
         .confirmationDialog(tr("Save changes to “{0}”?", desk.sourceFile?.path ?? ""),
                             isPresented: $desk.sourceLeaving, titleVisibility: .visible) {
             Button(tr("Save")) { desk.settleSource(save: true) }
@@ -434,21 +422,51 @@ struct HtmlApp: View {
             Button(tr("Cancel"), role: .cancel) { desk.sourceNext = nil }
         }
     }
+    #if os(iOS)
+    /// The buttons go below the name where both do not fit, and large letters make them scroll.
+    private func bar(_ source: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                name(source)
+                buttons(source)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                name(source)
+                HStack(spacing: 8) { buttons(source) }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                name(source)
+                ScrollView(.horizontal) { HStack(spacing: 8) { buttons(source) } }
+            }
+        }
+        .buttonStyle(.bordered).lineLimit(1)
+    }
+    #else
+    private func bar(_ source: Bool) -> some View {
+        HStack(spacing: 12) {
+            name(source)
+            buttons(source)
+        }
+    }
+    #endif
+    private func name(_ source: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text((source ? desk.sourceFile?.path : desk.pageEntry) ?? "")
+                .font(.subheadline).lineLimit(1).truncationMode(.middle)
+            Text(state(source)).font(.caption).foregroundStyle(.muted).lineLimit(3)
+        }
+        .frame(idealWidth: 160, maxWidth: .infinity, alignment: .leading)
+    }
+    @ViewBuilder private func buttons(_ source: Bool) -> some View {
+        if !source { PageButtons(desk: desk) }
+        if source { Button(tr("Save")) { desk.saveSource() }.disabled(!desk.sourceDirty) }
+        if desk.pageEntry != nil { Button(source ? tr("View") : tr("Source")) { desk.showPage(source) } }
+    }
     private func state(_ source: Bool) -> String {
         if source { return desk.sourceDirty ? tr("Unsaved") : tr("Source") }
         guard let page = desk.page else { return tr("Unavailable") }
         guard page.scripts else { return tr("Static page") }
-        #if os(macOS)
-        if page.canGrant { return desk.runState }
-        #endif
-        return tr("Scripts disabled")
-    }
-    private var starting: Bool {
-        #if os(macOS)
-        return desk.pageRun.starting
-        #else
-        return false
-        #endif
+        return page.canGrant ? desk.runState : tr("Scripts disabled")
     }
 }
 
@@ -475,10 +493,13 @@ struct PageView {
     }
     @MainActor func make(_ handler: Handler) -> WKWebView {
         let start = Source.address(host: handler.host, path: page.start)
-        #if os(macOS)
-        if run { return makeRunning(handler, start: start) }
+        let view = run ? makeRunning(handler, start: start) : PageView.web(handler, start: start)
+        #if os(iOS)
+        view.accessibilityLabel = page.entry
+        #else
+        view.setAccessibilityLabel(page.entry)
         #endif
-        return PageView.web(handler, start: start)
+        return view
     }
     @MainActor static func web(_ handler: Handler, start: URL?, rules: (id: String, text: String) = PageView.rules,
                                prepare: @MainActor (WKWebViewConfiguration) -> Void = { _ in }) -> WKWebView {
@@ -488,16 +509,25 @@ struct PageView {
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.setURLSchemeHandler(handler, forURLScheme: Source.scheme)
-        prepare(configuration)
         #if os(iOS)
         configuration.dataDetectorTypes = []
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        #else
-        let view = PageWebView(frame: .zero, configuration: configuration)
+        configuration.allowsInlineMediaPlayback = true
+        configuration.allowsPictureInPictureMediaPlayback = false
+        // Two fingers enlarge every page, also one that forbids it.
+        configuration.ignoresViewportScaleLimits = true
         #endif
+        prepare(configuration)
+        let view = PageWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = handler
+        view.uiDelegate = handler
         view.allowsBackForwardNavigationGestures = false
+        #if os(iOS)
+        // WebKit then asks the handler for the menu of a long press, and there is none. Without
+        // the previews it would show a menu of its own that leads out of the page.
+        view.allowsLinkPreview = true
+        #else
         view.allowsLinkPreview = false
+        #endif
         // The page loads only after the rules that keep it off the network are in place.
         WKContentRuleListStore.default().compileContentRuleList(
             forIdentifier: rules.id, encodedContentRuleList: rules.text) { [weak view] list, _ in
@@ -523,7 +553,7 @@ struct PageView {
         view.configuration.userContentController.removeAllScriptMessageHandlers()
     }
 
-    @MainActor final class Handler: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
+    @MainActor final class Handler: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate {
         let host: String
         let fetch: @MainActor (String) async -> PageAsset?
         let failed: @MainActor (String) -> Void
@@ -582,13 +612,61 @@ struct PageView {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             failed(tr("The page stopped responding."))
         }
+
+        // No second window, no camera and no microphone.
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+        func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+                     initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
+        #if os(iOS)
+        // What a Mac does not have, or refuses by itself: the sensors, the menu of a long press with
+        // its sharing and saving, and the choice of a photo or a file.
+        func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+                     initiatedByFrame frame: WKFrameInfo,
+                     decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+            decisionHandler(.deny)
+        }
+        func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
+                     completionHandler: @escaping @MainActor @Sendable (UIContextMenuConfiguration?) -> Void) {
+            completionHandler(nil)
+        }
+        // Before this version only the guards of PageBridge stand in the way.
+        @available(iOS 18.4, *)
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
+            completionHandler(nil)
+        }
+        #endif
     }
 }
 
 #if os(iOS)
+/// The menu of a selection keeps Copy. Sharing and looking words up lead out of the page.
+final class PageWebView: WKWebView {
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        builder.remove(menu: .share)
+        builder.remove(menu: .lookup)
+    }
+}
+
 extension PageView: UIViewRepresentable {
+    /// How much a page grows with the letters of the system. Pages rarely follow them by themselves.
+    static func zoom(_ size: UIContentSizeCategory) -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: size)
+        let scale = UIFontMetrics(forTextStyle: .body).scaledValue(for: 100, compatibleWith: traits) / 100
+        return min(max(scale, 0.8), 2)
+    }
     func makeUIView(context: Context) -> WKWebView { make(context.coordinator) }
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        // Reading the size here brings the next change of it to this place.
+        _ = context.environment.dynamicTypeSize
+        let zoom = PageView.zoom(UIApplication.shared.preferredContentSizeCategory)
+        if view.pageZoom != zoom { view.pageZoom = zoom }
+        // The keyboard goes to the source while it covers a running page.
+        if !shown { view.endEditing(true) }
+    }
     static func dismantleUIView(_ view: WKWebView, coordinator: Handler) { dismantle(view, coordinator) }
 }
 
@@ -634,6 +712,14 @@ struct SourceEditor: UIViewRepresentable {
     }
 }
 #else
+/// The menu of WebKit offers downloads, new windows and sharing. A page has none of them.
+final class PageWebView: WKWebView {
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        menu.removeAllItems()
+    }
+}
+
 extension PageView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { make(context.coordinator) }
     func updateNSView(_ view: WKWebView, context: Context) {

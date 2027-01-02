@@ -5486,13 +5486,9 @@ final class BridgeTests: XCTestCase {
         let page = try XCTUnwrap(desk.page)
         XCTAssertEqual(page.start, "index.html")
         XCTAssertTrue(page.scripts)
-        // A phone or a tablet cannot be made to run them.
-        XCTAssertFalse(page.canGrant)
-        XCTAssertFalse(page.granted)
-        do {
-            try await core.run("appGrant", ["session": page.session])
-            XCTFail("scripts were allowed on a phone")
-        } catch {}
+        // They wait for the permission of the person. PageScriptTests gives it.
+        XCTAssertTrue(page.canGrant)
+        XCTAssertFalse(page.granted || desk.pageRuns)
         XCTAssertEqual(page.sources.sorted(), ["読書/本棚/index.html", "読書/本棚/main.js", "読書/本棚/style.css"])
         XCTAssertFalse(desk.showsSource)
         // The host asks for every file under the policy that runs no script.

@@ -389,10 +389,9 @@ extension EditorLink {
     @Published var sourceLoad = 0
     /// Every display of a page has a web view of its own.
     @Published var pageDisplay = UUID()
-    #if os(macOS)
     @Published var pageRun = PageRun()
     weak var pageBridge: PageBridge?
-    #endif
+    var pageRest = PageRest()
     var sourceText = ""
     var sourceNext: (@MainActor () -> Void)?
     var sourceSaving = false

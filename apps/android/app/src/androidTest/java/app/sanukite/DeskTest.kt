@@ -1556,6 +1556,45 @@ class DeskTest {
         }
     }
 
+    @Test fun aNoteFromAListOpensInTheTabOfTheOpenOneAndThePinnedOneStays() {
+        withNote("一\n") { desk, editor, file ->
+            val first = onMain { desk.note.path }
+            val others = List(2) { "$it-$first" }
+            others.forEach { File(file.parentFile, it).writeText("ほか\n") }
+            fun step(what: String, run: () -> Unit) {
+                onMain(run)
+                until(what) { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == desk.source } }
+                assertEquals("", onMain { desk.problem })
+            }
+            val tabs = onMain { desk.tabs.toList() }
+            fun changed(to: String) = tabs.map { if (it == first) to else it }
+            // What was just written is saved before the tab changes its note.
+            step("the other note") { editor.append("書いた"); desk.visit(others[0]) }
+            assertEquals(others[0], onMain { desk.note.path })
+            assertEquals(changed(others[0]), onMain { desk.tabs.toList() })
+            assertEquals("一\n書いた", file.readText())
+            step("the way back") { desk.back() }
+            assertEquals(first, onMain { desk.note.path })
+            assertEquals(tabs, onMain { desk.tabs.toList() })
+            step("the step before") { editor.onTextContextMenuItem(android.R.id.undo); editor.snapshot() }
+            assertEquals("The way back keeps the steps to undo", "一\n", onMain { editor.text.toString() })
+            step("the way forward") { desk.forward() }
+            assertEquals(changed(others[0]), onMain { desk.tabs.toList() })
+            step("a new tab") { desk.visit(others[1], newTab = true) }
+            assertEquals(changed(others[0]) + others[1], onMain { desk.tabs.toList() })
+            step("the tab that has the note") { desk.visit(others[0]) }
+            assertEquals(changed(others[0]) + others[1], onMain { desk.tabs.toList() })
+            onMain { desk.pinTab(others[0]) }
+            step("another note") { desk.visit(first) }
+            assertTrue(onMain { desk.note.path == first && others[0] in desk.pinned && desk.tabs.containsAll(others + first) })
+            // A new note stands beside the others, and a note from a list takes its place.
+            step("a new note") { desk.go() }
+            step("the note") { desk.visit(first) }
+            assertEquals(tabs.size + 2, onMain { desk.tabCount })
+            for (path in others) step("the deletion") { desk.trash(path) }
+        }
+    }
+
     @Test fun aSearchGivesWayToTheNoteAndComesBackWithIt() {
         val word = "合言葉" + UUID.randomUUID().toString().take(8)
         withNote("前の本文\n") { desk, _, file ->

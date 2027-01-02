@@ -466,7 +466,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     SidebarTheme(d.strong) {
                         Surface(Modifier.width(300.dp).fillMaxHeight()) {
                             Column(Modifier.padding(14.dp)) {
-                                Notes(d, sidebarList, false, editor) { path, from -> checked { d.go(path, from) } }
+                                Notes(d, sidebarList, false, editor) { path, from, newTab -> checked { d.visit(path, from, newTab = newTab) } }
                             }
                         }
                     }
@@ -611,7 +611,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 .fillMaxHeight(.87f).imePadding().padding(horizontal = 20.dp)) {
                 ContentFirst(d.panel, Modifier.fillMaxSize()) {
                     Problems(d)
-                    if (d.panel == Panel.NOTES) Notes(d, list, true, editor) { path, from -> d.go(path, from) }
+                    if (d.panel == Panel.NOTES) Notes(d, list, true, editor) { path, from, newTab -> d.visit(path, from, newTab = newTab) }
                     else if (d.panel == Panel.OPEN) OpenNote(d)
                     else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
                     else if (d.panel == Panel.TAGS) Tags(d)
@@ -694,11 +694,13 @@ private fun ColumnScope.Outline(d: Desk, checked: (() -> Unit) -> Unit, ground: 
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 40.dp)) {
         if (d.choices.isNotEmpty()) {
             Header(tr("Choose link destination"))
-            d.choices.map { Entry(it) }.forEach { note -> Item(note.title, note.parent) { checked { d.chooseLink(note.path) } } }
+            d.choices.map { Entry(it) }.forEach { note -> Item(note.title, note.parent, newTab = { checked { d.chooseLink(note.path, newTab = true) } }) { checked { d.chooseLink(note.path) } } }
         }
         Header(tr("Links"))
         if (d.structure.links.isEmpty() && d.structure.web.isEmpty()) Hint(tr("Links of the note appear here."))
-        d.structure.links.forEach { link -> Item(linkName(link)) { checked { d.resolve(link) } } }
+        d.structure.links.forEach { link ->
+            Item(linkName(link), newTab = if (opensNote(link)) ({ checked { d.resolve(link, newTab = true) } }) else null) { checked { d.resolve(link) } }
+        }
         d.structure.web.map { it.target }.distinct().forEach { address -> Item(address) { d.openWeb(address) } }
         Backlinks(d, checked)
         UnlinkedMentions(d, checked)
@@ -740,11 +742,21 @@ private fun WordCount(d: Desk) {
         Text(text, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
-@Composable internal fun Item(title: String, subtitle: String? = null, run: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(onClick = run).padding(vertical = 13.dp)) {
-        Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-        if (!subtitle.isNullOrBlank()) Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+/** A line of a list. One that leads to a note offers a [newTab] with a long press or a right click. */
+@Composable internal fun Item(title: String, subtitle: String? = null, newTab: (() -> Unit)? = null, run: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val press = if (newTab == null) Modifier.clickable(onClick = run) else Modifier.opensMenu(title) { menu = true }
+        .combinedClickable(onLongClickLabel = tr("Options for {0}", title), onLongClick = { menu = true }, onClick = run)
+    Box {
+        Column(Modifier.fillMaxWidth().then(press).padding(vertical = 13.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            if (!subtitle.isNullOrBlank()) Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        if (newTab != null) DropdownMenu(menu, { menu = false }) {
+            DropdownMenuItem(text = { Text(tr("Open")) }, onClick = { menu = false; run() })
+            DropdownMenuItem(text = { Text(tr("Open in new tab")) }, onClick = { menu = false; newTab() })
+        }
     }
 }
 /** [detail] says a number or a state at the end of the line, and [keys] what a keyboard does instead. A search looks at the

@@ -420,6 +420,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var missingLink by mutableStateOf<String?>(null)
         private set
     private var choiceHeading: String? = null
+    private var choiceTab = false
     var backlinks by mutableStateOf(LinkedMentions())
     private var backlinksFor: String? = null
     var records by mutableStateOf<List<JSONObject>>(emptyList())
@@ -838,6 +839,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             structure = Structure(emptyList(), emptyList(), emptyList())
         }
         hand()
+        handed = null
         persist()
         analyze(heading)
         refresh()
@@ -1096,7 +1098,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         ahead.clear()
         if (!position.blank || position.search != null) stack.add(position)
     }
-    fun go(path: String? = null, origin: SearchPosition? = null, heading: String? = null, mention: Hit? = null) = transition(leaving = true) {
+    /** Opens a note from a list or a link in the tab of the open one. A pinned tab stays, and then, or when someone wants a
+     *  [newTab], the note gets one of its own. */
+    fun visit(path: String, origin: SearchPosition? = null, heading: String? = null, mention: Hit? = null, newTab: Boolean = false) =
+        go(path, origin, heading, mention, here = !newTab)
+    /** Goes to a note in its tab, or to a new one without a path. [here] gives it the tab of the open note if it has none. */
+    fun go(path: String? = null, origin: SearchPosition? = null, heading: String? = null, mention: Hit? = null,
+           here: Boolean = false) = transition(leaving = true) {
         if (path == note.path && origin == null && heading == null) { closePanel(); return@transition }
         val from = current.copy(search = origin ?: searchBeside())
         val parent = if (preferences.sameFolder) note.path.substringBeforeLast('/', "") else ""
@@ -1107,10 +1115,25 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val selected = match?.let { Position(destination.path, it.first, 0, it.last + 1) }
             ?: tabPositions[destination.path]?.takeIf { heading == null && origin?.query.isNullOrBlank() }
         rememberVisit(from)
+        if (here) handTab(destination)
         show(destination, selected, heading)
         leaveSearch()
         if (match != null) { if (annotationsReady) unfold(match.first) else wanted = match.first }
         if (path == null) focusText(type = true)
+    }
+    /** The note whose tab went to the one that opens, until the editor put its text away. */
+    private var handed: String? = null
+    /** The steps to undo stay for the notes of the tabs, and for one that the way back leads to. */
+    internal fun keepsSteps(path: String) = path in tabs || path == handed
+    /** Gives the tab of the open note to the [next] one, unless that has a tab already. */
+    private fun handTab(next: Note) {
+        val at = tabs.indexOf(note.path)
+        if (at < 0 || next.version.isEmpty() || next.path in tabs || note.path in pinned) return
+        known.keep(note.path, note.text.length, note)
+        handed = note.path
+        recentlyClosed.removeAll { it.path == next.path }
+        tabs[at] = next.path
+        saveTabs()
     }
     /** The search in the sidebar, which the way back brings again. */
     private fun searchBeside() = if (!sidebarShown || query.isBlank()) null
@@ -1281,6 +1304,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val destination = if (position.blank) found else prepare(found)
         from.removeAt(from.lastIndex)
         to.add(current.copy(search = searchBeside()))
+        handTab(destination)
         show(destination, position)
         // Without the sidebar, a search that only stood beside the note does not come forward.
         val search = position.search?.takeIf { it.anchor != null || sidebarShown }
@@ -1691,13 +1715,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         if (opened.isFailure) problem = tr("No app can open this link.")
     }
-    fun chooseLink(path: String) = go(path, heading = choiceHeading)
+    fun chooseLink(path: String, newTab: Boolean = choiceTab) = visit(path, heading = choiceHeading, newTab = newTab)
     fun settleMissingLink(create: Boolean) {
         val path = missingLink ?: return
         missingLink = null
         if (create) createNote(path)
     }
-    fun resolve(target: String) = task {
+    fun resolve(target: String, newTab: Boolean = false) = task {
         val origin = panel
         val heading = target.substringAfter('#', "").takeIf { it.isNotEmpty() }
         if (target.startsWith("#")) {
@@ -1723,6 +1747,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             return@task
         }
         choiceHeading = heading
+        choiceTab = newTab
         choices = found
         when (choices.size) {
             0 -> {

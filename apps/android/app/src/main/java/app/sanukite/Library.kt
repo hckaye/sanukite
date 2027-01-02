@@ -78,6 +78,9 @@ internal fun movedNotice(from: String, to: String, folder: Boolean, links: Int):
     }
 }
 
+/** Whether a link may lead to another note, and not to a file or to a heading of its own note. */
+internal fun opensNote(target: String) = !target.startsWith("#") && !attachmentLink(target) && linkExtension(target) !in SOURCE_TYPES
+
 /** What is in a folder that someone is about to delete. */
 internal data class FolderContents(val notes: Int, val files: Int, val folders: Int) {
     val empty get() = notes + files + folders == 0

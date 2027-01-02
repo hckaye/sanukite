@@ -284,7 +284,7 @@ internal fun Modifier.opensMenu(key: Any, open: () -> Unit) = onPreviewKeyEvent 
 }
 
 @Composable
-private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit, close: () -> Unit,
+private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: (newTab: Boolean) -> Unit, close: () -> Unit,
                      request: (FileAction) -> Unit) {
     val context = LocalContext.current
     fun copy(value: String) { close(); context.copyText(entry.title, value) }
@@ -299,8 +299,9 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
             action(FileAction.NOTE)
             action(FileAction.FOLDER)
         } else {
-            DropdownMenuItem(text = { Text(tr("Open")) }, onClick = { close(); open() })
+            DropdownMenuItem(text = { Text(tr("Open")) }, onClick = { close(); open(false) })
             if (!entry.attachment) {
+                DropdownMenuItem(text = { Text(tr("Open in new tab")) }, onClick = { close(); open(true) })
                 DropdownMenuItem(text = { Text(d.bookmarkAction(entry.path)) },
                     onClick = { close(); d.toggleBookmark(entry.path) })
                 DropdownMenuItem(text = { Text(tr("Duplicate")) }, onClick = { close(); d.duplicate(entry.path) })
@@ -321,13 +322,13 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
 
 @Composable
 private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boolean, moving: Boolean, target: Boolean,
-                     open: () -> Unit, request: (FileAction) -> Unit) {
+                     open: (newTab: Boolean) -> Unit, request: (FileAction) -> Unit) {
     val color = MaterialTheme.colorScheme
     if (entry.hidden > 0) {
         // Says that a folder is not as empty as it looks.
         Row(Modifier.reach(6.dp).fillMaxWidth()
             .background(if (suggested) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
-            .clickable(onClickLabel = tr("Show attachments"), onClick = open)
+            .clickable(onClickLabel = tr("Show attachments")) { open(false) }
             .heightIn(min = 48.dp).padding(start = (6 + entry.path.count { it == '/' }.coerceAtMost(5) * 14).dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.attach), null, Modifier.size(22.dp).padding(2.dp), tint = color.onSurfaceVariant)
@@ -343,7 +344,7 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boole
     LaunchedEffect(moving) { if (moving) menu = false }
     val label = tr("Options for {0}", entry.title)
     val state = if (collapsed) tr("Collapsed") else tr("Expanded")
-    val click = if (entry.folder) ({ d.toggleFolder(entry.path) }) else open
+    val click = { if (entry.folder) d.toggleFolder(entry.path) else open(false) }
     Row(Modifier.reach(6.dp).fillMaxWidth()
         .background(if (selected || target) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
         .then(if (target) Modifier.border(2.dp, color.primary, MaterialTheme.shapes.small) else Modifier)
@@ -469,7 +470,7 @@ internal fun ResultField(label: String, value: String, change: (String) -> Unit,
 }
 
 @Composable
-internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, editor: NativeEditor, open: (String, SearchPosition) -> Unit) {
+internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, editor: NativeEditor, open: (path: String, from: SearchPosition, newTab: Boolean) -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(sheet, d.focusSearch, d.panel) {
         if (d.focusSearch && sheet == (d.panel == Panel.NOTES)) {
@@ -602,14 +603,14 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, editor: NativeE
         }
         previous = query to page
     }
-    fun choose(row: Entry) {
+    fun choose(row: Entry, newTab: Boolean = false) {
         if (!searching) selected = -1
         if (row.folder) { d.toggleFolder(row.path); return }
         if (row.hidden > 0) { d.showAttachments(true); return }
         if (row.attachment) { d.openAttachment(row.path); return }
         val top = list.firstVisibleItemIndex
         open(row.path, SearchPosition(query, page, top, list.firstVisibleItemScrollOffset, sheet,
-            rows.getOrNull(top)?.path))
+            rows.getOrNull(top)?.path), newTab)
     }
     // Enter may arrive before a short query finishes. Wait only for this query and page.
     LaunchedEffect(accept, d.searchLoading, d.indexing, rows, page, query) {
@@ -671,7 +672,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, editor: NativeE
             items(rows, key = { it.path }) { row ->
                 EntryRow(d, row, searching, suggested = rows.getOrNull(selected) == row,
                     moving = moving != null, target = row.folder && moving?.folder == row.path,
-                    open = { choose(row) }, request = { d.asking = row to it })
+                    open = { choose(row, it) }, request = { d.asking = row to it })
             }
         }
         if (nothing) EmptyPlace(tr("No results"), Modifier.fillMaxSize())
@@ -710,7 +711,7 @@ internal fun ColumnScope.OpenNote(d: Desk) {
     fun choose(at: Int) {
         if (d.busy) return
         val path = found.getOrNull(at)
-        if (path != null) d.go(path) else if (name != null) d.createNote(name)
+        if (path != null) d.visit(path) else if (name != null) d.createNote(name)
     }
     // Enter can come before the answer to the last letter.
     var accept by remember { mutableStateOf<String?>(null) }
@@ -781,8 +782,8 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
     LazyColumn(Modifier.weight(1f)) {
         items(rows, key = { it }) { path ->
             val entry = Entry(path)
-            Item(entry.title, entry.parent) {
-                if (!template) d.go(path)
+            Item(entry.title, entry.parent, newTab = if (template) null else ({ d.go(path) })) {
+                if (!template) d.visit(path)
                 else d.insertTemplate(path) { text ->
                     if (!editor.isAttachedToWindow) false
                     else { editor.replace(text); true }
@@ -892,7 +893,10 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
         }
     }
     if (vertical) {
-        PanelTitle(tr("Tabs"), d::closePanel) { Action(tr("New note"), Icons.Default.Add) { d.go() } }
+        PanelTitle(tr("Tabs"), d::closePanel) { Action(tr("New tab"), Icons.Default.Add) { d.go() } }
         LazyColumn(state = state, content = content)
-    } else LazyRow(state = state, contentPadding = PaddingValues(horizontal = 8.dp), content = content)
+    } else Row(verticalAlignment = Alignment.CenterVertically) {
+        LazyRow(Modifier.weight(1f, fill = false), state = state, contentPadding = PaddingValues(horizontal = 8.dp), content = content)
+        Action(tr("New tab"), Icons.Default.Add) { d.go() }
+    }
 }

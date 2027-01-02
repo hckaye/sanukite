@@ -1206,7 +1206,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** Puts the text of a tab away before another one takes its place. */
     private fun keepText() {
         val path = desk.texts.shown
-        if (path !in desk.tabs) return
+        if (!desk.keepsSteps(path)) return
         clearMatch()
         val state = runCatching { onSaveInstanceState() }.getOrNull() ?: return
         // They are drawn anew when the tab comes back.

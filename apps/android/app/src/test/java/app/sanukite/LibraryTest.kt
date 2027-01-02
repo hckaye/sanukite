@@ -51,6 +51,11 @@ class LibraryTest {
         assertEquals("Moved to 保管.", movedNotice("日誌", "保管/日誌", true, 0))
     }
 
+    @Test fun onlyALinkToAnotherNoteOffersANewTab() {
+        assertEquals(listOf("朝", "日誌/朝#昼", "v1.2"),
+            listOf("朝", "日誌/朝#昼", "v1.2", "#昼", "海.png", "動画/海.mp4", "アプリ/index.html").filter(::opensNote))
+    }
+
     @Test fun aFolderSaysWhatGoesWithIt() {
         val back = " You can bring it back with “Restore deleted notes”."
         assertEquals("3 notes, 2 other files and 1 folder inside go with it.$back", FolderContents(3, 2, 1).warning())

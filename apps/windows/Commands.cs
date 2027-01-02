@@ -467,10 +467,8 @@ public sealed partial class Workspace
     private static string MissingTitle => Tr("Restore deleted notes");
     private Task MissingNotes() => Navigate(async () =>
     {
-        var missing = await vault.Call<string[]>("missingNotes", new() { ["includeAttachments"] = true });
-        if (missing.Length == 0) { Message(Tr("No deleted notes. The notes that you delete can be restored here.")); return; }
-        var path = await Pick(MissingTitle, missing, NoteRow);
-        if (path == null) return;
+        if (await ChooseDeleted() is not var (folder, path)) return;
+        if (folder != null) { await RestoreFolder(folder); return; }
         var preview = await vault.Call<Missing>("missingNote", new() { ["path"] = path });
         bool erasing = false;
         var erase = new Button { Content = Tr("Erase for good…"), HorizontalAlignment = HorizontalAlignment.Right };

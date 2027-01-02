@@ -156,7 +156,7 @@ internal record Erased(bool Complete, string? Note = null);
 internal record ResourceId(string Id);
 internal record Attached(string Path);
 internal record Candidate(string Insert, string Label, string Detail, string Kind);
-// The version is there when it is asked for. Without one no copy of the file can be kept.
+// The version is there when it is asked for.
 internal record AttachmentFile(string Path, string Type, long Size, string File, string? Version = null);
 // A note that was deleted, or an attachment, which has a size in place of a text.
 internal record Missing(string Path, string? Text, string Version, long Size = 0);

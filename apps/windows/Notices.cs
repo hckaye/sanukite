@@ -72,10 +72,11 @@ public sealed partial class Workspace
     }
 
     /// Something that can be taken back.
-    private void OfferUndo(string text, Func<Task> back, InfoBarSeverity severity = InfoBarSeverity.Informational, bool awaits = false)
+    private void OfferUndo(string text, Func<Task> back, InfoBarSeverity severity = InfoBarSeverity.Informational, bool awaits = false,
+        (string Label, Action Run)? other = null)
     {
         var owner = vault;
-        Message(text, severity, Tr("Undo"), () => owner == vault ? Navigate(back) : Task.CompletedTask, awaits: awaits);
+        Message(text, severity, Tr("Undo"), () => owner == vault ? Navigate(back) : Task.CompletedTask, awaits: awaits, other: other);
     }
 
     private InfoBar MakeNotice()

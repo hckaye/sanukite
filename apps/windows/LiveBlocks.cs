@@ -44,6 +44,24 @@ public sealed partial class Workspace
         public readonly List<(Inline Item, int Start, int Length)> Parts = [];
         // How far the letters are moved down to stand where the source has them.
         public double Shift;
+        // The place in the note of the letter that is drawn here. Beside the words and between the rows is none.
+        public int? LetterAt(Point point)
+        {
+            var place = new Point(point.X, point.Y - Shift);
+            if (View.GetPositionFromPoint(place) is not { } near) return null;
+            // The nearest place can be on either side of the letter, and the ends of two runs lie between.
+            for (int back = 0; back <= 3; ++back)
+            {
+                var from = View.ContentStart.GetPositionAtOffset(near.Offset - View.ContentStart.Offset - back, LogicalDirection.Forward);
+                if (near.Offset - back < View.ContentStart.Offset || from?.GetPositionAtOffset(1, LogicalDirection.Forward) is not { } to) continue;
+                Rect left = from.GetCharacterRect(LogicalDirection.Forward), right = to.GetCharacterRect(LogicalDirection.Backward);
+                if (place.X < left.X || place.X >= right.Right || point.Y < 0 || point.Y > View.ActualHeight || Math.Abs(left.Y - right.Y) > 1) continue;
+                foreach (var (item, start, length) in Parts)
+                    if (item.ContentStart.Offset <= from.Offset && from.Offset < item.ContentEnd.Offset)
+                        return length == 0 ? null : Start + start + Math.Min(from.Offset - item.ContentStart.Offset, length - 1);
+            }
+            return null;
+        }
         public override int SourceAt(Point point)
         {
             int offset = View.GetPositionFromPoint(new(point.X, Math.Max(0, point.Y - Shift)))?.Offset ?? 0;
@@ -72,6 +90,8 @@ public sealed partial class Workspace
             return (Math.Clamp((int)((point.Y - 1) / Rows.Height), Rows.First, Rows.Last), column, inside - Rows.Pad);
         }
         public double WordsWidth(int column) => widths[column] - 2 * Rows.Pad - 1;
+        // How far the first words of a cell reach, for the cells where the pointer was.
+        public readonly Dictionary<(int Row, int Column), double[]> Reach = [];
         public override int SourceAt(Point point)
         {
             var (row, column, _) = CellAt(point);
@@ -262,7 +282,7 @@ public sealed partial class Workspace
         return tableWords[key] = words;
     }
 
-    // What a click with Ctrl on this place of a drawn table opens. Only then its words are measured.
+    // What a click on this place of a drawn table opens. Its words are measured once the pointer is there.
     private Func<Task>? WayIn(DrawnTable drawn, Point point)
     {
         var (row, column, inside) = drawn.CellAt(point);
@@ -275,12 +295,15 @@ public sealed partial class Workspace
             view.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
             return view.DesiredSize.Width;
         }
-        double free = drawn.WordsWidth(column) - Width(pieces.Length);
+        if (!pieces.Any(piece => piece.Target != null || piece.Web != null)) return null;
+        if (!drawn.Reach.TryGetValue((row, column), out var reach))
+            drawn.Reach[(row, column)] = reach = [.. Enumerable.Range(1, pieces.Length).Select(Width)];
+        double free = drawn.WordsWidth(column) - reach[^1];
         inside -= drawn.Table.Align[column] switch { "center" => free / 2, "right" => free, _ => 0 };
         if (inside < 0) return null;
         for (int i = 0; i < pieces.Length; ++i)
         {
-            if (inside >= Width(i + 1)) continue;
+            if (inside >= reach[i]) continue;
             return pieces[i] switch
             {
                 { Target: { } target } => () => Follow(target),

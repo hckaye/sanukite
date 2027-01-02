@@ -570,6 +570,7 @@ public sealed partial class Workspace
         await CheckUndo(check);
         await CheckFolders(check);
         await CheckPasting(check);
+        await CheckPresses(check);
         await CheckPast(check);
         await CheckVersions(check);
         await CheckAttachments(folder, check);

@@ -50,6 +50,17 @@ public sealed partial class Workspace
         MarkHeading();
     }
 
+    // Opens the panel and takes the keyboard to the headings. From there the same key closes it.
+    private void GoToOutline()
+    {
+        bool open = Inspector is { Visibility: Visibility.Visible }, here = open && HasFocus(Inspector);
+        if (!open || here) ToggleRight();
+        if (here || Inspector is not { Visibility: Visibility.Visible }) return;
+        Inspector.UpdateLayout();
+        if (Outline.SelectedItem is { } heading && Outline.ContainerFromItem(heading) is ListViewItem row) row.Focus(FocusState.Keyboard);
+        else Outline.Focus(FocusState.Keyboard);
+    }
+
     private static string Short(string title) => title.Length <= 300 ? title : title[..(char.IsHighSurrogate(title[299]) ? 299 : 300)] + "…";
 
     // The targets that stand in the list, and all that were asked about.

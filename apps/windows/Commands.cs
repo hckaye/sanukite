@@ -109,7 +109,7 @@ public sealed partial class Workspace
         new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Focus mode    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
         new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Outline and links    Ctrl+Shift+O", () => ToggleRight(), VirtualKey.O, CtrlShift),
+        new("Outline and links    Ctrl+Shift+O", GoToOutline, VirtualKey.O, CtrlShift),
         new("Collapse all", CollapseAll),
         new("Expand all", ExpandAll),
         new("Larger text    Ctrl++", () => ResizeText(1), KeyChord.Plus.Key, KeyChord.Plus.Modifiers) { Early = true },

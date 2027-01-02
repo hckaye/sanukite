@@ -77,8 +77,8 @@ public sealed partial class Workspace
         var choosing = MissingNotes();
         dialog = await Opened("削除したノートを復元");
         string[] listed = [.. ((IEnumerable<string>)Inside(dialog).OfType<ListView>().Single().ItemsSource)];
-        check(listed[0].StartsWith('/') && listed.Count(row => row.StartsWith('/')) == 1 && !listed.Any(path => Within(path, "旅行")),
-            "The deleted folder is listed once, before the notes");
+        check(listed[0].StartsWith('/') && listed.Count(row => row.StartsWith('/')) == 1 && listed.Contains(plan.Path),
+            "The deleted folder is listed once, before the files, and each of them can come back alone");
         var hit = (await vault.Call<DeletedFolder[]>("deletedFolders")).Single();
         check(listed[0] == "/" + hit.Id && FolderRow(hit) is ("旅行", var place) && place.StartsWith("3件のファイル  ·  "), "It says how many files it has and when it went");
         dialog.Hide();

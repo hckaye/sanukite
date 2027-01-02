@@ -492,6 +492,7 @@ impl Ui {
             &[
                 ("scale", &0.001f64),
                 ("foreground", &"rgba(0,0,0,0)"),
+                ("underline", &pango::Underline::None),
                 ("pixels-above-lines", &0i32),
                 ("pixels-inside-wrap", &0i32),
             ],

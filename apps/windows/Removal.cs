@@ -112,13 +112,11 @@ public sealed partial class Workspace
         Guard(Refresh);
     }
 
-    // The folders first, each in one piece, and then the notes that went by themselves. A note comes back
-    // with its folder, so it is not listed beside it.
+    // The folders first, each in one piece, and then every file, as one of a folder can come back alone.
     private async Task<(DeletedFolder? Folder, string Path)?> ChooseDeleted()
     {
         var gone = await vault.Call<DeletedFolder[]>("deletedFolders");
         var missing = await vault.Call<string[]>("missingNotes", new() { ["includeAttachments"] = true });
-        missing = [.. missing.Where(path => !gone.Any(folder => Within(path, folder.Path)))];
         if (gone.Length + missing.Length == 0) { Message(Tr("No deleted notes. The notes that you delete can be restored here.")); return null; }
         // No path of a file begins with a slash.
         var folders = gone.ToDictionary(folder => "/" + folder.Id);

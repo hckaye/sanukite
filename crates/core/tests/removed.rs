@@ -99,7 +99,9 @@ fn a_folder_goes_and_comes_back_with_everything_in_it() {
     assert_eq!(listed[0]["path"], "旅");
     assert_eq!(listed[0]["files"], 6);
 
+    assert_eq!(d.call(json!({"op":"bookmarks"})), json!([]));
     let back = d.call(json!({"op":"restoreFolder","id":gone["id"]}));
+    assert_eq!(d.call(json!({"op":"bookmarks"})), json!(["旅/計画.md"]));
     assert_eq!(back, json!({"path":"旅","restored":6,"skipped":[]}));
     assert_eq!(d.text("旅/計画.md"), "# 計画\r\n");
     assert_eq!(d.text("旅/写真/.DS_Store"), "finder");

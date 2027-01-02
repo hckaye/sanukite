@@ -61,7 +61,7 @@ struct MissingNotes: View {
                     let paths = try await desk.core.get([String].self, "missingNotes", ["includeAttachments": true])
                     let gone = try await desk.core.get([DeletedFolder].self, "deletedFolders")
                     guard !Task.isCancelled, session == desk.panelSession else { return }
-                    names = DeletedFolder.others(paths, besides: gone)
+                    names = paths
                     folders = gone
                 }
             } catch {

@@ -21,6 +21,7 @@ Debian 12 と Ubuntu 24.04 の仮想環境で起動と基本操作を確認し�
 GTK 4.8 以上と GtkSourceView 5 が必要です。同期の認証情報を保管するには
 libsecret-tools とロック解除済みの Secret Service、外部拡張には bubblewrap を使います。
 HTML アプリの表示には WebKitGTK 6.0（libwebkitgtk-6.0-4）を使います。
+スペルチェックには libenchant-2-2 と、hunspell-en-us などの辞書を使います。
 
 Ubuntu 24.04 で外部拡張と HTML アプリを使うには、先に AppArmor のプロファイルを入れます。
 このディレクトリで次を実行してください。詳しくは linux.md にあります。

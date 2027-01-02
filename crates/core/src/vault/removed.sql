@@ -5,3 +5,5 @@ CREATE TABLE IF NOT EXISTS deletions(id TEXT PRIMARY KEY,folder TEXT NOT NULL,fo
 -- "removed" of the private state, for what is too large or no note and no attachment.
 CREATE TABLE IF NOT EXISTS deleted(deletion TEXT NOT NULL,path TEXT NOT NULL,history TEXT,kept TEXT,size INTEGER NOT NULL,PRIMARY KEY(deletion,path));
 CREATE INDEX IF NOT EXISTS deleted_paths ON deleted(path);
+-- Deleted notes that had a bookmark, which comes back with them.
+CREATE TABLE IF NOT EXISTS unmarked(path TEXT PRIMARY KEY);

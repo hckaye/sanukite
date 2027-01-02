@@ -1097,10 +1097,8 @@ impl Ui {
                 let folders = self.call("deletedFolders", json!({})).await?;
                 let folders = folders.as_array().cloned().unwrap_or_default();
                 let wanted = json!({"includeAttachments":true});
-                let mut paths: Vec<String> =
+                let paths: Vec<String> =
                     serde_json::from_value(self.call("missingNotes", wanted).await?)?;
-                // What went with a folder comes back with it.
-                paths.retain(|path| !folders.iter().any(|folder| holds(folder, path)));
                 let mut rows: Vec<_> = folders.iter().map(deleted_folder).collect();
                 rows.extend(explorer::titles(&paths));
                 let title = t("Restore deleted notes");
@@ -1413,11 +1411,6 @@ pub fn until(version: &Value) -> Option<String> {
     Some(tr!("Until {0}", time.format("%Y-%m-%d %H:%M").ok()?))
 }
 
-/// Whether this was in the folder when it was deleted.
-fn holds(folder: &Value, path: &str) -> bool {
-    let folder = folder["path"].as_str().unwrap_or_default();
-    Path::new(path).starts_with(folder)
-}
 /// The name of a deleted folder, how many files it had and when it went.
 fn deleted_folder(folder: &Value) -> String {
     let files = match folder["files"].as_u64().unwrap_or_default() {

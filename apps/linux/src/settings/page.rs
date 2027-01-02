@@ -579,6 +579,15 @@ impl Form {
             initial,
             move |form, index| form.prefer(|now| now.tab_width = widths[index]),
         );
+        self.switch(
+            t("Spell check"),
+            now.spell_check,
+            usual.spell_check,
+            |now, on| now.spell_check = on,
+        );
+        if let Some((_, row)) = self.sections.borrow().last().and_then(|s| s.rows.last()) {
+            self.ui.note_dictionaries(row);
+        }
         let delays = [300, 500, 1000, 2000];
         self.choice(
             t("Auto-save delay"),

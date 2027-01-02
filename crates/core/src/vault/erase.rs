@@ -79,6 +79,7 @@ impl Vault {
                 "drafts WHERE path=?1",
                 "proposals WHERE path=?1",
                 "outbox WHERE path=?1",
+                "unmarked WHERE path=?1",
             ] {
                 tx.execute(&format!("DELETE FROM {from}"), [path])?;
             }

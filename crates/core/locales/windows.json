@@ -445,7 +445,7 @@
   "Paste as plain text    Ctrl+Shift+V": "書式なしで貼り付け    Ctrl+Shift+V",
   "Paste the entire URL. Do not share it.": "URL は省略せずに貼り付け、他の人と共有しないでください。",
   "Paste the entire redirect URL.": "転送先 URL を省略せずに貼り付けてください。",
-  "Paste web pages as Markdown": "ウェブページをMarkdownで貼り付ける",
+  "Paste web pages as Markdown": "ウェブページを Markdown で貼り付ける",
   "Path": "パス",
   "Pending": "承認待ち",
   "Permission revoked. Pending suggestions from this app were discarded.": "実行許可を取り消し、未承認の提案を破棄しました。",

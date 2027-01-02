@@ -193,17 +193,6 @@ struct DeletedFolder: Decodable, Identifiable, Equatable {
     let deleted: Double?
     var size: String { files == 1 ? tr("1 file") : tr("{0} files", files) }
     var date: String? { deleted.map { Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened) } }
-
-    /// The deleted files that do not come back with one of the folders. The core does not tell which ones of a folder
-    /// were deleted before it, so all of them stay in the list where there are more than the folder had.
-    static func others(_ paths: [String], besides folders: [DeletedFolder]) -> [String] {
-        func within(_ path: String, _ folder: DeletedFolder) -> Bool { path.hasPrefix(folder.path + "/") }
-        let whole = folders.filter { folder in
-            let known = folders.filter { $0.path == folder.path || within($0.path, folder) }.reduce(0) { $0 + $1.files }
-            return paths.filter { within($0, folder) }.count <= known
-        }
-        return paths.filter { path in !whole.contains { within(path, $0) } }
-    }
 }
 
 struct RestoredFolder: Decodable {

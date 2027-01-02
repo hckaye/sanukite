@@ -4000,11 +4000,6 @@ final class BridgeTests: XCTestCase {
                           tr("{0} and {1}", tr("{0}, {1}", tr("{0} notes", 2), tr("{0} other files", 3)), tr("1 folder"))))
         XCTAssertEqual(FolderContents(notes: 1, files: 1, folders: 0).consequences,
                        tr("{0} inside goes with it. You can bring it back with “Restore Deleted Notes”.", tr("1 note")))
-        func folder(_ path: String, _ files: Int) -> DeletedFolder { DeletedFolder(id: path, path: path, files: files, deleted: 0) }
-        XCTAssertEqual(DeletedFolder.others(["旅/a.md", "旅/b.md", "旅行.md"], besides: [folder("旅", 2)]), ["旅行.md"])
-        XCTAssertEqual(DeletedFolder.others(["旅/a.md", "旅/海/b.md"], besides: [folder("旅", 1), folder("旅/海", 1)]), [])
-        // One of them was deleted before the folder, and could not be found anywhere else.
-        XCTAssertEqual(DeletedFolder.others(["旅/a.md", "旅/b.md"], besides: [folder("旅", 1)]), ["旅/a.md", "旅/b.md"])
 
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -4051,7 +4046,7 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(gone.map(\.path), ["旅"])
         XCTAssertNotNil(gone.first?.date)
         let missing = try await desk.core.get([String].self, "missingNotes", ["includeAttachments": true])
-        XCTAssertEqual(DeletedFolder.others(missing, besides: gone), [])
+        XCTAssertEqual(missing, ["旅/昼.md", "旅/絵/海.png"])
         desk.restoreFolder(try XCTUnwrap(gone.first))
         try await waitForDesk(desk, inventory: true)
         XCTAssertEqual(desk.news?.text, tr("1 file has a newer file in its place and was not restored."))

@@ -906,7 +906,11 @@ impl Vault {
             "missingNotes" => self.missing_notes(r["includeAttachments"] == true),
             "moved" => self.moved(p()?, version()?, r["text"].as_str()),
             "missingNote" => self.missing_note(p()?, None),
-            "restoreMissing" => self.missing_note(p()?, Some(version()?)),
+            "restoreMissing" => {
+                let note = self.missing_note(p()?, Some(version()?))?;
+                self.give_bookmark(p()?)?;
+                Ok(note)
+            }
             "eraseWarning" => self.erase_warning(p()?),
             "eraseMissing" => self.erase_missing(p()?, version()?),
             "save" => self.save(p()?, version()?, field(r, "text")?),
@@ -946,8 +950,7 @@ impl Vault {
                 } else {
                     self.commit(p()?, version()?, None, true)?;
                 }
-                self.db
-                    .execute("DELETE FROM bookmarks WHERE path=?", [p()?])?;
+                self.take_bookmarks(p()?)?;
                 Ok(Value::Null)
             }
             "rename" => {

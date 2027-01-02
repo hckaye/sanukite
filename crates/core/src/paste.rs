@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 /// A longer text pastes as plain text.
-const MAX_INPUT: usize = 4 * 1024 * 1024;
+const MAX_INPUT: usize = 8 * 1024 * 1024;
 /// What is nested deeper is read as if it were on this level.
 const MAX_DEPTH: usize = 120;
 

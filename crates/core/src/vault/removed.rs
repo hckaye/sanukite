@@ -255,10 +255,7 @@ impl Vault {
         }
         let _ = fs::remove_dir(source);
         self.finish_deletions()?;
-        self.db.execute(
-            "DELETE FROM bookmarks WHERE substr(path,1,length(?1)+1)=?1 || '/'",
-            [path],
-        )?;
+        self.take_bookmarks(path)?;
         let _ = self.index_ops("index", &json!({}));
         let notes = files.iter().filter(|(name, ..)| note_path(name)).count();
         Ok(json!({"id":deletion,"path":path,"files":files.len(),"notes":notes}))
@@ -393,6 +390,7 @@ impl Vault {
                 continue;
             }
             restored += 1;
+            self.give_bookmark(&row.path)?;
             self.db.execute(
                 "DELETE FROM deleted WHERE deletion=? AND path=?",
                 params![deletion, row.path],
@@ -404,6 +402,31 @@ impl Vault {
         )?;
         let _ = self.index_ops("index", &json!({}));
         Ok(json!({"path":folder,"restored":restored,"skipped":skipped}))
+    }
+
+    /// The bookmark of a note, or those of a folder, wait for the notes to come back.
+    pub(super) fn take_bookmarks(&self, path: &str) -> Result<()> {
+        let tx = writing(&self.db)?;
+        for step in [
+            "DELETE FROM unmarked WHERE path=?1 OR substr(path,1,length(?1)+1)=?1 || '/'",
+            "INSERT INTO unmarked SELECT path FROM bookmarks
+             WHERE path=?1 OR substr(path,1,length(?1)+1)=?1 || '/' ORDER BY rowid",
+            "DELETE FROM bookmarks WHERE path=?1 OR substr(path,1,length(?1)+1)=?1 || '/'",
+        ] {
+            tx.execute(step, [path])?;
+        }
+        Ok(tx.commit()?)
+    }
+    pub(super) fn give_bookmark(&self, path: &str) -> Result<()> {
+        if self
+            .db
+            .execute("DELETE FROM unmarked WHERE path=?", [path])?
+            > 0
+        {
+            self.db
+                .execute("INSERT OR IGNORE INTO bookmarks VALUES(?)", [path])?;
+        }
+        Ok(())
     }
 
     /// A file that never was at a sync destination has no deletion to send either.

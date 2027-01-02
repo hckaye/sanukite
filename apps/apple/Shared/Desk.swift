@@ -2114,16 +2114,20 @@ extension EditorLink {
                 self.openInTab(next, looks: await self.looks(of: next))
             case .move(let entry), .rename(let entry):
                 let old = self.settled(entry.path)
-                guard let moved = try await self.move(entry, to: name) else { break }
-                let place = VaultEntry(path: name, kind: entry.kind)
-                let review: (@MainActor () -> Void)? = moved.proposals.isEmpty ? nil : { [weak self] in self?.present(.changes) }
-                self.offerUndo(moved.words(from: entry, to: place), review: review) {
-                    try await self.takeBack(moved, of: place, to: old)
-                    self.relist(old)
-                }
+                if let moved = try await self.move(entry, to: name) { self.tellMoved(moved, entry, to: name, from: old) }
             }
             self.relist(name)
             if case .newNote = action { await self.beginWriting() }
+        }
+    }
+    /// Says what became of the links as well. One step takes all of it back.
+    private func tellMoved(_ moved: MovedEntry, _ entry: VaultEntry, to name: String, from old: String) {
+        let place = VaultEntry(path: name, kind: entry.kind)
+        var review: (@MainActor () -> Void)?
+        if !moved.proposals.isEmpty { review = { [weak self] in self?.present(.changes) } }
+        offerUndo(moved.words(from: entry, to: place), review: review) {
+            try await self.takeBack(moved, of: place, to: old)
+            self.relist(old)
         }
     }
     /// The list shows an entry that got its place.

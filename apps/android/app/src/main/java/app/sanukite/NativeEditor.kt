@@ -1006,7 +1006,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 keepText()
                 if (!bringBack(desk.note.path)) {
                     setText(desk.source)
-                    owned.clear()
+                    // The text that was kept still has the ones from before.
+                    owned = mutableMapOf()
                 }
                 embedded = emptyList()
                 cardsWait = emptySet()

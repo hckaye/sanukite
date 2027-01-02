@@ -135,6 +135,9 @@ class LibraryTest {
             trail(Panel.CLOSED, Panel.SETTINGS, Panel.SYNC, Panel.SYNC_REVIEW, Panel.SYNC))
         assertEquals("A command is chosen and gone", emptyList<Panel>(), trail(Panel.CLOSED, Panel.COMMANDS, Panel.SETTINGS))
         assertEquals(emptyList<Panel>(), trail(Panel.CLOSED, Panel.NOTES, Panel.VAULT, Panel.CLOSED))
+        assertEquals("An HTML page goes on below the review of what it asked for", listOf(Panel.APP),
+            trail(Panel.CLOSED, Panel.SOURCES, Panel.APP, Panel.REVIEW))
+        assertEquals(emptyList<Panel>(), trail(Panel.CLOSED, Panel.SOURCES, Panel.APP, Panel.REVIEW, Panel.APP))
     }
 
     @Test fun aNoticeLeavesTheLineThatIsWritten() {

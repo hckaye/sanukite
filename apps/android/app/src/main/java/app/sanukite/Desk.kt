@@ -448,6 +448,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     var pageError by mutableStateOf("")
         private set
+    val scripts = PageScripts(this)
+    /** Suggested changes stand over an HTML page, which goes on below them and is there again afterwards. */
+    val overPage get() = panel == Panel.REVIEW && trail.lastOrNull() == Panel.APP && sourceFile != null
     var sourceFile by mutableStateOf<Note?>(null)
         private set
     var sourceShown by mutableStateOf(false)
@@ -1238,6 +1241,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         picture = null
         panel = Panel.CLOSED
     }
+    /** What the person closes is the sheet, and not the HTML page below it. */
+    fun closeSheet() { if (overPage) leavePanel() else closePanel() }
     /** One step up: from a page to the one that led to it, and from the first one to the text. */
     fun leavePanel() {
         val up = trail.lastOrNull()
@@ -1761,7 +1766,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         sources = io { it.sources() }
         panel = Panel.SOURCES
     }
-    /** Opens an HTML page without scripts, or a CSS, JavaScript or JSON file as source. */
+    /** Opens an HTML page, or a CSS, JavaScript or JSON file as source. */
     fun openSource(path: String) = task { showSource(path) }
     private suspend fun showSource(path: String) {
         val previous = page
@@ -1933,7 +1938,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (opened != null) {
             page = opened.getOrNull()
             pageError = opened.exceptionOrNull()?.forDisplay("Couldn’t display this page.").orEmpty()
-            if (shown != null) sourceNotice = tr("Reloaded after an external change.")
+            if (shown != null) sourceNotice = if (shown.halted || shown.running) tr("Scripts stopped because the app changed.")
+                else tr("Reloaded after an external change.")
         }
         if (latest.version != file.version) {
             if (sourceDirty) meetChange()
@@ -2443,6 +2449,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         reviewDone = emptySet()
         panel = Panel.REVIEW
     }
+    /** Shows a change that the HTML page asks for. False when the person is busy with something else. */
+    internal fun reviewForPage(change: Proposal): Boolean {
+        if (panel != Panel.APP || sourceShown || busy || sourceLeaving != null) { countChanges(); return false }
+        offer(listOf(change))
+        reviewSelected = setOf(change.id)
+        return true
+    }
     fun selectProposal(id: String, selected: Boolean) {
         if (!busy && id !in reviewDone) reviewSelected = if (selected) reviewSelected + id else reviewSelected - id
     }
@@ -2492,7 +2505,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
         // show() closes the sheet. Keep the results visible after reloading the open note.
-        reloaded?.let { show(it, current) }
+        reloaded?.let { show(it, current, keepPanel = overPage) }
         reviewHistory = history
         reviewItems = items
         reviewSelected = selected

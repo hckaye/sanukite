@@ -592,14 +592,14 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             confirmButton = { TextButton({ d.settleMissingLink(true) }, Modifier.takesEnter(), enabled = !d.busy) { Text(tr("Create")) } },
             dismissButton = { TextButton({ d.settleMissingLink(false) }) { Text(tr("Cancel")) } })
     }
-    if (d.panel == Panel.APP) HtmlApp(d)
-    else if (d.panel == Panel.GRAPH) GraphPanel(d)
-    else if (d.panel != Panel.CLOSED) {
-        ModalBottomSheet(onDismissRequest = d::closePanel,
+    if (d.panel == Panel.APP || d.overPage) HtmlApp(d)
+    if (d.panel == Panel.GRAPH) GraphPanel(d)
+    else if (d.panel != Panel.CLOSED && d.panel != Panel.APP) {
+        ModalBottomSheet(onDismissRequest = d::closeSheet,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             // The one of Material shows its name over the sheet as soon as a keyboard is there.
             containerColor = color.surface, dragHandle = null) {
-            SheetHandle(d::closePanel)
+            SheetHandle(d::closeSheet)
             // Back goes one step up from a page, and only from the first one to the text.
             val steps = d.trail.isNotEmpty()
             BackHandler(steps) { d.leavePanel() }
@@ -1107,7 +1107,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     LaunchedEffect(proposals, d.reviewDone) {
         if (d.reviewDone.isNotEmpty()) open = nextToReview(proposals.map { it.id }, d.reviewDone, open)
     }
-    PanelTitle(if (history) tr("Approval history") else tr("Suggested changes"), d::closePanel)
+    PanelTitle(if (history) tr("Approval history") else tr("Suggested changes"), d::closeSheet)
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (proposals.isEmpty()) item {

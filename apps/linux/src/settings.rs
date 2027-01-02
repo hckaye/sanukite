@@ -34,6 +34,7 @@ pub(crate) struct Preferences {
     wrap: bool,
     readable: bool,
     pub continue_lists: bool,
+    pub paste_markdown: bool,
     pub sidebar_widths: [i32; 2],
     pub keys: Keys,
     /// What the desktop said last, for the first frame of the next start.
@@ -57,6 +58,7 @@ impl Default for Preferences {
             wrap: true,
             readable: false,
             continue_lists: true,
+            paste_markdown: true,
             sidebar_widths: [246, 220],
             keys: Keys::new(),
             desktop: Default::default(),

@@ -108,6 +108,8 @@ pub(crate) struct Desktop {
     pub composing: Cell<bool>,
     pub committed: Cell<bool>,
     pub injecting: Cell<bool>,
+    /// The next paste takes only the plain text of the clipboard.
+    pub plain_paste: Cell<bool>,
     pub scrolling: crate::scroll::Holds,
     pub live: crate::live::Live,
     /// Cells of drawn tables in the reading view that wait for their pictures.
@@ -864,6 +866,7 @@ pub(crate) fn start(app: &gtk::Application) {
         composing: Default::default(),
         committed: Default::default(),
         injecting: Default::default(),
+        plain_paste: Default::default(),
         scrolling: Default::default(),
         live: Default::default(),
         folding: Default::default(),

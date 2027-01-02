@@ -79,6 +79,12 @@ impl Ui {
                 ("cut", t("Cut"), "clipboard.cut", chosen && writes),
                 copy,
                 ("paste", t("Paste"), "clipboard.paste", writes),
+                (
+                    "paste-plain",
+                    t("Paste as plain text"),
+                    "win.paste-plain",
+                    writes,
+                ),
                 all,
             ]);
             let text = self.text();

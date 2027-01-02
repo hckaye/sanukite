@@ -21,6 +21,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("replace", "Replace", "<Ctrl>h"),
     ("find-next", "Next match", "F3"),
     ("find-previous", "Previous match", "<Shift>F3"),
+    ("paste-plain", "Paste as plain text", "<Ctrl><Shift>v"),
     ("bold", "Bold", "<Ctrl>b"),
     ("italic", "Italic", "<Ctrl>i"),
     ("strike", "Strikethrough", "<Ctrl><Shift>x"),
@@ -168,6 +169,7 @@ fn takes_turns(name: &str) -> bool {
             | "commands"
             | "find-next"
             | "find-previous"
+            | "paste-plain"
     )
 }
 
@@ -343,6 +345,7 @@ impl Ui {
                     }
                 }
             }
+            "paste-plain" => self.paste_plain(),
             "inline-code" => {
                 self.format("code");
             }

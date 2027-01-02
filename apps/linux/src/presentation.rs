@@ -316,6 +316,17 @@ impl Presentation {
             .chain(signs.map(|sign| sign.0))
             .fold(0, |all, start| all * 31 + i64::from(start) + 1)
     }
+    /// Whether a place is in code, in the properties at the top or in a table.
+    fn literal(&self, at: i32) -> bool {
+        let framed = |s: &Style| match s.tag {
+            "properties" => s.start <= at && at <= s.end,
+            "block" | "listing" => s.start < at && at <= s.end,
+            _ => false,
+        };
+        self.frames.iter().any(framed)
+            || (self.styles.iter()).any(|s| s.tag == "code" && s.start < at && at < s.end)
+            || self.tables.iter().any(|t| t.0 <= at && at <= t.1)
+    }
     // Where the bullet or the box begins that the caret touches, or -1.
     fn marker_at(&self, caret: i32) -> i32 {
         let after = self.styles.partition_point(|s| s.start <= caret + 2);
@@ -1756,6 +1767,14 @@ impl Ui {
                 .iter()
                 .any(|s| s.tag == "listing" && inside(s))
                 || (layout.styles.iter()).any(|s| s.tag == "code" && s.start < at && at < s.end))
+    }
+
+    /// Whether what is written at the caret or over the selection stays as it is: in code, in the
+    /// properties at the top and in a table.
+    pub fn in_literal(&self) -> bool {
+        let (from, to) = self.chosen();
+        let layout = self.display.borrow();
+        layout.literal(from) || layout.literal(to)
     }
 
     pub fn activate_line(&self, prefer_links: bool) {
@@ -3777,6 +3796,22 @@ mod tests {
         // A callout after code keeps its look, also where only the callout is seen.
         let view = Presentation::parse("> [!tip] a\n\n```js\n1\n```\n", "日記.md", 1);
         assert!(view.tints.is_sorted_by_key(|s| s.start));
+    }
+
+    #[test]
+    fn code_properties_and_tables_keep_what_is_pasted_plain() {
+        let source = "---\ntitle: x\n---\n文 `code` と\n\n```\nlet\n```\n後\n\n| a | b |\n| - | - |\n| c | d |\n\n末";
+        let view = Presentation::parse(source, "a.md", 1);
+        let at = |word: &str| source[..source.find(word).unwrap()].chars().count() as i32;
+        for word in ["title", "ode", "let", "c | d", "b |"] {
+            assert!(view.literal(at(word)), "{word}");
+        }
+        for word in ["文", "`code", " と", "後", "末"] {
+            assert!(!view.literal(at(word)), "{word}");
+        }
+        // A block that nobody has closed yet goes on to the end.
+        let open = Presentation::parse("a\n```\n", "a.md", 1);
+        assert!(!open.literal(1) && open.literal(6));
     }
 
     #[test]

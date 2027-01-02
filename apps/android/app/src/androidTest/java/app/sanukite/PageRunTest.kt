@@ -157,7 +157,7 @@ class PageRunTest {
         until("the end of the review") { onMain { !desk.busy } }
         onMain { desk.closeSheet() }
         until("the event") { ask("log.join()") == "saved" }
-        assertTrue("The page went on below the review", onMain { desk.panel == Panel.APP && desk.page!!.display === display })
+        assertTrue("The page went on below the review", onMain { desk.panel == Panel.APP && desk.page!!.display === before })
 
         // Its source in front of it does not end it.
         onMain { desk.showPage(false) }

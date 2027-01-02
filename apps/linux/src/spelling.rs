@@ -46,7 +46,7 @@ fn library() -> Option<&'static Library> {
 /// How long the page rests before its words are looked up. Typing waits for its own pause first.
 const PAUSE: Duration = Duration::from_millis(100);
 /// A menu opens without suggestions that take longer.
-const PATIENCE: Duration = Duration::from_millis(600);
+const PATIENCE: Duration = Duration::from_millis(1500);
 const SUGGESTIONS: usize = 5;
 /// The most marks at once. More are on a page in a language that has no dictionary here.
 const MARKS: usize = 800;

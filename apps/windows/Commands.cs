@@ -77,6 +77,7 @@ public sealed partial class Workspace
         Writing("Web link    Ctrl+Shift+K", "weblink", VirtualKey.K, CtrlShift),
         new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K) { Note = true },
         new("Attach file…", () => Attach()) { Note = true },
+        new("Paste as plain text    Ctrl+Shift+V", PastePlain, VirtualKey.V, CtrlShift) { Early = true, Writes = true },
         new("Toggle task    Ctrl+L", () => TickLine(), VirtualKey.L) { Known = "Toggle task   Ctrl+Enter", Early = true, Writes = true },
         new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : () => SaveOrTell(finished: true)), VirtualKey.S),
         new("Rename…    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None) { Known = "Rename" },

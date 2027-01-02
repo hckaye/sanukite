@@ -42,6 +42,7 @@ namespace Sanukite.Desktop;
 [JsonSerializable(typeof(Erased))]
 [JsonSerializable(typeof(ResourceId))]
 [JsonSerializable(typeof(Attached))]
+[JsonSerializable(typeof(Pasted))]
 [JsonSerializable(typeof(Candidate[]))]
 [JsonSerializable(typeof(AttachmentFile))]
 [JsonSerializable(typeof(Missing))]

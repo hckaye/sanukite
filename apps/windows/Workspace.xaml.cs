@@ -127,7 +127,7 @@ public sealed partial class Workspace : UserControl
         {
             // Pasting from inside this event raises it again, and WinUI ends the app for that.
             e.Handled = true;
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => Guard(PasteContent));
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => Guard(() => PasteContent()));
         };
         Editor.LostFocus += (_, _) => CloseCompletions();
         Editor.SizeChanged += (_, _) => PlaceCompletions();

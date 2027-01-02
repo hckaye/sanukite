@@ -379,6 +379,7 @@ internal sealed class Preferences
     public int TabSize { get; set; } = 4;
     public int AutoSaveDelay { get; set; } = 300;
     public bool ContinueLists { get; set; } = true;
+    public bool PasteMarkdown { get; set; } = true;
     public Dictionary<string, KeyChord> KeyBindings { get; set; } = [];
     public FileOrder Order { get; set; }
     public const double DefaultFontSize = 17;

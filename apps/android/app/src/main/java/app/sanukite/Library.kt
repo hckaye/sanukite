@@ -64,6 +64,43 @@ internal class EarlierPaths {
     fun clear() = now.clear()
 }
 
+/** Says that a note, a file or a folder has another path, and in how many notes the [links] changed with it. */
+internal fun movedNotice(from: String, to: String, folder: Boolean, links: Int): String {
+    val (before, after) = Entry(from, folder) to Entry(to, folder)
+    val renamed = before.parent == after.parent
+    return when {
+        links == 1 -> tr(if (renamed) "Renamed “{0}” and updated links in 1 note." else "Moved “{0}” and updated links in 1 note.", after.title)
+        links > 1 -> tr(if (renamed) "Renamed “{0}” and updated links in {1} notes." else "Moved “{0}” and updated links in {1} notes.",
+            after.title, links)
+        renamed -> tr("Renamed to {0}.", after.title)
+        after.parent.isEmpty() -> tr("Moved to the top of the vault.")
+        else -> tr("Moved to {0}.", after.parent)
+    }
+}
+
+/** What is in a folder that someone is about to delete. */
+internal data class FolderContents(val notes: Int, val files: Int, val folders: Int) {
+    val empty get() = notes + files + folders == 0
+    /** Says what goes with the folder and how it comes back. */
+    fun warning(): String {
+        fun part(count: Int, one: String, more: String) = when (count) { 0 -> null; 1 -> tr(one); else -> tr(more, count) }
+        val parts = listOfNotNull(part(notes, "1 note", "{0} notes"), part(files, "1 other file", "{0} other files"),
+            part(folders, "1 folder", "{0} folders"))
+        val all = when (parts.size) {
+            3 -> tr("{0}, {1} and {2}", parts[0], parts[1], parts[2])
+            2 -> tr("{0} and {1}", parts[0], parts[1])
+            else -> parts.firstOrNull() ?: return ""
+        }
+        return tr(if (notes + files + folders == 1) "{0} inside goes with it. You can bring it back with “Restore deleted notes”."
+            else "{0} inside go with it. You can bring it back with “Restore deleted notes”.", all)
+    }
+}
+/** A folder that can come back in one step. [files] says how many are in it, and [deleted] when it went, in seconds. */
+internal data class DeletedFolder(val id: String, val path: String, val files: Int, val deleted: Long)
+/** The deleted files by the folder that brings them back: the closest one that went, and the last of these. Null has the others. */
+internal fun List<String>.byFolder(folders: List<DeletedFolder>): Map<DeletedFolder?, List<String>> =
+    groupBy { path -> folders.filter { path.startsWith(it.path + "/") }.maxByOrNull { it.path.length } }
+
 /** What a person calls a note: its path without the ending that every note has. */
 internal fun noteName(path: String) = if (path.endsWith(".md", ignoreCase = true)) path.dropLast(3) else path
 /** The same for the target of a link, which can also name a heading. */
@@ -79,7 +116,7 @@ internal data class Entry(val path: String, val folder: Boolean = false, val hit
         hidden == 1 -> tr("1 attachment")
         hidden > 1 -> tr("{0} attachments", hidden)
         folder || attachment -> name
-        else -> name.dropLast(3)
+        else -> noteName(name)
     }
 }
 

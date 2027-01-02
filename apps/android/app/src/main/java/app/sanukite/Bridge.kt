@@ -315,10 +315,18 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         if (kept == note.version) run("restoreMissing", "path" to note.path, "version" to note.version)
         else run("save", "path" to note.path, "version" to "", "text" to note.text)
     }
+    /** Brings back what was just deleted. A file that is too large for the history has another version by then. */
+    internal fun restoreGone(gone: Note) {
+        val version = if (isAttachment(gone.path)) obj("missingNote", "path" to gone.path).getString("version") else gone.version
+        run("restoreMissing", "path" to gone.path, "version" to version)
+    }
     /** The version of an attachment, which the core asks for before it takes the file away. */
-    internal fun attachmentVersion(path: String): String = obj("attachmentFile", "path" to "./$path", "version" to true).let {
-        check(!it.isNull("version")) { tr("Files over 50 MiB cannot be renamed, moved or deleted here.") }
-        it.getString("version")
+    internal fun attachmentVersion(path: String): String =
+        obj("attachmentFile", "path" to "./$path", "version" to true).getString("version")
+    /** Takes back a move from [to] to [from], together with the changes to [links]. A folder has no [version]. */
+    internal fun undoMove(from: String, to: String, version: String?, links: List<String>): JSONObject {
+        val what = if (version == null) "folder" to true else "version" to version
+        return obj("undoMove", "path" to from, "to" to to, what, "links" to JSONArray(links))
     }
     /** False once a file of the page differs from the copy on display. */
     fun pageCurrent(page: HtmlPage) = obj("appStatus", "session" to page.session).getBoolean("current")

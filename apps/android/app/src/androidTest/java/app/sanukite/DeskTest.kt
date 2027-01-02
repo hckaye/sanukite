@@ -31,6 +31,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.UUID
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -411,6 +412,127 @@ class DeskTest {
             assertTrue(!File(files, folder).exists())
             undo()
             assertTrue(File(files, folder).isDirectory)
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
+    @Test fun theLinksFollowANewNameAtOnceAndGoBackWithIt() {
+        val folder = "旅-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun text(name: String) = File(files, "$folder/$name.md").readText()
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            action { desk.createFolder(folder) }
+            File(files, "$folder/朝.md").writeText("# 朝\n")
+            File(files, "$folder/一.md").writeText("[[$folder/朝]] と [[$folder/朝|あの朝]]\n")
+            File(files, "$folder/二.md").writeText("[朝](朝.md)\n")
+            action { desk.go("$folder/二.md") }
+            action { desk.go("$folder/一.md") }
+            onMain { desk.cursor = 3; desk.cursorEnd = 3 }
+            action { desk.rename("$folder/昼", "$folder/朝.md") }
+            assertEquals("[[$folder/昼]] と [[$folder/昼|あの朝]]\n", text("一"))
+            assertEquals("[朝](昼.md)\n", text("二"))
+            assertEquals("The open note is read again", text("一"), onMain { desk.source })
+            assertEquals(Panel.CLOSED, onMain { desk.panel })
+            assertEquals(tr("Renamed “{0}” and updated links in {1} notes.", "昼", 2), onMain { desk.news?.text })
+            undo()
+            assertEquals("[[$folder/朝]] と [[$folder/朝|あの朝]]\n", text("一"))
+            assertEquals("[朝](朝.md)\n", text("二"))
+            assertEquals(text("一"), onMain { desk.source })
+            assertEquals("Taking back offers nothing more", null, onMain { desk.news })
+            // A whole folder takes the links from outside of it along.
+            File(files, "外-$folder.md").writeText("[[$folder/一]]\n")
+            action { desk.rename("新-$folder", folder, folder = true) }
+            assertEquals("[[新-$folder/一]]\n", File(files, "外-$folder.md").readText())
+            assertEquals("新-$folder/一.md", onMain { desk.note.path })
+            assertEquals(File(files, "新-$folder/一.md").readText(), onMain { desk.source })
+            undo()
+            assertEquals("[[$folder/一]]\n", File(files, "外-$folder.md").readText())
+            assertEquals(text("一"), onMain { desk.source })
+            assertEquals(0, Bridge(instrumentation.targetContext, onMain { desk.vaultName }).list("proposals").objects()
+                .count { folder in it.getString("path") })
+            action { desk.trash("外-$folder.md") }
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
+    @Test fun aFolderGoesWithWhatIsInItAndComesBackWithItsTabs() {
+        val folder = "片付け-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            File(files, "$folder/図/空").mkdirs()
+            File(files, "$folder/朝.md").writeText("# 朝\n")
+            File(files, "$folder/昼.md").writeText("# 昼\n")
+            File(files, "$folder/図/表.xlsx").writeText("表")
+            assertEquals(FolderContents(2, 1, 2), onMain { runBlocking { desk.folderContents(folder) } })
+            action { desk.go("$folder/朝.md") }
+            action { desk.go("$folder/昼.md") }
+            val tabs = onMain { desk.pinTab("$folder/朝.md"); desk.toggleBookmark("$folder/朝.md"); desk.tabs.toList() }
+            until("the bookmark") { onMain { "$folder/朝.md" in desk.bookmarks } }
+            action { desk.deleteFolder(folder) }
+            assertFalse(File(files, folder).exists())
+            assertTrue(onMain { desk.tabs.none { it.startsWith(folder) } && !desk.note.path.startsWith(folder) })
+            assertEquals(tr("Deleted “{0}”.", folder), onMain { desk.news?.text })
+            val listed = onMain { runBlocking { desk.deletedFolders() } }.single { it.path == folder }
+            assertEquals(3, listed.files)
+            val missing = onMain { runBlocking { desk.missingNotes() } }.filter { it.startsWith(folder) }
+            assertEquals(listOf("$folder/図/表.xlsx", "$folder/昼.md", "$folder/朝.md"), missing.sorted())
+            assertEquals("表".toByteArray().size.toLong(), onMain { runBlocking { desk.missingNote("$folder/図/表.xlsx") } }.second)
+            undo()
+            assertEquals(tabs, onMain { desk.tabs.toList() })
+            assertEquals("$folder/昼.md", onMain { desk.note.path })
+            assertTrue(onMain { "$folder/朝.md" in desk.pinned })
+            assertTrue(File(files, "$folder/図/空").isDirectory && File(files, "$folder/図/表.xlsx").readText() == "表")
+            until("the bookmark again") { onMain { "$folder/朝.md" in desk.bookmarks } }
+            // A newer file of the same name stays.
+            action { desk.deleteFolder(folder) }
+            File(files, folder).mkdirs()
+            File(files, "$folder/朝.md").writeText("新しい朝\n")
+            val id = onMain { runBlocking { desk.deletedFolders() } }.single { it.path == folder }.id
+            action { desk.restoreFolder(id, list = true) }
+            assertEquals(tr("1 file has a newer file in its place and was not restored."), onMain { desk.news?.text })
+            assertEquals("新しい朝\n", File(files, "$folder/朝.md").readText())
+            assertEquals("# 昼\n", File(files, "$folder/昼.md").readText())
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
+    @Test fun aLargeFileGetsAnotherNameGoesAndComesBack() {
+        val folder = "動画-" + UUID.randomUUID()
+        val size = 50L * 1024 * 1024 + 1
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            action { desk.createFolder(folder) }
+            RandomAccessFile(File(files, "$folder/海.mp4"), "rw").use { it.setLength(size) }
+            action { desk.rename("$folder/浜", "$folder/海.mp4") }
+            assertEquals(size, File(files, "$folder/浜.mp4").length())
+            undo()
+            assertEquals(size, File(files, "$folder/海.mp4").length())
+            action { desk.trash("$folder/海.mp4") }
+            assertFalse(File(files, "$folder/海.mp4").exists())
+            assertEquals(size, onMain { runBlocking { desk.missingNote("$folder/海.mp4") } }.second)
+            undo()
+            assertEquals(size, File(files, "$folder/海.mp4").length())
+            // For good, as nobody wants it on the device of the next test.
+            action { desk.trash("$folder/海.mp4") }
+            runBlocking { desk.eraseMissing(desk.missingNote("$folder/海.mp4").first) }
             action { desk.deleteFolder(folder) }
         }
     }

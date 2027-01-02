@@ -181,7 +181,14 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
 @Composable
 private fun DeleteDialog(d: Desk, entry: Entry, close: () -> Unit) {
     var links by remember(entry.path) { mutableIntStateOf(0) }
-    LaunchedEffect(entry.path) { if (!entry.folder) links = d.linkingNotes(entry.path) }
+    var contents by remember(entry.path) { mutableStateOf<FolderContents?>(null) }
+    var failure by remember(entry.path) { mutableStateOf("") }
+    LaunchedEffect(entry.path) {
+        if (!entry.folder) { links = d.linkingNotes(entry.path); return@LaunchedEffect }
+        try { contents = d.folderContents(entry.path) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (e: Exception) { failure = e.forDisplay() }
+    }
     AlertDialog(onDismissRequest = close, title = {
         Text(if (entry.attachment) tr("Delete attachment?") else tr("Delete “{0}”?", entry.title))
     }, text = {
@@ -189,8 +196,13 @@ private fun DeleteDialog(d: Desk, entry: Entry, close: () -> Unit) {
             if (entry.attachment) Text(entry.title, fontWeight = FontWeight.Medium)
             if (entry.parent.isNotEmpty()) Text(entry.parent, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall)
-            if (entry.folder) Text(tr("Only empty folders can be deleted."))
-            else {
+            if (entry.folder) {
+                if (failure.isNotEmpty()) Text(failure, color = MaterialTheme.colorScheme.error)
+                contents?.takeIf { !it.empty }?.let {
+                    Text(it.warning())
+                    if (d.external) Text(tr("The files in the opened folder are deleted as well."))
+                }
+            } else {
                 if (links == 1) Text(tr("1 note links to it."))
                 else if (links > 1) Text(tr("{0} notes link to it.", links))
                 if (d.linked) Text(if (entry.attachment) tr("This file will also be deleted on synced devices.")
@@ -203,7 +215,9 @@ private fun DeleteDialog(d: Desk, entry: Entry, close: () -> Unit) {
         TextButton({
             if (entry.folder) d.deleteFolder(entry.path) else d.trash(entry.path)
             close()
-        }, Modifier.takesEnter(), enabled = !d.busy) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
+        }, Modifier.takesEnter(), enabled = !d.busy && (!entry.folder || contents != null)) {
+            Text(tr("Delete"), color = MaterialTheme.colorScheme.error)
+        }
     }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
 }
 

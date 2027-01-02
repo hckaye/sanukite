@@ -2278,6 +2278,9 @@ final class BridgeTests: XCTestCase {
             XCTAssertEqual(code, true)
             XCTAssertNil(listing)
             XCTAssertNil(plain)
+            let edge: CGFloat? = value(.listing, "let x"), none: CGFloat? = value(.listing, "岩場")
+            XCTAssertNotNil(edge)
+            XCTAssertNil(none)
             let line: Int? = value(.underlineStyle, "海")
             XCTAssertEqual(line, 1)
             XCTAssertEqual(lean("足元") ?? 0, 0.2, accuracy: 0.01)
@@ -2291,13 +2294,16 @@ final class BridgeTests: XCTestCase {
         layout.delegate = glyphs
         layout.textContainer = NSTextContainer(size: CGSize(width: 300, height: 0))
         layout.ensureLayout(for: layout.documentRange)
-        var bars: [Int] = [], codes = 0
+        var bars: [Int] = [], codes = 0, listings: [CGFloat] = []
         layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
             bars.append((fragment as? BlockFragment)?.bars.count ?? 0)
             codes += (fragment as? BlockFragment)?.codes.count ?? 0
+            if let edge = (fragment as? BlockFragment)?.listing { listings.append(edge) }
             return true
         }
         XCTAssertEqual(Array(bars.prefix(4)), [1, 2, 0, 0])
+        // Both fences and the line between them have one ground, which begins at the edge of the text.
+        XCTAssertEqual(listings, [0, 0, 0])
         XCTAssertEqual(codes, 1)
     }
 

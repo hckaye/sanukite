@@ -171,6 +171,8 @@ extension NSAttributedString.Key {
     static let callout = NSAttributedString.Key("app.sanukite.callout")
     /// The bars of the quotes around a paragraph.
     static let quoted = NSAttributedString.Key("app.sanukite.quoted")
+    /// The lines of a block of code, and how far their words stand from the edge of its ground.
+    static let listing = NSAttributedString.Key("app.sanukite.listing")
     /// Code between other words.
     static let inlineCode = NSAttributedString.Key("app.sanukite.inlineCode")
     /// The box of a task, and whether it is done.
@@ -255,6 +257,8 @@ final class BlockFragment: NSTextLayoutFragment {
     var marked: [NSRange] = []
     /// Some code, and how far its letters go above and below their line.
     var codes: [(range: NSRange, above: CGFloat, below: CGFloat)] = []
+    /// Where the ground of a block of code begins, from the left edge of the text.
+    var listing: CGFloat?
     var drawings: [(place: Int, picture: LineDrawing)] = []
     var boxes: [(place: Int, done: Bool, font: NoteFont)] = []
     /// The lines of a table around the words, and how far the highest of these go above their line.
@@ -279,8 +283,9 @@ final class BlockFragment: NSTextLayoutFragment {
         var words = codes.isEmpty ? super.renderingSurfaceBounds : super.renderingSurfaceBounds.insetBy(dx: -3, dy: -2)
         if !drawings.isEmpty { words = words.insetBy(dx: 0, dy: -1) }
         if let area = rowArea { words = words.union(area.insetBy(dx: -1, dy: -2)) }
-        guard !marks.kinds.isEmpty || bars.count > 0 else { return words }
-        return words.union(CGRect(x: -layoutFragmentFrame.minX, y: 0, width: breadth, height: layoutFragmentFrame.height))
+        guard !marks.kinds.isEmpty || bars.count > 0 || listing != nil else { return words }
+        let room = listing == nil ? 0 : Self.listingRoom
+        return words.union(CGRect(x: -layoutFragmentFrame.minX, y: -room, width: breadth, height: layoutFragmentFrame.height + 2 * room))
     }
     override func draw(at point: CGPoint, in context: CGContext) {
         let padding = textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
@@ -289,6 +294,7 @@ final class BlockFragment: NSTextLayoutFragment {
                           width: max(0, breadth - 2 * padding), height: layoutFragmentFrame.height)
         marks.draw(in: area, context)
         bars.draw(in: area, besides: marks.kinds.count, context)
+        if let listing { ground(in: area.divided(atDistance: listing, from: .minXEdge).remainder, context) }
         if let row, let place = rowArea { row.draw(in: place.offsetBy(dx: point.x, dy: point.y), context) }
         for range in marked { ground(range, at: point, in: context) }
         for code in codes { ground(code.range, at: point, in: context, letters: (above: code.above, below: code.below)) }
@@ -304,6 +310,31 @@ final class BlockFragment: NSTextLayoutFragment {
                                              y: point.y + bounds.minY), in: context)
         }
         super.draw(at: point, in: context)
+    }
+    private static let listingRoom: CGFloat = 8
+    /// The ground of this line of a block of code, which is as wide as the text. The first and the last line have its corners.
+    private func ground(in area: CGRect, _ context: CGContext) {
+        var above = false, below = false
+        if let content = textLayoutManager?.textContentManager as? NSTextContentStorage, let text = content.textStorage {
+            let start = content.offset(from: content.documentRange.location, to: rangeInElement.location)
+            let end = content.offset(from: content.documentRange.location, to: rangeInElement.endLocation)
+            above = start > 0 && start <= text.length && text.attribute(.listing, at: start - 1, effectiveRange: nil) != nil
+            below = end >= 0 && end < text.length && text.attribute(.listing, at: end, effectiveRange: nil) != nil
+        }
+        // A fence without a height leaves no room above and below the code.
+        let room = area.height < Self.listingRoom ? Self.listingRoom : 0, top = above ? 0 : room, bottom = below ? 0 : room
+        let seen = CGRect(x: area.minX, y: area.minY - top, width: area.width, height: area.height + top + bottom)
+        let corner = min(6, seen.width / 2, above || below ? 6 : seen.height / 2)
+        guard corner > 0 else { return }
+        // Corners that belong to another line are outside of this one.
+        let whole = CGRect(x: seen.minX, y: seen.minY - (above ? corner : 0), width: seen.width,
+                           height: seen.height + (above ? corner : 0) + (below ? corner : 0))
+        context.saveGState()
+        context.clip(to: seen)
+        context.addPath(CGPath(roundedRect: whole, cornerWidth: corner, cornerHeight: corner, transform: nil))
+        context.setFillColor(Look.codeBlock.cgColor)
+        context.fillPath()
+        context.restoreGState()
     }
     /// The box of a task, as high as the letters beside it.
     private func draw(_ done: Bool, place: Int, font: NoteFont, at point: CGPoint, in context: CGContext) {
@@ -389,7 +420,8 @@ extension GlyphParagraphs: NSTextLayoutManagerDelegate {
             boxes.append((place: place.location, done: done, font: font))
         }
         let row = text.attribute(.tableRow, at: 0, effectiveRange: nil) as? RowLines
-        guard marks != nil || bars != nil || row != nil || closed != nil || !drawings.isEmpty || !marked.isEmpty || !codes.isEmpty || !boxes.isEmpty
+        let listing = text.attribute(.listing, at: 0, effectiveRange: nil) as? CGFloat
+        guard marks != nil || bars != nil || row != nil || listing != nil || closed != nil || !drawings.isEmpty || !marked.isEmpty || !codes.isEmpty || !boxes.isEmpty
         else { return plain() }
         let fragment = BlockFragment(textElement: textElement, range: textElement.elementRange)
         if let bars { fragment.bars = bars }
@@ -401,6 +433,14 @@ extension GlyphParagraphs: NSTextLayoutManagerDelegate {
                 if let picture = looks[.attachment] as? NSTextAttachment { ascent = max(ascent, picture.bounds.maxY) }
             }
             fragment.rowAscent = ascent
+        }
+        if let listing {
+            // The mark of a list can stand before the first fence.
+            var indent: CGFloat = 0
+            text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { style, _, _ in
+                indent = max(indent, (style as? NSParagraphStyle)?.firstLineHeadIndent ?? 0)
+            }
+            fragment.listing = max(0, indent - listing)
         }
         fragment.codes = codes
         fragment.boxes = boxes

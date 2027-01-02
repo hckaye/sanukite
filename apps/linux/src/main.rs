@@ -52,6 +52,7 @@ mod review;
 mod scroll;
 mod search;
 mod settings;
+mod spelling;
 mod sync_review;
 mod tabs;
 mod undo;

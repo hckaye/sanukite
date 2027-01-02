@@ -75,6 +75,7 @@ pub(crate) struct Desktop {
     pub suggestions: gtk::Box,
     pub candidates: gtk::Popover,
     pub completion: RefCell<Option<Completion>>,
+    pub spelling: spelling::Spelling,
     /// Where the link or the tag begins whose suggestions Escape closed.
     pub declined: Cell<Option<i32>>,
     pub assistant: agents::Controls,
@@ -834,6 +835,7 @@ pub(crate) fn start(app: &gtk::Application) {
         suggestions,
         candidates,
         completion: Default::default(),
+        spelling: Default::default(),
         declined: Default::default(),
         assistant,
         prompt,

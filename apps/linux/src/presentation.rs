@@ -334,6 +334,39 @@ impl Presentation {
     pub fn length(&self) -> i32 {
         self.length
     }
+    /// What is no prose between two places: code, formulas, tags, and the signs and names that
+    /// only Markdown needs. The places can lie inside of each other.
+    pub fn no_prose(&self, from: i32, to: i32) -> Vec<(i32, i32)> {
+        let first = |list: &[Style]| list.partition_point(|s| s.start < from).saturating_sub(12);
+        let names = |tag: &str| matches!(tag, "property" | "footnote");
+        let marks = |tag: &str| matches!(tag, "syntax" | "code" | "task");
+        let styles = &self.styles[first(&self.styles)..];
+        let styles = styles.iter().filter(|s| marks(s.tag));
+        let reading = self.reading[first(&self.reading)..].iter();
+        // A block can begin far above.
+        let blocks = self.frames.iter().filter(|s| s.tag == "block");
+        let near = |s: &&Style| s.start < to;
+        let places = (styles.take_while(near))
+            .chain(reading.take_while(near).filter(|s| names(s.tag)))
+            .chain(blocks.take_while(near))
+            .map(|s| (s.start, s.end));
+        let math = self.math.iter().map(|m| (m.0, m.1));
+        let all = places.chain(math.take_while(|m| m.0 < to));
+        all.filter(|place| place.1 > from).collect()
+    }
+    /// The links, pictures and addresses between two places.
+    pub fn link_places(&self, from: i32, to: i32) -> Vec<(i32, i32)> {
+        let links = self.links.iter().map(|link| (link.start, link.end));
+        let web = self.web.iter().map(|web| (web.0, web.1));
+        let near = |place: &(i32, i32)| place.0 < to;
+        let all = links.take_while(near).chain(web.take_while(near));
+        all.filter(|place| place.1 > from).collect()
+    }
+    /// The properties at the top of the note.
+    pub fn properties(&self) -> Option<(i32, i32)> {
+        let top = self.frames.iter().find(|s| s.tag == "properties");
+        top.map(|s| (s.start, s.end))
+    }
     pub fn parse(source: &str, path: &str, generation: u64) -> Self {
         let doc = markdown::layout_at(source, Some(path));
         let offsets = Offsets::new(source);
@@ -1427,6 +1460,7 @@ impl Ui {
             &[("underline", &gtk::pango::Underline::None)],
         );
         buffer.create_tag(Some("long"), &[]);
+        self.wire_spelling();
         let preview = gtk::TextBuffer::new(Some(&buffer.tag_table()));
         mark_long(&preview);
         preview.set_enable_undo(false);
@@ -1435,13 +1469,16 @@ impl Ui {
             let ui = self.clone();
             pane.vadjustment().connect_value_changed(move |_| {
                 ui.schedule_styles();
+                ui.spell_soon();
                 ui.place_suggestions();
                 ui.mark_soon();
                 ui.scroll_along(reading);
             });
             let ui = self.clone();
-            pane.vadjustment()
-                .connect_page_size_notify(move |_| ui.schedule_styles());
+            pane.vadjustment().connect_page_size_notify(move |_| {
+                ui.schedule_styles();
+                ui.spell_soon();
+            });
             let ui = self.clone();
             pane.hadjustment()
                 .connect_page_size_notify(move |_| ui.update_margins());
@@ -1939,6 +1976,7 @@ impl Ui {
             self.show_spot(place.line(), place.aim());
         }
         self.schedule_styles();
+        self.spell_soon();
     }
     pub fn reset_display(&self) {
         self.preview_ticket.set(self.preview_ticket.get() + 1);

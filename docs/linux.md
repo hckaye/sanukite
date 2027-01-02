@@ -4,7 +4,7 @@
 
 GTK 4 と GtkSourceView 5 を使う Rust クライアント。本文と索引、保存、同期、提案の承認は Rust コアを直接呼び出す。Windows ホストから [クロスビルド](../scripts/linux-cross.ps1) した開発版を QEMU 上の Debian 12 と Ubuntu 24.04 で起動し、[自動試験](#自動試験)の操作が通ることを確認した。IBus と Fcitx 5 での日本語入力、Wayland での入力とクリップボードは、CI の Ubuntu 24.04 で[試験している](#日本語入力と-wayland-の試験)。実機での性能と、実機の GNOME や KDE のセッションでの確認は別途必要。
 
-開発版のアーカイブを使う場合は Linux 上で `tar -xzf Sanukite-Linux-x64.tar.gz` を実行し、`linux-x64` ディレクトリで `./sanukite-desktop` を起動する。Ubuntu 24.04 では `libgtk-4-1`、`libgtksourceview-5-0`、`libsecret-tools`、`bubblewrap` を利用する。HTML アプリの表示には `libwebkitgtk-6.0-4` も使う。実行権限はアーカイブ内に設定済み。初回は保管庫のコピーで試す。Ubuntu 24.04 で外部拡張と HTML アプリを使うには、先に [AppArmor のプロファイル](#ubuntu-2404-の-apparmor-プロファイル)を入れる。
+開発版のアーカイブを使う場合は Linux 上で `tar -xzf Sanukite-Linux-x64.tar.gz` を実行し、`linux-x64` ディレクトリで `./sanukite-desktop` を起動する。Ubuntu 24.04 では `libgtk-4-1`、`libgtksourceview-5-0`、`libsecret-tools`、`bubblewrap` を利用する。HTML アプリの表示には `libwebkitgtk-6.0-4`、スペルチェックには `libenchant-2-2` も使う。実行権限はアーカイブ内に設定済み。初回は保管庫のコピーで試す。Ubuntu 24.04 で外部拡張と HTML アプリを使うには、先に [AppArmor のプロファイル](#ubuntu-2404-の-apparmor-プロファイル)を入れる。
 
 Debian 12 と Ubuntu 24.04 では、[`.deb` パッケージ](#debian-と-ubuntu-のパッケージ)を作って入れることもできる。アプリの一覧への登録と AppArmor のプロファイルの設定は、パッケージが行う。
 
@@ -48,7 +48,7 @@ sanukite isolation
 | 手順書、ライセンス、依存物の表示 | `/usr/share/doc/sanukite` |
 | [AppArmor のプロファイル](#ubuntu-2404-の-apparmor-プロファイル) | `/etc/apparmor.d/usr.lib.sanukite`。AppArmor 4.0 の書式がある環境だけに入れ、AppArmor が動いていれば読み込む |
 
-GTK 4 と GtkSourceView 5 は必須の依存とし、最低の版は Debian 12 に合わせた。`bubblewrap`、`libsecret-tools`、`libwebkitgtk-6.0-4` は推奨の依存である。無くてもノートの編集はできるが、順に、外部拡張、同期、HTML アプリが使えない。Debian 12 の AppArmor 3.0 は、このプロファイルが指定する `abi/4.0` を持たず、読み込みがエラーになる。プロファイルがなくても拡張を隔離できるので、Debian 12 には入れない。
+GTK 4 と GtkSourceView 5 は必須の依存とし、最低の版は Debian 12 に合わせた。`bubblewrap`、`libsecret-tools`、`libwebkitgtk-6.0-4`、`libenchant-2-2` は推奨の依存である。無くてもノートの編集はできるが、順に、外部拡張、同期、HTML アプリ、スペルチェックが使えない。Debian 12 の AppArmor 3.0 は、このプロファイルが指定する `abi/4.0` を持たず、読み込みがエラーになる。プロファイルがなくても拡張を隔離できるので、Debian 12 には入れない。
 
 プロファイルはパッケージを更新するたびに置き換わる。自分の設定は `/etc/apparmor.d/local/usr.lib.sanukite` に書く。アーカイブ用の手順で入れた `/etc/apparmor.d/sanukite` とは名前が違うので、両方あっても互いに書き換えない。`sudo apt remove sanukite` は、プログラムとプロファイルを取り除く。ノートとアプリのデータ領域は消さない。
 
@@ -222,7 +222,7 @@ sed "s#@DIR@#$PWD/{target,apps/linux/target}/release#" apps/linux/sanukite.appar
 サイドバー下部の設定ボタンか `Ctrl+,` で「設定」を開く。分類、項目、初期値はほかの OS と同じ。上部の検索欄で、すべての分類の項目を絞り込める。
 
 - **外観**　言語、テーマ、本文とコードのフォント、文字サイズ、行間、行の幅の制限、文字数と書式のボタンの表示。フォントはこの端末にインストールされたものから選ぶ。言語の初期値は「システムに合わせる」で、日本語以外の環境では英語になる。テーマの「システムに合わせる」は、デスクトップの明暗とコントラストの設定に従い、設定が変わるとすぐに切り替わる。設定を返すサービス（XDG Desktop Portal）がない環境では、GTK のテーマに従う。デスクトップの設定で文字を大きくすると、本文、画面の文字、アイコンも同じ割合で大きくなる。「文字サイズ」の数字は変わらない。
-- **エディター**　既定の表示、リストの継続、折り返し、インデントの幅、自動保存までの時間、行番号。「既定の表示」は開いている保管庫にもすぐに反映される。「閲覧」を選ぶと、いつも閲覧モードで始まる。`Ctrl+E` で編集に切り替える。
+- **エディター**　既定の表示、リストの継続、折り返し、インデントの幅、[スペルチェック](#スペルチェック)、自動保存までの時間、行番号。「既定の表示」は開いている保管庫にもすぐに反映される。「閲覧」を選ぶと、いつも閲覧モードで始まる。`Ctrl+E` で編集に切り替える。
 - **ファイルとリンク**　新しいノートの場所、添付ファイルの保存先、並べ替え。保管庫ごとに覚える。新しいノートの場所を「現在のフォルダー」にすると、開いているノートと同じフォルダーに作る。添付の保存先は「添付」、保管庫の直下、ノートと同じフォルダー、指定のフォルダーから選ぶ。
 - **デイリーノートとテンプレート**　[上の説明](#今日のノートブックマークテンプレート)を参照。
 - **キーボードショートカット**　すべてのコマンドのキーを変えられる。`Ctrl+/` でも開く。キーのボタンを押し、割り当てたいキーを押す。`Backspace` で割り当てを外し、`Esc` でやめる。ほかのコマンドが使っているキーは、そのコマンドの名前を示して断る。`Ctrl+C` や `Ctrl+Z`、`Ctrl+1`～`Ctrl+9` などは変えられない。変えたキーは、ボタンの説明とコマンドの一覧にも出る。検索欄では、コマンドの名前とキーのどちらでも探せる。この端末だけに保存する。
@@ -230,7 +230,19 @@ sed "s#@DIR@#$PWD/{target,apps/linux/target}/release#" apps/linux/sanukite.appar
 
 変更はすぐに反映され、保存される。言語だけは次の起動から切り替わる。「今すぐ再起動」を押すと、開いているノートを保存してから起動し直す。初期値から変えた項目には右端に矢印が出て、その項目だけを元に戻せる。「既定値に戻す」ですべてを初期値に戻す。
 
-スペルチェックの設定は Linux 版にはない。GTK 4 と GtkSourceView 5 はスペルチェックを備えておらず、別のライブラリーが要る。
+### スペルチェック
+
+設定の「エディター」で「スペルチェック」をオンにすると、辞書にない単語の下に赤い点線が付く。初期値は Windows や Mac と同じくオフ。書いている途中の単語には付けず、カーソルが離れてから付ける。線は編集欄だけに表示し、ファイル、取り消しの履歴、閲覧の表示には入らない。
+
+線の付いた単語を右クリックするか、カーソルを置いて `Shift+F10` かメニューキーを押すと、候補が最大 5 つ出る。選ぶと書き換わり、1 回の `Ctrl+Z` で戻る。「辞書に追加」は、その単語をこの端末のほかのアプリとも共有する個人用の辞書（ふつうは `~/.config/enchant`）に加える。「無視」は、アプリを終えるまで線を付けない。
+
+辞書は [Enchant 2](https://rrthomas.github.io/enchant/) を通して使う。ビルドには不要で、最初に単語を調べるときに `libenchant-2.so.2` を読み込む。システムに設定した言語（`LANGUAGE`、`LC_ALL`、`LC_MESSAGES`、`LANG`）と英語の辞書のうち、入っているものをすべて使い、どれか 1 つにある単語は正しいとみなす。ライブラリーや辞書がないときは、設定のスイッチの下に、入れるものを表示する。
+
+```sh
+sudo apt install libenchant-2-2 hunspell-en-us
+```
+
+日本語、中国語、韓国語の文章は調べない。数字や下線を含む単語、1 文字の単語、大文字の略語、コード、数式、タグ、プロパティの名前、リンク先、ウェブの宛先、ファイルのパス、HTML のタグも対象外。調べるのは見えている範囲とその前後だけで、入力が途切れてから始める。ライブ表示の表は、カーソルを中に置いて原文に戻したときに線が付く。
 
 ### 履歴と同期
 
@@ -331,12 +343,13 @@ GitHub を除く各社と公式同期では、`http://127.0.0.1:47838/callback` 
 
 [GTK の操作試験](../scripts/linux-smoke.sh) は Xvfb 上で実際のアプリを開き、試験用の保管庫を使う。実行中のデスクトップにキー入力を送らないよう、専用の Xvfb で実行する。表示言語は `SANUKITE_LANGUAGE=ja` に固定し、設定・ツリー・本文編集の試験では `SANUKITE_LANGUAGE=en` に切り替える。
 
-次の手順は 2026-12-31 に加え、Ubuntu 24.04（GTK 4.14.5）の Xvfb で合格した。Debian 12 のゲストではまだ実行していない。
+次の手順は 2026-12-31 以降に加え、Ubuntu 24.04（GTK 4.14.5）の Xvfb で合格した。Debian 12 のゲストではまだ実行していない。
 
 - 名前を変えたノートのタブから別のタブに移り、戻ってから `Ctrl+Z` と `Ctrl+Shift+Z` を押す。
 - 設定で文字数の表示、自動保存までの時間、新しいノートの場所を変え、それぞれ初期値に戻す。
 - 「変更の提案」に使用中のキーを割り当てて断られること、空いているキーを割り当てるとそのキーで開くこと、初期値に戻せることを確かめる。
 - `Ctrl+O` で名前からノートを開き、空欄の先頭から直前のノートに戻り、まだない名前でノートを作る。
+- スペルチェックをオンにし、誤った綴りに線が付くこと、メニューの最初の候補で直り、1 回の `Ctrl+Z` で元のファイルとバイト単位で一致すること、オフにすると線が消えることを、ウィンドウの画素とファイルで確かめる。`libenchant-2-2` か英語の辞書がない環境では、この手順を飛ばして理由を表示する。
 - 設定を閉じた後に本文の入力を続ける。ツリーのフォルダーで `F2` を押して名前を変え、続けてもう一度 `F2` で元に戻す。
 
 Debian 12、Linux 6.1.0-50-amd64、QEMU 11.2.0 の組み合わせで次の試験に合格した。
@@ -378,7 +391,7 @@ HTML アプリの試験は、ページが背景色で伝える状態を、ウィ
 Server への登録の試験は、一時ホームの下に試験専用のセッションバスと gnome-keyring を起動し、`secret-tool` が実際の Secret Service に保管することを確かめる。利用者のキーリングは使わない。このバスが要求に応じて起動するサービスは、キーリングがパスワードを尋ねるためのプログラム（`gcr` パッケージの gcr-prompter）だけである。gnome-keyring-daemon の起動コマンドは、デーモンが Secret Service の名前をバスに登録する前に戻る。試験は名前の持ち主が現れるのを待ってから、最初の保管を行う。QEMU のゲストには Secret Service がないので、同じ引数を受け取る代用のプログラムがファイルに保管する。
 
 ```sh
-sudo apt install xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps libsecret-tools gnome-keyring gcr dbus-daemon
+sudo apt install xvfb xauth xdotool libwebkitgtk-6.0-4 libenchant-2-2 hunspell-en-us dwm x11-apps busybox-static bsdextrautils procps libsecret-tools gnome-keyring gcr dbus-daemon
 cargo build --release --locked -p sanukite -p sanukite-server --bins
 xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh apps/linux/target/release target/release
 ```

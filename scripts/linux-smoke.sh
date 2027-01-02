@@ -1107,6 +1107,51 @@ sleep 1
 xdotool key ctrl+w
 await focused '^second\.md .*Sanukite'
 rm editor/books/third.md
+# The dictionaries are optional, for the program and for this test.
+if [ -n "$(find /usr/lib /lib -name 'libenchant-2.so.2' 2>/dev/null)" ] && [ -n "$(find /usr/share/hunspell -name 'en_*.dic' 2>/dev/null)" ]; then
+    echo 'Marking a misspelled word, correcting it from the menu as one step, and turning the marks off'
+    # The dots below a word have the color of errors, which nothing else in the window has.
+    marks() {
+        xwd -id "$editor_window" -silent > marks.xwd
+        test "$(LC_ALL=C grep -aoF "$(printf '\036\046\263')" marks.xwd | wc -l)" -gt 5
+    }
+    plain() { ! marks; }
+    printf 'We arived by sunrise.' > editor/spelling.md
+    cp editor/spelling.md before-spelling.md
+    sleep 2
+    xdotool key ctrl+o
+    await focused '^Open note$'
+    sleep 1
+    xdotool type --delay 70 spelling
+    sleep 1
+    xdotool key Return
+    await focused '^spelling\.md .*Sanukite'
+    sleep 2
+    plain
+    setting 'spell check' space
+    await kept '"spell_check":true'
+    await marks
+    # The menu begins with the suggestions, and the first one has the keyboard.
+    xdotool key --delay 120 ctrl+Home ctrl+Right Right Right shift+F10
+    sleep 2
+    xdotool key Return
+    await grep -Fxq 'We arrived by sunrise.' editor/spelling.md
+    await plain
+    xdotool key ctrl+z
+    await cmp -s before-spelling.md editor/spelling.md
+    # The word gets its mark again when the caret leaves it.
+    xdotool key End
+    await marks
+    setting 'spell check' space
+    await kept '"spell_check":false'
+    await plain
+    cmp before-spelling.md editor/spelling.md
+    xdotool key ctrl+w
+    await focused '^second\.md .*Sanukite'
+    rm editor/spelling.md
+else
+    echo 'Skipping the spell check: it needs libenchant-2-2 and hunspell-en-us'
+fi
 echo 'Editing note properties and undoing the change'
 doc=$(grep -Flx 'second' editor/*.md)
 cp "$doc" before-property.md

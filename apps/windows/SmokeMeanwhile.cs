@@ -279,7 +279,7 @@ public sealed partial class Workspace
         await Task.Yield();
         await Follow("#終わり");
         check(current?.Path == "自分へのリンク.md" && Here.Caret == Source().IndexOf("## 終わり", StringComparison.Ordinal) && Notice is not { IsOpen: true },
-            "A link to a heading of a new note leads there");
+            $"A link to a heading of a new note leads there ({current?.Path}; {Here.Caret}; {(Notice is { IsOpen: true } ? Notice.Message : "")})");
         string[] Loose() => [.. session.Tabs.Where(tab => !session.Pinned.Contains(tab))];
         LoadNote(Blank());
         open = current!.Path;

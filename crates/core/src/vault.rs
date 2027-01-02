@@ -894,7 +894,11 @@ impl Vault {
                 self.folder_op(op, r)
             }
             "deletedFolders" => self.deleted_folders(),
-            "restoreFolder" => self.restore_folder(field(r, "id")?),
+            "restoreFolder" => {
+                let _sync = self.sync_lock()?;
+                let _lock = self.lock()?;
+                self.restore_folder(field(r, "id")?)
+            }
             "undoMove" => self.undo_move(r),
             "read" => self.note(p()?),
             "readCurrent" => {
@@ -909,6 +913,7 @@ impl Vault {
             "restoreMissing" => {
                 let note = self.missing_note(p()?, Some(version()?))?;
                 self.give_bookmark(p()?)?;
+                self.leave_deletion(p()?)?;
                 Ok(note)
             }
             "eraseWarning" => self.erase_warning(p()?),

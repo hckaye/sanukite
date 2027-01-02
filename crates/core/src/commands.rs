@@ -384,7 +384,7 @@ impl Vault {
                 let history = op == "appliedProposals";
                 let mut q = self.db.prepare(
                     "SELECT id,path,source,version,original,replacement FROM proposals
-                     WHERE (applied IS NOT NULL) = ?1 AND (?1 OR created >= unixepoch()-86400)
+                     WHERE (applied IS NOT NULL) = ?1 AND source<>'' AND (?1 OR created >= unixepoch()-86400)
                      ORDER BY rowid DESC LIMIT ?2",
                 )?;
                 let rows = q.query_map(params![history, if history { 50 } else { -1 }], |row| {

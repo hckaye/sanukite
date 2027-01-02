@@ -2031,7 +2031,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val found = db.obj("folderContents", "path" to path)
         val notes = found.getInt("notes")
         // The notes are files as well.
-        FolderContents(notes, found.getInt("files") - notes, found.getInt("folders"))
+        val here = FolderContents(notes, found.getInt("files") - notes, found.getInt("folders"))
+        // The opened folder can have files that the app has no copy of. They go with it.
+        val there = if (external) folders.contents(db, path) else null
+        if (there == null) here else FolderContents(maxOf(here.notes, there.notes), maxOf(here.files, there.files),
+            maxOf(here.folders, there.folders))
     }
     /** Deletes a folder with all that is in it. Its tabs close, and the undo opens them again. */
     fun deleteFolder(path: String) = transition {
@@ -2273,7 +2277,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             base == null -> db.obj("moveFolder", "path" to from, "to" to to, "links" to "update")
             else -> db.obj("rename", "path" to from, "version" to base.version, "to" to to, "links" to "update")
         }
-        val renamed = if (external && !unnamed) inFolder { folders.move(it, from, to, folder) { change(it) } } else io { change(it) }
+        // Until the changed links are in the opened folder as well, a break makes the next start compare all of it.
+        val owner = vault
+        val owed = !external || unnamed || folderAway.noted
+        if (!owed) folderAway.note()
+        val renamed = try {
+            if (external && !unnamed) inFolder { folders.move(it, from, to, folder) { change(it) } } else io { change(it) }
+        } catch (error: Exception) {
+            if (!owed && error !is CancellationException && vault === owner) folderAway.forget()
+            throw error
+        }
         done()
         folderIssues = folderIssues.filterNot { it.path == from || it.path.startsWith("$from/") }
         fun moved(old: String) = movedPath(old, from, to, folder)
@@ -2297,6 +2310,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         refreshLibrary(index = false)
         if (linked) sync()
         if (external) changed.forEach(::reconcile)
+        if (!owed) task {
+            // This waits behind all of them.
+            folderLock.withLock { if (vault === owner && queued.isEmpty() && folderIssues.isEmpty()) folderAway.forget() }
+        }
         if (links.waiting.isNotEmpty() || back != null) countChanges()
         if (back == null && !unnamed) inform(movedNotice(from, to, folder, links.updated.size), tr("Undo"),
             if (links.waiting.isEmpty()) null else tr("Suggested changes") to { openReview(false) }) {

@@ -47,6 +47,11 @@ impl Vault {
                 continue;
             };
             if at_once && let Ok(saved) = self.accept_locked(field(&item, "id")?, false) {
+                // Nobody approved it, so it is not listed among what was.
+                self.db.execute(
+                    "UPDATE proposals SET source='' WHERE id=?",
+                    [item["id"].as_str()],
+                )?;
                 updated.push(json!({"id":item["id"],"path":path,"version":saved["version"]}));
             } else {
                 proposals.push(item);

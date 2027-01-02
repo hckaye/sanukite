@@ -313,3 +313,32 @@ fn a_moved_folder_takes_its_links_along_and_back() {
     assert_eq!(d.text("資料/本.md"), "[図](図.png)");
     assert!(!d.root.join("保管").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn names_that_only_this_system_allows_come_back_as_well() {
+    let d = Device::new();
+    d.put("旅/なぜ?.md", "理由");
+    d.put("旅/10:30/朝.md", "朝");
+    let gone = d.delete("旅");
+    assert_eq!(gone["notes"], 2);
+    let back = d.call(json!({"op":"restoreFolder","id":gone["id"]}));
+    assert_eq!(back, json!({"path":"旅","restored":2,"skipped":[]}));
+    assert_eq!(d.text("旅/なぜ?.md"), "理由");
+    assert_eq!(d.text("旅/10:30/朝.md"), "朝");
+}
+
+#[test]
+fn a_note_that_came_back_alone_has_left_its_folder() {
+    let d = Device::new();
+    d.put("旅/朝.md", "朝");
+    d.put("旅/昼.md", "昼");
+    let gone = d.delete("旅");
+    let note = d.call(json!({"op":"missingNote","path":"旅/朝.md"}));
+    d.call(json!({"op":"restoreMissing","path":"旅/朝.md","version":note["version"]}));
+    d.call(json!({"op":"rename","path":"旅/朝.md","version":d.version("旅/朝.md"),"to":"朝.md"}));
+    assert_eq!(d.call(json!({"op":"deletedFolders"}))[0]["files"], 1);
+    let back = d.call(json!({"op":"restoreFolder","id":gone["id"]}));
+    assert_eq!(back, json!({"path":"旅","restored":1,"skipped":[]}));
+    assert!(!d.root.join("旅/朝.md").exists());
+}

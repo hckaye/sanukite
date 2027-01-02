@@ -125,6 +125,8 @@ struct VaultNews: Sendable {
             // The links in these notes went along.
             let changed = found?["updated"] as? [[String: Any]] ?? []
             files = [path, next] + changed.compactMap { $0["path"] as? String }
+            // Which notes got their links back is not said.
+            if operation == "undoMove" { files = nil }
             moved = (path, next)
         case "sync":
             guard let received = found?["received"] as? Int, received > 0 else { return nil }

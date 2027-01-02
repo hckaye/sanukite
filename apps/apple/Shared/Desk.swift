@@ -2160,10 +2160,17 @@ extension EditorLink {
     /// The entry gets its former path again, and the links in other notes lead there as before.
     private func takeBack(_ moved: MovedEntry, of entry: VaultEntry, to old: String) async throws {
         var fields: [String: Any] = ["path": entry.path, "to": old, "links": moved.changes]
-        if entry.kind == .folder { fields["folder"] = true } else { fields["version"] = moved.version ?? "" }
+        switch entry.kind {
+        case .folder: fields["folder"] = true
+        // Somebody can have written in it since.
+        case .attachment: fields["version"] = try await version(ofFile: entry.path)
+        default: fields["version"] = try await read(entry.path).version
+        }
         let back = try await core.get(MovedEntry.self, "undoMove", fields)
         if entry.kind == .attachment { lookForPictures() } else { relocate(entry.path, to: old) }
         await takeLinks(back)
+        // The answer does not name the notes whose links simply went back.
+        await lookAgain(resolving: true)
     }
     /// The version of an attachment, which its deletion and its new name ask for.
     private func version(ofFile path: String) async throws -> String {

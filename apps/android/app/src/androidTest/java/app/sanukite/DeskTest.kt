@@ -53,11 +53,16 @@ class DeskTest {
             Thread.sleep(100)
         }
     }
+    /** Waits until the list and the index know what other programs did with the files. */
+    private fun indexed(desk: Desk) {
+        onMain { desk.refreshLibrary() }
+        until("the index") { onMain { !desk.indexing } }
+    }
     /** Starts the app as after a restart: nothing of the closed one stays but its files and settings. */
     private fun started(work: (Desk) -> Unit) = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
         lateinit var desk: Desk
         scenario.onActivity { desk = ViewModelProvider(it)[Desk::class.java] }
-        until("the first note") { onMain { desk.ready && !desk.busy } }
+        until("the first note") { onMain { desk.ready && !desk.busy && !desk.indexing } }
         work(desk)
     }
 
@@ -212,7 +217,10 @@ class DeskTest {
                     reach(button) { shown(tr(button)) }
                 assertFalse("The field waits until it is chosen", field())
                 val click = AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK
-                window().first { it.text?.toString() == tr("Merge by hand") && click in it.actionList }.performAction(click.id)
+                // The words are inside of the button.
+                var button: AccessibilityNodeInfo? = window().first { it.text?.toString() == tr("Merge by hand") }
+                while (button != null && click !in button.actionList) button = button.parent
+                assertTrue("It can be pressed", button?.performAction(click.id) == true)
                 reach("the field") { field() }
             } finally { onMain { desk.closePanel(); desk.records = emptyList() } }
         }
@@ -1018,7 +1026,7 @@ class DeskTest {
             root = it.findViewById(android.R.id.content)
             desk = ViewModelProvider(it)[Desk::class.java]
         }
-        until("the first note") { onMain { desk.ready && !desk.busy && root.descendants.any { it is NativeEditor } } }
+        until("the first note") { onMain { desk.ready && !desk.busy && !desk.indexing && root.descendants.any { it is NativeEditor } } }
         val path = "試験-" + UUID.randomUUID() + ".md"
         val file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path)
         file.writeText(text)
@@ -1162,17 +1170,21 @@ class DeskTest {
             // A phone has no room for both, so the second view only gets a size.
             onMain {
                 reader = NativeEditor(editor.context, desk, editor)
+                reader.layoutParams = ViewGroup.LayoutParams(editor.width, editor.height)
+            }
+            fun size() {
                 reader.measure(View.MeasureSpec.makeMeasureSpec(editor.width, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(editor.height, View.MeasureSpec.EXACTLY))
                 reader.layout(0, 0, editor.width, editor.height)
             }
-            fun update() = reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE)
+            fun update() {
+                size()
+                reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE)
+            }
             try {
                 until("the reading view") { onMain { update(); reader.text.toString() == text && reader.layout != null } }
                 onMain {
-                    reader.measure(View.MeasureSpec.makeMeasureSpec(editor.width, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(editor.height, View.MeasureSpec.EXACTLY))
-                    reader.layout(0, 0, editor.width, editor.height)
+                    size()
                     editor.reader = reader
                 }
                 fun NativeEditor.top() = layout.getLineForVertical(scrollY)
@@ -1598,8 +1610,14 @@ class DeskTest {
                 until("the next page", 10) { onMain { editor.scrollY > 0 } }
                 assertTrue(press(KeyEvent.KEYCODE_MOVE_HOME))
                 until("the start", 10) { onMain { editor.scrollY == 0 } }
-                // Nothing that is typed or pasted reaches the note.
-                onMain { editor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)); editor.onTextContextMenuItem(android.R.id.paste) }
+                // Nothing that is typed, pasted or cut reaches the note.
+                onMain {
+                    editor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A))
+                    editor.onTextContextMenuItem(android.R.id.paste)
+                    editor.onTextContextMenuItem(android.R.id.pasteAsPlainText)
+                    editor.setSelection(at, at + 4)
+                    editor.onTextContextMenuItem(android.R.id.cut)
+                }
                 assertEquals(text, onMain { editor.text.toString() })
                 assertFalse(onMain { desk.dirty })
             } finally { onMain { desk.mode = mode } }
@@ -1642,6 +1660,24 @@ class DeskTest {
             step("the note") { desk.visit(first) }
             assertEquals(tabs.size + 2, onMain { desk.tabCount })
             for (path in others) step("the deletion") { desk.trash(path) }
+        }
+    }
+
+    @Test fun theIndexIsReadForWhoeverAsksWhileTheListIsOnItsWay() {
+        val name = "途中-" + UUID.randomUUID()
+        started { desk ->
+            val vault = onMain { desk.vaultName }
+            val file = File(instrumentation.targetContext.filesDir, "vaults/$vault/$name.md")
+            file.writeText("本文\n")
+            try {
+                onMain { desk.refreshLibrary(index = false); desk.refreshLibrary() }
+                until("the index") { onMain { !desk.indexing } }
+                assertTrue(onMain { "$name.md" in desk.notePaths })
+                assertEquals(listOf("$name.md"), Bridge(instrumentation.targetContext, vault).list("resolve", "target" to name).strings())
+            } finally {
+                file.delete()
+                indexed(desk)
+            }
         }
     }
 
@@ -1894,6 +1930,8 @@ class DeskTest {
                 open(path)
                 assertEquals(path, onMain { desk.note.path })
                 assertEquals("The caret is below the properties", 13, onMain { desk.cursor })
+                // The index knows only the first of these notes, which all have the same text.
+                if (path == paths[0]) indexed(desk)
             }
             onMain { desk.closeTab(paths[1]) }
             until("the closed tab") { onMain { !desk.busy && paths[1] !in desk.tabs } }
@@ -2012,6 +2050,7 @@ class DeskTest {
                 until(name) { onMain { !desk.busy && desk.note.path == "$old/$name.md" } }
             }
             try {
+                indexed(desk)
                 onMain { desk.pinTab("$old/一.md") }
                 assertTrue(File(files, old).renameTo(File(files, new)))
                 // Nothing tells that this one is the same note.
@@ -2054,6 +2093,7 @@ class DeskTest {
                 until(name) { onMain { !desk.busy && desk.note.path == "$old/$name.md" } }
             }
             try {
+                indexed(desk)
                 assertTrue(File(files, "$old/一.md").renameTo(File(files, "$new/一.md")))
                 onMain { desk.sync(); desk.refreshLibrary() }
                 until("the note in the other folder") { onMain { "$new/一.md" in desk.tabs && "$old/一.md" !in desk.tabs } }
@@ -2310,7 +2350,7 @@ class DeskTest {
                 assertEquals(text, editor.text.toString())
                 now
             }
-            assertEquals(text.replace("一", "一![[浜.png]] ![[空.png]]"), put(text.indexOf("一") + 1))
+            assertEquals(text.replace("一", "一 ![[浜.png]] ![[空.png]]"), put(text.indexOf("一") + 1))
             assertEquals(text.replace("海 |\n", "海 |\n\n![[浜.png]]\n![[空.png]]\n"), put(text.indexOf("海 |") + 3))
             assertEquals(text.replace("x\n```", "x\n```\n![[浜.png]]\n![[空.png]]"), put(text.indexOf("\n終わり")))
             onMain { editor.snapshot() }

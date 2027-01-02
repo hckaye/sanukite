@@ -208,9 +208,8 @@ impl Vault {
         )?;
         let mut going = vec![];
         for (name, place, meta) in &files {
-            let small = allowed(name)
-                && name.split('/').all(local_component)
-                && meta.len() <= MAX_FILE as u64;
+            // A name that only this system allows could not be written again from the history.
+            let small = allowed(name) && portable(name) && meta.len() <= MAX_FILE as u64;
             let (mut history, mut kept) = (None, None);
             if small {
                 let body = self.bytes(name)?.context(t("Source file not found."))?;
@@ -427,6 +426,13 @@ impl Vault {
                 .execute("INSERT OR IGNORE INTO bookmarks VALUES(?)", [path])?;
         }
         Ok(())
+    }
+
+    /// A file that came back alone does not belong to its deleted folder any more.
+    pub(super) fn leave_deletion(&self, path: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM deleted WHERE path=? AND kept IS NULL", [path])?;
+        self.forget_empty_deletions()
     }
 
     /// A file that never was at a sync destination has no deletion to send either.

@@ -47,8 +47,20 @@ pub fn markdown(html: &str) -> Option<String> {
         Some((_, rest)) => rest.split("<!--EndFragment-->").next().unwrap_or(rest),
         None => html,
     };
-    let page = read(html);
-    if !page.iter().any(tells) {
+    let mut page = read(html);
+    // A spreadsheet puts the mark inside of its table.
+    let first = page.iter().find_map(|node| match node {
+        Node::Tag(tag) => Some(tag),
+        Node::Text(_) => None,
+    });
+    if first.is_some_and(|tag| tag.is(&["tr", "col", "colgroup", "thead", "tbody"])) {
+        page = vec![Node::Tag(Tag {
+            name: "table".into(),
+            inside: page,
+            ..Tag::default()
+        })];
+    }
+    if typed(&page) || !page.iter().any(tells) {
         return None;
     }
     let text = blocks(&page, &Look::default()).join("\n\n");
@@ -371,14 +383,38 @@ fn hidden(tag: &Tag) -> bool {
         || tag.style("mso-list") == "ignore"
         || tag.attributes.contains_key("hidden")
 }
-/// A text in the letters of an editor for programs, with its spaces, as such an editor copies it.
+/// Letters of one width around anything but code of a page.
 fn program(tag: &Tag) -> bool {
-    tag.style("white-space").starts_with("pre") && {
+    !tag.is(&["pre", "code"]) && {
         let font = tag.style("font-family");
         ["mono", "consolas", "menlo", "courier"]
             .iter()
             .any(|name| font.contains(name))
     }
+}
+/// What an editor for programs or a terminal copies: colours and bold words, but no page. Its plain
+/// text has the spaces. One line of code alone is part of a sentence, too.
+fn typed(page: &[Node]) -> bool {
+    let whole: Vec<&Tag> = page
+        .iter()
+        .filter_map(|node| match node {
+            Node::Text(text) if text.trim().is_empty() => None,
+            // Words beside it make it a page.
+            Node::Text(_) => Some(None),
+            Node::Tag(tag) if tag.is(SKIPPED) || tag.is(&["meta", "link", "br"]) => None,
+            Node::Tag(tag) => Some(Some(tag)),
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default();
+    if let [tag] = whole[..] {
+        if tag.is(&["html", "body"]) {
+            return typed(&tag.inside);
+        }
+        if tag.is(&["pre"]) {
+            return !words(&tag.inside).trim().contains('\n');
+        }
+    }
+    !whole.is_empty() && whole.iter().all(|tag| program(tag))
 }
 fn address(raw: &str) -> Option<String> {
     let raw = raw.trim();
@@ -407,7 +443,7 @@ fn address(raw: &str) -> Option<String> {
 /// Whether Markdown can say more about it than the plain text does.
 fn tells(node: &Node) -> bool {
     let Node::Tag(tag) = node else { return false };
-    if hidden(tag) || program(tag) {
+    if hidden(tag) {
         return false;
     }
     let itself = tag.is(&[
@@ -605,6 +641,17 @@ fn one_line(nodes: &[Node], look: &Look) -> String {
 
 /// Writes a part of a line. Spaces count as one.
 fn piece(node: &Node, look: &Look, out: &mut String) {
+    // Paragraphs that have to share a line stay apart.
+    let apart = look.line && matches!(node, Node::Tag(tag) if tag.is(BLOCKS));
+    if apart && !out.is_empty() && !out.ends_with(' ') {
+        out.push(' ');
+    }
+    part(node, look, out);
+    if apart && !out.is_empty() && !out.ends_with(' ') {
+        out.push(' ');
+    }
+}
+fn part(node: &Node, look: &Look, out: &mut String) {
     let tag = match node {
         Node::Text(text) => {
             for c in escaped(text, look).chars() {
@@ -1092,6 +1139,20 @@ mod tests {
             markdown("<b style=\"font-weight:normal\"><p>文</p></b>"),
             None
         );
+        // A terminal says nothing about its spaces, and its prompt is bold.
+        assert_eq!(
+            markdown(
+                "<span style=\"font-family:monospace\"><span style=\"font-weight:bold\">me@pc</span><span>:~$ ls   -l</span><br></span>"
+            ),
+            None
+        );
+        // One name out of a program.
+        assert_eq!(
+            markdown(
+                "<html><head><meta charset=\"utf-8\"></head><body><pre style=\"font-family:'JetBrains Mono',monospace\">count</pre></body></html>"
+            ),
+            None
+        );
         assert_eq!(markdown("<a href=\"javascript:alert(1)\">押す</a>"), None);
         assert_eq!(markdown("<b> </b>"), None);
     }
@@ -1103,10 +1164,30 @@ mod tests {
         );
     }
     #[test]
+    fn a_browser_writes_the_style_of_code() {
+        is(
+            "<pre style=\"font-family: monospace; white-space: pre;\"><code style=\"font-family: monospace; white-space: pre;\">a\nb</code></pre>",
+            "```\na\nb\n```",
+        );
+        is(
+            "<span>の</span><code style=\"font-family: ui-monospace; white-space: break-spaces;\">ls</code>",
+            "の`ls`",
+        );
+    }
+    #[test]
     fn a_table_becomes_a_table() {
         is(
             "<table><thead><tr><th>場所</th><th>高さ</th></tr></thead><tbody><tr><td>浜|北</td><td style='text-align: right'><b>1.2</b></td></tr><tr><td>岩<br>場<td>3</table>",
             "| 場所 | 高さ |\n| --- | --: |\n| 浜\\|北 | **1.2** |\n| 岩 場 | 3 |",
+        );
+        // A spreadsheet copies its cells without the table around them.
+        is(
+            "<html><body><table><!--StartFragment--><col width=72><tr height=24><td><b>品名</b></td><td><b>個数</b></td></tr><tr><td>塩</td><td align=right>3</td></tr><!--EndFragment--></table></body></html>",
+            "| **品名** | **個数** |\n| --- | --: |\n| 塩 | 3 |",
+        );
+        is(
+            "<table><tr><th>一<th>二</tr><tr><td><p>三</p><p>四</p></td><td><div>x</div><div>y</div></td></tr></table>",
+            "| 一 | 二 |\n| --- | --- |\n| 三 四 | x y |",
         );
         // One that only places things is no table.
         is(

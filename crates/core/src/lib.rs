@@ -18,6 +18,7 @@ mod login;
 pub mod markdown;
 mod math;
 pub mod order;
+mod paste;
 mod pdf;
 mod sync;
 mod vault;
@@ -27,7 +28,6 @@ pub fn check_isolation() -> Result<()> {
     isolate::check()
 }
 #[cfg(target_os = "linux")]
-mod paste;
 pub use isolate::sandbox_fault;
 /// What an agent has to know to write an HTML app for a Vault.
 pub fn app_guide() -> String {

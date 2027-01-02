@@ -200,8 +200,8 @@ private fun DeleteDialog(d: Desk, entry: Entry, close: () -> Unit) {
                 if (failure.isNotEmpty()) Text(failure, color = MaterialTheme.colorScheme.error)
                 contents?.takeIf { !it.empty }?.let {
                     Text(it.warning())
-                    if (d.external) Text(tr("The files in the opened folder are deleted as well."))
                 }
+                if (d.external && contents != null) Text(tr("The files in the opened folder are deleted as well."))
             } else {
                 if (links == 1) Text(tr("1 note links to it."))
                 else if (links > 1) Text(tr("{0} notes link to it.", links))

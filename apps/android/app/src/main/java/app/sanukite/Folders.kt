@@ -542,6 +542,14 @@ class Folders(private val context: Context) {
             throw error
         }
     }
+    /** What is in a folder of the opened folder, also what this app does not show, or null when it is not there. */
+    internal fun contents(bridge: Bridge, path: String): FolderContents? {
+        val folder = shelf.find(top(bridge), path) ?: return null
+        val seen = shelf.below(folder).filterNot { (name, _) -> name.split('/').any { it.startsWith('.') } }
+        val (inner, files) = seen.partition { it.second.folder }
+        val notes = files.count { it.first.endsWith(".md", ignoreCase = true) }
+        return FolderContents(notes, files.size - notes, inner.size)
+    }
     /** Deletes a folder [here], where all of it can come [back], and then in the opened folder. A provider deletes what is in a
      *  folder with it, so first everything that only the opened folder has comes here, also files that this app does not show.
      *  After a break in the middle, what is left there is still a file of that folder. */

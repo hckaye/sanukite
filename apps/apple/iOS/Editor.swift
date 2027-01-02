@@ -461,6 +461,10 @@ struct Editor: UIViewRepresentable {
                 if let link {
                     // Who writes in a link, or selects with Shift, wants the caret there.
                     if tap.modifierFlags.contains(.shift) || (before.shown && link.isTouched(by: before.caret)) { return }
+                    // On the line of the caret a link shows its signs, and a finger goes to a letter of it.
+                    if before.shown, before.caret.location <= text.length, link.location < text.length,
+                       [60, 91].contains(text.character(at: link.location)),
+                       NSLocationInRange(link.location, text.lineRange(for: before.caret)) { return }
                 }
                 if follow(index, inNewTab: tap.modifierFlags.contains(.command)) {
                     // The caret stays where it was, so that the same link opens again on the way back.
